@@ -48,7 +48,7 @@ meepo/
 
 This repository is public. Code, tests, specs (including `specs/proposals/`), commit messages, and CI files must not contain deployment or business specifics, even from debugging or acceptance runs:
 
-- real names of bots/apps, chat groups, tenants, and other internal systems that ran alongside Meepo; real hostnames, IPs, domains, and local paths;
+- real names of bots/apps, chat groups, tenants, and other internal systems that ran alongside Meepo, including internal sibling projects used as design references (name the idea, not the project); real hostnames, IPs, domains, and local paths;
 - unreleased or internal model aliases, internal provider names, and real IM message/chat/user IDs (run, ticket, and schedule UUIDs from real runs too);
 - credentials of any kind (they belong in the database, env files, or the secret store, never in git).
 
