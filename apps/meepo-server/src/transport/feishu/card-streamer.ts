@@ -14,7 +14,7 @@ interface LiveCard {
 }
 export interface CardStreamerDeps {
   client: FeishuClient;
-  sessions: Pick<SessionService, 'getSession'>;
+  sessions: Pick<SessionService, 'getSession' | 'claimPrewarmCard'>;
   flushIntervalMs?: number;
   isUserRun?: (runId: string) => Promise<boolean>;
   channelId?: string;
@@ -148,19 +148,26 @@ export class CardStreamer {
           p.failure === STOPPED ? '\n\n> ⏹ 已停止' : `\n\n> ⚠️ 任务失败：${failureText(p.failure)}`;
       p.failure = undefined;
     }
-    if (!p.text && !p.thinking) {
-      p.dirty = false;
-      this.persist(p);
-      if (p.state !== 'streaming') this.runs.delete(p.runId);
-      return;
-    }
     const session = await this.deps.sessions.getSession(p.sessionId);
-    if (!session.anchorMessageId) {
+    // A run that ends without output still has to settle the "processing" card that spawned
+    // its thread, or the card would keep claiming that work is going on.
+    const settlesPrewarm = p.state !== 'streaming' && !p.cardId && !!session.prewarmCardId;
+    if ((!p.text && !p.thinking && !settlesPrewarm) || !session.anchorMessageId) {
       p.dirty = false;
       this.persist(p);
       if (p.state !== 'streaming') this.runs.delete(p.runId);
       return;
     }
+    if (!p.cardId && p.part === 0) {
+      // The thread-spawning card is the first reply: stream into it instead of sending another.
+      const prewarmCardId = await this.deps.sessions.claimPrewarmCard(session.id);
+      if (prewarmCardId) {
+        p.cardId = prewarmCardId;
+        p.replied = true;
+        this.persist(p);
+      }
+    }
+    if (!p.text && !p.thinking) p.text = NO_OUTPUT_TEXT;
     // Snapshot the visible generation; further deltas stay dirty while I/O is in flight.
     const version = live.revision;
     do {
@@ -196,8 +203,6 @@ export class CardStreamer {
         }
         p.replied = true;
         this.persist(p);
-        if (session.prewarmMessageId)
-          await this.deps.client.deleteMessage(session.prewarmMessageId).catch(() => undefined);
       }
       // Persist the reserved sequence before sending. Retrying with a larger sequence is safe.
       p.sequence++;
@@ -227,6 +232,15 @@ export class CardStreamer {
     if (p.state !== 'streaming' && !p.dirty) this.runs.delete(p.runId);
   }
 }
+/** The card that spawns a thread: shown until the first run starts streaming into it. */
+export function buildProcessingCard(): string {
+  return JSON.stringify({
+    schema: '2.0',
+    config: { streaming_mode: true, update_multi: true },
+    body: { elements: [{ tag: 'markdown', element_id: 'md', content: '正在处理，请稍候…' }] },
+  });
+}
+
 function buildCardJson(
   p: CardProjection,
   text: string,
@@ -276,6 +290,7 @@ function buildCardJson(
   });
 }
 
+const NO_OUTPUT_TEXT = '本次运行没有可显示的内容。';
 const STOPPED = 'stopped';
 const KNOWN_FAILURE_CODES = new Set([STOPPED, 'session_changed', 'worker_lost']);
 

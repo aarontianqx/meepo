@@ -30,6 +30,11 @@ class FakeFeishuClient implements FeishuClient {
     text: string;
     opts?: { replyInThread?: boolean; uuid?: string };
   }[] = [];
+  readonly cardReplies: {
+    messageId: string;
+    cardId: string;
+    opts?: { replyInThread?: boolean; uuid?: string };
+  }[] = [];
   findReplyCalls = 0;
   /** thread_id handed back for reply_in_thread prewarms */
   prewarmThreadId = 'omt_prewarm';
@@ -66,10 +71,23 @@ class FakeFeishuClient implements FeishuClient {
     };
   }
 
-  async replyCard(): Promise<void> {}
-  async deleteMessage(): Promise<void> {}
   async createCard(): Promise<string> {
     return 'card_1';
+  }
+  async replyCard(
+    messageId: string,
+    cardId: string,
+    opts?: { replyInThread?: boolean; uuid?: string }
+  ): Promise<ReplyResult> {
+    if (this.failNextReply) {
+      this.failNextReply = false;
+      throw new Error('Temporary Feishu failure');
+    }
+    this.cardReplies.push({ messageId, cardId, opts });
+    return {
+      messageId: 'om_reply',
+      threadId: opts?.replyInThread ? this.prewarmThreadId : undefined,
+    };
   }
   async updateCard(): Promise<void> {}
   async updateCardSettings(): Promise<void> {}
@@ -105,8 +123,8 @@ class FakeFeishuClient implements FeishuClient {
 
   async findReply(): Promise<ReplyResult | undefined> {
     this.findReplyCalls++;
-    return this.replies.some((reply) => reply.text === '正在处理，请稍候…')
-      ? { messageId: 'om_reply', threadId: this.prewarmThreadId }
+    return this.cardReplies.length > 0
+      ? { messageId: 'om_reply', threadId: this.prewarmThreadId, cardId: 'card_1' }
       : undefined;
   }
 }
@@ -256,12 +274,15 @@ describe('FeishuGateway', () => {
   it('prewarms a thread for a main-stream mention, then dispatches a thread session', async () => {
     await gateway.handleInbound(makeMsg({ mentionedOpenIds: [BOT], text: 'help me' }));
 
-    expect(client.replies).toHaveLength(1);
-    expect(client.replies[0].opts?.replyInThread).toBe(true);
+    // The thread is spawned by a processing card, not a text placeholder.
+    expect(client.replies).toHaveLength(0);
+    expect(client.cardReplies).toHaveLength(1);
+    expect(client.cardReplies[0].opts?.replyInThread).toBe(true);
 
     const session = await sessionService.findByThread('sp_group', 'oc_group', 'omt_prewarm');
     expect(session).toBeDefined();
     expect(session?.kind).toBe('thread');
+    expect(session?.prewarmCardId).toBe('card_1');
 
     const dispatches = sender.dispatches();
     expect(dispatches).toHaveLength(1);
@@ -423,7 +444,7 @@ describe('FeishuGateway', () => {
     await gateway.handleInbound(msg);
     await gateway.handleInbound(msg);
     expect(sender.dispatches()).toHaveLength(1);
-    expect(client.replies).toHaveLength(1);
+    expect(client.cardReplies).toHaveLength(1);
   });
 
   it('ignores group main-stream messages that do not mention the bot', async () => {
@@ -440,7 +461,7 @@ describe('FeishuGateway', () => {
     expect(sender.dispatches()).toHaveLength(1);
     await gateway.handleInbound(message);
     expect(sender.dispatches()).toHaveLength(1);
-    expect(client.replies).toHaveLength(1);
+    expect(client.cardReplies).toHaveLength(1);
   });
 
   it('attributes turns to the resolved display name and keeps the open_id', async () => {
@@ -842,7 +863,7 @@ describe('FeishuGateway', () => {
 
       // Retries reuse the thread spawned by the first attempt instead of searching Feishu again.
       expect(client.findReplyCalls).toBe(1);
-      expect(client.replies.filter((reply) => reply.text === '正在处理，请稍候…')).toHaveLength(1);
+      expect(client.cardReplies).toHaveLength(1);
 
       sender.connected.add('w1');
       await gateway.recover();

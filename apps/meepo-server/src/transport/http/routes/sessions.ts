@@ -24,7 +24,7 @@ interface PostTurnBody {
 export function registerSessionRoutes(app: FastifyInstance, services: ServiceContainer): void {
   app.post('/api/sessions', async (req) => {
     const body = req.body as OpenSessionInput;
-    if (body.channelId || body.anchorMessageId || body.prewarmMessageId)
+    if (body.channelId || body.anchorMessageId || body.prewarmCardId)
       throw validation('IM windows are created by their channel');
     return services.sessionService.getOrCreateByThread({
       spaceId: body.spaceId,
