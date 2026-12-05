@@ -44,6 +44,16 @@ meepo/
 - **Auth & Secret Boundaries**: Read identity only from `Authenticator` request context (no account table); authorize existing resources against their **stored** `spaceId` and reject path/query/body `spaceId` conflicts (`admin` manages `Models`/`Channels` only). Channel secrets/tokens never leave the server (`media.read` proxies images), `DispatchQueue` omits raw `apiKey`s, IM tool pills hide args/results, and worker tool RPCs require an unexpired `running` `runId` lease without mixing `sessionId` and `ticketId`.
 - **Layering, Migrations & Protocol**: `transport → domain → store` one-way (`infra` dependency-free); consumer-defined ports in `domain/` wired via constructor injection in `bootstrap.ts`. SQLite migrations (`migrations.ts`) are append-only; breaking `/ws/worker` changes must bump `CURRENT_PROTOCOL_VERSION` in `@meepo/protocol`.
 
+### Public Repository Hygiene
+
+This repository is public. Code, tests, specs (including `specs/proposals/`), commit messages, and CI files must not contain deployment or business specifics, even from debugging or acceptance runs:
+
+- real names of bots/apps, chat groups, tenants, and other internal systems that ran alongside Meepo; real hostnames, IPs, domains, and local paths;
+- unreleased or internal model aliases, internal provider names, and real IM message/chat/user IDs (run, ticket, and schedule UUIDs from real runs too);
+- credentials of any kind (they belong in the database, env files, or the secret store, never in git).
+
+Use neutral stand-ins instead (`TestBot`, `test-group`, `deploy-host`, `kimi-k3-example`, `om_xxxxxxxx`). Name the real thing only if the argument cannot be made without it, and then keep it out of git: in a local, untracked note. Record acceptance evidence as outcomes ("passed", "ticket cancelled") rather than raw IDs and log paths.
+
 ### TypeScript & Commits
 
 - Strict TypeScript (`strict: true`), Prettier + `typescript-eslint`, named exports, no `any` outside justified serialization boundaries, and no dynamic `import()` in shared core packages unless lazy-loading provider SDKs.
