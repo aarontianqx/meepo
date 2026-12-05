@@ -23,12 +23,12 @@ import type { RunRepository } from '../../domain/runs/run-repository.js';
 import type { SessionService } from '../../domain/sessions/session-service.js';
 import type { TranscriptService } from '../../domain/sessions/transcript-service.js';
 import type { SpaceRepository } from '../../domain/spaces/space-repository.js';
+import { buildProcessingCard } from './card-streamer.js';
 import { DedupCache } from './dedup-cache.js';
 import type { FeishuCardActionEvent, FeishuClient, FeishuMessageEvent } from './feishu-client.js';
 import { parsePostContent } from './post-content.js';
 
 const MESSAGE_DEDUP_TTL_MS = 30 * 60 * 1000;
-const PREWARM_TEXT = '正在处理，请稍候…';
 const WORKER_OFFLINE_TEXT = '当前没有在线的 worker，消息已排队，worker 恢复后会自动处理。';
 const NEW_COMMAND = '/new';
 const BACKFILL_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -311,32 +311,36 @@ export class FeishuGateway {
   ): Promise<DispatchOutcome> {
     let threadId: string;
     let anchorMessageId: string;
-    let prewarmMessageId: string | undefined;
+    let prewarmCardId: string | undefined;
     const spawned =
       decision.threadRef.kind === 'prewarm'
         ? await this.spawnedSession(decision.windowId)
         : undefined;
     if (spawned) {
-      // A retry after a failed dispatch: the thread and prewarm reply already exist.
+      // A retry after a failed dispatch: the thread and its card already exist.
       threadId = spawned.threadId;
       anchorMessageId = spawned.anchorMessageId ?? msg.messageId;
-      prewarmMessageId = spawned.prewarmMessageId;
+      prewarmCardId = spawned.prewarmCardId;
     } else if (decision.threadRef.kind === 'prewarm') {
+      // A thread only exists once someone replies in it, and the session needs its id before
+      // the worker has produced anything. The reply is a "processing" card the first run then
+      // streams into, so the thread never holds a placeholder that has to be deleted.
       const previous = await this.deps.client.findReply?.({
         chatId: msg.chatId,
         parentId: msg.messageId,
         since: Date.now() - 7 * 86400000,
-        text: PREWARM_TEXT,
+        anyCard: true,
       });
+      const cardId = previous?.cardId ?? (await this.deps.client.createCard(buildProcessingCard()));
       const reply =
         previous ??
-        (await this.deps.client.replyText(msg.messageId, PREWARM_TEXT, {
+        (await this.deps.client.replyCard(msg.messageId, cardId, {
           replyInThread: true,
           uuid: this.idempotencyKey(msg.messageId, 'prewarm'),
         }));
       threadId = reply.threadId ?? msg.messageId;
       anchorMessageId = msg.messageId;
-      prewarmMessageId = reply.messageId || undefined;
+      prewarmCardId = cardId;
     } else {
       threadId = decision.threadRef.threadId;
       anchorMessageId = msg.rootId ?? msg.messageId;
@@ -348,7 +352,7 @@ export class FeishuGateway {
       threadId,
       kind: decision.sessionKind,
       anchorMessageId,
-      prewarmMessageId,
+      prewarmCardId,
     });
     this.windowSessions.set(decision.windowId, sessionId);
     this.windowSessions.set(windowIdOf(msg.chatId, threadId, this.deps.channelId), sessionId);
@@ -520,7 +524,7 @@ export class FeishuGateway {
       threadId: string;
       kind: 'main' | 'thread';
       anchorMessageId: string;
-      prewarmMessageId?: string;
+      prewarmCardId?: string;
     }
   ): Promise<string> {
     const cached = this.windowSessions.get(windowId);

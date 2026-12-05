@@ -129,21 +129,21 @@ _Rationale: Credentials change with the upstream service and models change with 
 
 ### Session
 
-| Field              | Type                             | Constraints & Semantics                                                                                      |
-| ------------------ | -------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `id`               | `string`                         | Primary key.                                                                                                 |
-| `spaceId`          | `string`                         | Owning space.                                                                                                |
-| `channelId`        | `string?`                        | Owning IM channel (`''` or absent for console/API-created sessions).                                         |
-| `windowId`         | `string?`                        | Derived IM address `{channelId}:{chatId}:{subId}`.                                                           |
-| `kind`             | `'main' \| 'thread'`             | `main` follows space rebinds and supports `/new`; `thread` stays pinned to its initial worker.               |
-| `chatId`           | `string`                         | IM `chat_id` (or `console:<userId>` for API-opened sessions).                                                |
-| `threadId`         | `string`                         | Thread identifier (`senderOpenId` for p2p, `'_group'` for group main stream, `thread_id` for thread).        |
-| `anchorMessageId`  | `string?`                        | Root IM message ID used as the reply target for outbound cards and notifications.                            |
-| `prewarmMessageId` | `string?`                        | Temporary "processing" message deleted once the first streaming card reply succeeds.                         |
-| `boundWorkerId`    | `string?`                        | Pinned worker ID.                                                                                            |
-| `status`           | `'active' \| 'idle' \| 'closed'` | Partial uniqueness invariant: at most one non-`closed` session per `(spaceId, channelId, chatId, threadId)`. |
-| `createdAt`        | `integer`                        | Creation timestamp.                                                                                          |
-| `lastActiveAt`     | `integer`                        | Last turn or binding activity timestamp.                                                                     |
+| Field             | Type                             | Constraints & Semantics                                                                                       |
+| ----------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `id`              | `string`                         | Primary key.                                                                                                  |
+| `spaceId`         | `string`                         | Owning space.                                                                                                 |
+| `channelId`       | `string?`                        | Owning IM channel (`''` or absent for console/API-created sessions).                                          |
+| `windowId`        | `string?`                        | Derived IM address `{channelId}:{chatId}:{subId}`.                                                            |
+| `kind`            | `'main' \| 'thread'`             | `main` follows space rebinds and supports `/new`; `thread` stays pinned to its initial worker.                |
+| `chatId`          | `string`                         | IM `chat_id` (or `console:<userId>` for API-opened sessions).                                                 |
+| `threadId`        | `string`                         | Thread identifier (`senderOpenId` for p2p, `'_group'` for group main stream, `thread_id` for thread).         |
+| `anchorMessageId` | `string?`                        | Root IM message ID used as the reply target for outbound cards and notifications.                             |
+| `prewarmCardId`   | `string?`                        | Card entity that spawned the thread; claimed once (atomically cleared) by the first run that streams into it. |
+| `boundWorkerId`   | `string?`                        | Pinned worker ID.                                                                                             |
+| `status`          | `'active' \| 'idle' \| 'closed'` | Partial uniqueness invariant: at most one non-`closed` session per `(spaceId, channelId, chatId, threadId)`.  |
+| `createdAt`       | `integer`                        | Creation timestamp.                                                                                           |
+| `lastActiveAt`    | `integer`                        | Last turn or binding activity timestamp.                                                                      |
 
 ### CanonicalEvent & CompactionCache
 

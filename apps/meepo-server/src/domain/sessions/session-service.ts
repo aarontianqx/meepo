@@ -14,7 +14,7 @@ export interface OpenSessionInput {
   threadId: string;
   kind?: SessionKind;
   anchorMessageId?: string;
-  prewarmMessageId?: string;
+  prewarmCardId?: string;
 }
 
 export class SessionService {
@@ -62,7 +62,7 @@ export class SessionService {
       chatId: input.chatId,
       threadId: input.threadId,
       anchorMessageId: input.anchorMessageId,
-      prewarmMessageId: input.prewarmMessageId,
+      prewarmCardId: input.prewarmCardId,
       status: 'active',
       createdAt: now,
       lastActiveAt: now,
@@ -109,6 +109,14 @@ export class SessionService {
     if (session.status === 'idle') session.status = 'active';
     await this.sessions.save(session, expected);
     return session;
+  }
+
+  /**
+   * Hands the card that spawned the thread to the first run that streams into it. Returns it
+   * once; later callers get undefined, so a second run can never overwrite the first reply.
+   */
+  claimPrewarmCard(id: string): Promise<string | undefined> {
+    return this.sessions.claimPrewarmCard(id);
   }
 
   /** Backfills the reply anchor for sessions created before anchors existed. */

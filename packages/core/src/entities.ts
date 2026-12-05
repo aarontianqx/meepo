@@ -133,8 +133,8 @@ export interface Session {
   threadId: string;
   /** Feishu root message used as the reply anchor for thread messages */
   anchorMessageId?: string;
-  /** The prewarm "processing" reply to delete once the card starts streaming */
-  prewarmMessageId?: string;
+  /** Card entity that created this thread; the first run streams into it (see `claimPrewarmCard`) */
+  prewarmCardId?: string;
   /** Worker this session is pinned to */
   boundWorkerId?: string;
   status: 'active' | 'idle' | 'closed';

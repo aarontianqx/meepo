@@ -12,7 +12,7 @@ export interface SessionRow {
   chat_id: string;
   thread_id: string;
   anchor_message_id: string | null;
-  prewarm_message_id: string | null;
+  prewarm_card_id: string | null;
   bound_worker_id: string | null;
   status: string;
   created_at: number;
@@ -29,7 +29,7 @@ export function rowToSession(row: SessionRow): Session {
     chatId: row.chat_id,
     threadId: row.thread_id,
     anchorMessageId: row.anchor_message_id ?? undefined,
-    prewarmMessageId: row.prewarm_message_id ?? undefined,
+    prewarmCardId: row.prewarm_card_id ?? undefined,
     boundWorkerId: row.bound_worker_id ?? undefined,
     status: row.status as Session['status'],
     createdAt: row.created_at,
@@ -39,6 +39,16 @@ export function rowToSession(row: SessionRow): Session {
 
 export class SqliteSessionRepository implements SessionRepository {
   constructor(private readonly db: Database) {}
+
+  async claimPrewarmCard(id: string): Promise<string | undefined> {
+    return this.db.transaction(() => {
+      const row = this.db.prepare('SELECT prewarm_card_id FROM sessions WHERE id=?').get(id) as
+        { prewarm_card_id: string | null } | undefined;
+      if (!row?.prewarm_card_id) return undefined;
+      this.db.prepare('UPDATE sessions SET prewarm_card_id=NULL WHERE id=?').run(id);
+      return row.prewarm_card_id;
+    })();
+  }
 
   async save(
     session: Session,
@@ -59,7 +69,7 @@ export class SqliteSessionRepository implements SessionRepository {
       this.db
         .prepare(
           `INSERT OR REPLACE INTO sessions (
-          id, space_id, kind, chat_id, thread_id, anchor_message_id, prewarm_message_id,
+          id, space_id, kind, chat_id, thread_id, anchor_message_id, prewarm_card_id,
           bound_worker_id, status, created_at, last_active_at, channel_id
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
@@ -70,7 +80,7 @@ export class SqliteSessionRepository implements SessionRepository {
           session.chatId,
           session.threadId,
           session.anchorMessageId ?? null,
-          session.prewarmMessageId ?? null,
+          session.prewarmCardId ?? null,
           session.boundWorkerId ?? null,
           session.status,
           session.createdAt,

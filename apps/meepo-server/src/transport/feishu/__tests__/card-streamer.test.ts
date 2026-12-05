@@ -11,19 +11,15 @@ class FakeFeishuClient implements FeishuClient {
   readonly cardsSentTo: { messageId: string; cardId: string }[] = [];
   readonly cardUpdates: { cardId: string; cardJson: string; sequence: number; uuid: string }[] = [];
   readonly settingsUpdates: { cardId: string; settings: string; sequence: number }[] = [];
-  readonly deletedMessages: string[] = [];
   private nextCard = 0;
 
   async replyText(): Promise<ReplyResult> {
     throw new Error('not used by the card streamer');
   }
 
-  async replyCard(messageId: string, cardId: string): Promise<void> {
+  async replyCard(messageId: string, cardId: string): Promise<ReplyResult> {
     this.cardsSentTo.push({ messageId, cardId });
-  }
-
-  async deleteMessage(messageId: string): Promise<void> {
-    this.deletedMessages.push(messageId);
+    return { messageId: `om_${cardId}`, threadId: 'omt_1' };
   }
 
   async createCard(cardJson: string): Promise<string> {
@@ -61,7 +57,6 @@ const SESSION: Session = {
   chatId: 'oc_1',
   threadId: 'omt_1',
   anchorMessageId: 'om_root',
-  prewarmMessageId: 'om_prewarm',
   status: 'active',
   createdAt: 0,
   lastActiveAt: 0,
@@ -69,10 +64,23 @@ const SESSION: Session = {
 
 const REF = { kind: 'session', sessionId: 's1' } as const;
 
+/** Session port whose thread-spawning card can be claimed once, like the real one. */
+function fakeSessions(prewarmCardId?: string) {
+  let unclaimed = prewarmCardId;
+  return {
+    getSession: async (): Promise<Session> => ({ ...SESSION, prewarmCardId: unclaimed }),
+    claimPrewarmCard: async (): Promise<string | undefined> => {
+      const claimed = unclaimed;
+      unclaimed = undefined;
+      return claimed;
+    },
+  };
+}
+
 function makeStreamer(client: FakeFeishuClient): CardStreamer {
   return new CardStreamer({
     client,
-    sessions: { getSession: async () => SESSION },
+    sessions: fakeSessions(),
     flushIntervalMs: 500,
   });
 }
@@ -92,7 +100,7 @@ describe('CardStreamer', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it('waits for content before replacing prewarm with a card and keeps runId on stop', async () => {
+  it('waits for content before sending a card and keeps runId on stop', async () => {
     const client = new FakeFeishuClient();
     const streamer = makeStreamer(client);
 
@@ -102,13 +110,98 @@ describe('CardStreamer', () => {
     expect(client.createdCards).toHaveLength(0);
     streamer.handleEvent({ type: 'text_delta', runId: 't1', delta: 'Hello' }, REF);
     await vi.advanceTimersByTimeAsync(500);
-    expect(client.deletedMessages).toEqual(['om_prewarm']);
     expect(client.createdCards).toHaveLength(1);
     const card = lastCard(client);
     const tags = card.body.elements.map((e) => e.tag);
     expect(tags).toEqual(['markdown', 'button']);
     expect(card.body.elements.at(-1)).toMatchObject({ value: { runId: 't1' } });
     expect(client.cardsSentTo).toEqual([{ messageId: 'om_root', cardId: 'card_1' }]);
+  });
+
+  describe('thread-spawning card', () => {
+    function streamerWithPrewarm(client: FakeFeishuClient): CardStreamer {
+      return new CardStreamer({
+        client,
+        sessions: fakeSessions('card_prewarm'),
+        flushIntervalMs: 500,
+      });
+    }
+
+    it('streams the first run into the card that created the thread, without a second reply', async () => {
+      const client = new FakeFeishuClient();
+      const streamer = streamerWithPrewarm(client);
+
+      streamer.handleEvent(started(), REF);
+      streamer.handleEvent({ type: 'text_delta', runId: 't1', delta: 'Hello' }, REF);
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(client.createdCards).toHaveLength(0);
+      expect(client.cardsSentTo).toEqual([]);
+      expect(client.cardUpdates).toHaveLength(1);
+      expect(client.cardUpdates[0]).toMatchObject({ cardId: 'card_prewarm', sequence: 1 });
+      expect(lastCard(client).body.elements[0]).toMatchObject({ content: 'Hello' });
+    });
+
+    it('gives later runs their own card, never the spawning one again', async () => {
+      const client = new FakeFeishuClient();
+      const streamer = streamerWithPrewarm(client);
+
+      for (const runId of ['t1', 't2']) {
+        streamer.handleEvent(started(runId), REF);
+        streamer.handleEvent({ type: 'text_delta', runId, delta: runId }, REF);
+        streamer.handleEvent(
+          { type: 'run_completed', runId, workerId: 'w1' } as WorkerStreamEvent,
+          REF
+        );
+        await vi.advanceTimersByTimeAsync(500);
+      }
+
+      expect(client.cardUpdates.filter((u) => u.cardId === 'card_prewarm')).toHaveLength(1);
+      expect(client.createdCards).toHaveLength(1);
+      expect(client.cardsSentTo).toEqual([{ messageId: 'om_root', cardId: 'card_1' }]);
+    });
+
+    it('settles the card when the first run ends without output', async () => {
+      const client = new FakeFeishuClient();
+      const streamer = streamerWithPrewarm(client);
+
+      streamer.handleEvent(started(), REF);
+      streamer.handleEvent(
+        { type: 'run_completed', runId: 't1', workerId: 'w1' } as WorkerStreamEvent,
+        REF
+      );
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(client.createdCards).toHaveLength(0);
+      expect(lastCard(client).body.elements[0]).toMatchObject({
+        content: '本次运行没有可显示的内容。',
+      });
+      expect(client.settingsUpdates.at(-1)).toMatchObject({ cardId: 'card_prewarm' });
+      expect(JSON.parse(client.settingsUpdates.at(-1)!.settings)).toEqual({
+        config: { streaming_mode: false },
+      });
+    });
+
+    it('shows a failure of the first run in the spawning card', async () => {
+      const client = new FakeFeishuClient();
+      const streamer = streamerWithPrewarm(client);
+
+      streamer.handleEvent(started(), REF);
+      streamer.handleEvent(
+        {
+          type: 'run_failed',
+          runId: 't1',
+          workerId: 'w1',
+          code: 'worker_lost',
+          error: 'x',
+        } as WorkerStreamEvent,
+        REF
+      );
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(client.createdCards).toHaveLength(0);
+      expect(JSON.stringify(lastCard(client))).toContain('任务失败');
+    });
   });
 
   it('throttles deltas into full-card updates with increasing sequence', async () => {
@@ -215,7 +308,7 @@ describe('CardStreamer', () => {
     const client = new FakeFeishuClient();
     const streamer = new CardStreamer({
       client,
-      sessions: { getSession: async () => SESSION },
+      sessions: fakeSessions(),
       isUserRun: async () => false,
     });
     streamer.handleEvent(
@@ -277,7 +370,7 @@ describe('CardStreamer', () => {
     const findReply = vi.fn(async () => ({ messageId: 'already-sent' }));
     const streamer = new CardStreamer({
       client: Object.assign(client, { findReply }),
-      sessions: { getSession: async () => SESSION },
+      sessions: fakeSessions(),
       channelId: 'ch',
       outbox: { get: () => state, listPending: () => [state], save: vi.fn() },
     });
@@ -364,7 +457,7 @@ describe('CardStreamer', () => {
       };
       const streamer = new CardStreamer({
         client,
-        sessions: { getSession: async () => SESSION },
+        sessions: fakeSessions(),
         channelId: 'ch',
         outbox: { get: () => projection, listPending: () => [projection], save: vi.fn() },
       });

@@ -10,4 +10,6 @@ export interface SessionRepository {
     channelId?: string
   ): Promise<Session | undefined>;
   listBySpace(spaceId: string): Promise<Session[]>;
+  /** Atomically returns and clears the session's prewarm card id. */
+  claimPrewarmCard(id: string): Promise<string | undefined>;
 }

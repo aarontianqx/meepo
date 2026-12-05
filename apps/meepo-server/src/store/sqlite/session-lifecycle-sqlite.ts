@@ -33,7 +33,7 @@ export class SqliteSessionLifecycle implements SessionLifecycleRepository {
       const { effects } = this.TxClose(sessionId, now);
       this.db
         .prepare(
-          `INSERT INTO sessions(id,space_id,kind,chat_id,thread_id,bound_worker_id,status,created_at,last_active_at,anchor_message_id,prewarm_message_id,channel_id)
+          `INSERT INTO sessions(id,space_id,kind,chat_id,thread_id,bound_worker_id,status,created_at,last_active_at,anchor_message_id,prewarm_card_id,channel_id)
         VALUES(?,?,?,?,?,NULL,'active',?,?,?,NULL,?)`
         )
         .run(

@@ -13,6 +13,8 @@ const IMAGE_PLACEHOLDER = '[图片]';
 export interface ReplyResult {
   messageId: string;
   threadId?: string;
+  /** Card entity of an interactive reply, when the lookup resolved it */
+  cardId?: string;
 }
 
 /** Raw `im.message.receive_v1` event, reduced to the fields the gateway reads. */
@@ -63,6 +65,8 @@ export interface FeishuClient {
     since: number;
     cardId?: string;
     text?: string;
+    /** Match the first card this app replied with under `parentId`, whatever its entity */
+    anyCard?: boolean;
   }): Promise<ReplyResult | undefined>;
   replyText(
     messageId: string,
@@ -73,8 +77,7 @@ export interface FeishuClient {
     messageId: string,
     cardId: string,
     opts?: { replyInThread?: boolean; uuid?: string }
-  ): Promise<void>;
-  deleteMessage(messageId: string): Promise<void>;
+  ): Promise<ReplyResult>;
   createCard(cardJson: string): Promise<string>;
   updateCard(cardId: string, cardJson: string, sequence: number, uuid: string): Promise<void>;
   updateCardSettings(cardId: string, settings: string, sequence: number): Promise<void>;
@@ -112,6 +115,7 @@ export class LarkFeishuClient implements FeishuClient {
     since: number;
     cardId?: string;
     text?: string;
+    anyCard?: boolean;
   }): Promise<ReplyResult | undefined> {
     let pageToken: string | undefined;
     do {
@@ -134,14 +138,21 @@ export class LarkFeishuClient implements FeishuClient {
           message.deleted
         )
           continue;
-        if (input.cardId && message.msg_type === 'interactive' && message.message_id) {
+        const wantsCard = input.cardId !== undefined || input.anyCard;
+        if (
+          wantsCard &&
+          message.msg_type === 'interactive' &&
+          message.message_id &&
+          (!input.anyCard || message.parent_id === input.parentId)
+        ) {
           const converted = await this.client.cardkit.v1.card.idConvert({
             data: { message_id: message.message_id },
           });
           if (converted.code)
             throw new Error(`Card reconciliation failed: ${converted.code} ${converted.msg}`);
-          if (converted.data?.card_id === input.cardId)
-            return { messageId: message.message_id, threadId: message.thread_id };
+          const cardId = converted.data?.card_id;
+          if (cardId && (input.anyCard || cardId === input.cardId))
+            return { messageId: message.message_id, threadId: message.thread_id, cardId };
         }
         if (
           input.text !== undefined &&
@@ -180,7 +191,7 @@ export class LarkFeishuClient implements FeishuClient {
     messageId: string,
     cardId: string,
     opts?: { replyInThread?: boolean; uuid?: string }
-  ): Promise<void> {
+  ): Promise<ReplyResult> {
     const res = await this.client.im.v1.message.reply({
       path: { message_id: messageId },
       data: {
@@ -191,11 +202,7 @@ export class LarkFeishuClient implements FeishuClient {
       },
     });
     if (res.code) throw new Error(`im message.reply (card) failed: ${res.code} ${res.msg}`);
-  }
-
-  async deleteMessage(messageId: string): Promise<void> {
-    const res = await this.client.im.v1.message.delete({ path: { message_id: messageId } });
-    if (res.code) throw new Error(`im message.delete failed: ${res.code} ${res.msg}`);
+    return { messageId: res.data?.message_id ?? '', threadId: res.data?.thread_id };
   }
 
   async createCard(cardJson: string): Promise<string> {

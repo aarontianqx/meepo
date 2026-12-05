@@ -35,6 +35,13 @@ export class MemorySessionRepository extends MemoryTable<Session> implements Ses
     );
   }
 
+  async claimPrewarmCard(id: string): Promise<string | undefined> {
+    const session = await this.getById(id);
+    const cardId = session?.prewarmCardId;
+    if (session && cardId) await super.save({ ...session, prewarmCardId: undefined });
+    return cardId;
+  }
+
   async listBySpace(spaceId: string): Promise<Session[]> {
     const all = await this.list();
     return all.filter((row) => row.spaceId === spaceId);

@@ -399,6 +399,18 @@ export const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 22,
+    name: 'session prewarm card',
+    up(db) {
+      // The thread-spawning reply is now the first run's streaming card, not a text placeholder.
+      // A stored message id is not a card id, so nothing carries over.
+      db.exec(`
+        ALTER TABLE sessions RENAME COLUMN prewarm_message_id TO prewarm_card_id;
+        UPDATE sessions SET prewarm_card_id = NULL;
+      `);
+    },
+  },
 ];
 
 /** Applies pending migrations in version order, tracking progress via `user_version`. */
