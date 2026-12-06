@@ -133,4 +133,4 @@ Run these only when a change touches the IM adapter, routing, media, or card ren
 ## 6. Current Implementation Notes
 
 - Runs are executed by hand or by a coding agent against a development deployment; there is no automated harness yet. The request-capture proxy is a throwaway script, not part of the repository.
-- CX-6 needs a registry entry with a small context window; until one is routinely available, it is run only for changes to compaction. As of the last run it does not pass: see the compaction note in [Worker Data Plane](../architecture/worker-data-plane.md).
+- CX-6 needs a registry entry with a small context window; until one is routinely available, it is run only for changes to compaction.
