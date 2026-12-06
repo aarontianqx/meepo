@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Channel, ChannelService } from '../../domain/channels/channel-service.js';
+import type { ImSendTarget } from '../../domain/outbound/im-send-service.js';
 import type { StreamRenderHook } from '../../domain/sessions/stream-processor.js';
 import type { SessionService } from '../../domain/sessions/session-service.js';
 
@@ -7,6 +8,7 @@ export interface ChannelConnection {
   stop(): void;
   render: StreamRenderHook;
   notify(sessionId: string, text: string): Promise<void>;
+  sendText(target: ImSendTarget, text: string, uuid: string): Promise<{ messageId: string }>;
 }
 
 /** Owns exactly one Feishu long connection per registered app. */
@@ -61,6 +63,16 @@ export class ChannelRuntime {
     const session = await this.sessions.getSession(sessionId);
     if (session.channelId)
       await this.live.get(session.channelId)?.connection.notify(sessionId, text);
+  }
+  async sendText(
+    channelId: string,
+    target: ImSendTarget,
+    text: string,
+    uuid: string
+  ): Promise<{ messageId: string }> {
+    const live = this.live.get(channelId);
+    if (!live) throw new Error(`Channel is not online: ${channelId}`);
+    return live.connection.sendText(target, text, uuid);
   }
   stop(): void {
     for (const entry of this.live.values()) entry.connection.stop();

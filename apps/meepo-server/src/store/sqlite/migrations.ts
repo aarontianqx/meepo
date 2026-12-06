@@ -411,6 +411,27 @@ export const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 23,
+    name: 'im outbound messages',
+    up(db) {
+      db.exec(`
+        CREATE TABLE im_outbound_messages (
+          idempotency_key TEXT PRIMARY KEY,
+          channel_id TEXT NOT NULL,
+          chat_id TEXT NOT NULL,
+          sub_id TEXT NOT NULL,
+          external_message_id TEXT NOT NULL,
+          author TEXT NOT NULL,
+          text TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          delivered_session_id TEXT
+        );
+        CREATE INDEX im_outbound_undelivered ON im_outbound_messages(channel_id, chat_id, sub_id)
+          WHERE delivered_session_id IS NULL;
+      `);
+    },
+  },
 ];
 
 /** Applies pending migrations in version order, tracking progress via `user_version`. */

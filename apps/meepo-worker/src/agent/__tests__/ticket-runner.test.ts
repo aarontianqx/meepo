@@ -134,6 +134,7 @@ describe('TicketRunner', () => {
     const toolNames = (initial?.tools ?? []).map((tool) => tool.name);
     expect(toolNames).toEqual(expect.arrayContaining(['read', 'bash', 'edit', 'write']));
     expect(toolNames).not.toContain('CronCreate');
+    expect(toolNames).not.toContain('ImSend');
 
     expect(agents[0].prompts[0]).toContain('# Objective\nFix the flaky login test');
     expect(agents[0].prompts[0]).toContain('# Context\nFails on CI only');
@@ -237,5 +238,16 @@ describe('TicketRunner', () => {
 
     resolvers.shift()?.();
     await second;
+  });
+
+  it('injects ImSend tool when rpc is provided', async () => {
+    const { runner, captured } = setup({
+      rpc: vi.fn(),
+    });
+
+    await runner.handleDispatch(envelope({ runId: 'run-rpc', ticketId: 'ticket-rpc' }));
+
+    const toolNames = (captured[0].initialState?.tools ?? []).map((tool) => tool.name);
+    expect(toolNames).toContain('ImSend');
   });
 });

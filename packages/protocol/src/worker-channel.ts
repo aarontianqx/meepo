@@ -46,6 +46,7 @@ export const WORKER_CHANNEL_METHODS = {
   cronList: 'cron.list',
   cronDelete: 'cron.delete',
   ticketCreate: 'ticket.create',
+  imSend: 'im.send',
 } as const;
 
 /** Notifications the server pushes to the worker. */
@@ -90,6 +91,22 @@ export interface CompactionRecordParams {
   coversThroughSeq: number;
   degraded?: boolean;
 }
+export interface ImSendParams {
+  runId: string;
+  sessionId?: string;
+  ticketId?: string;
+  text: string;
+  /** A chat bound to the session's channel; defaults to the caller's own window. */
+  targetChatId?: string;
+  /** Retry key: the same key never posts twice. */
+  idempotencyKey: string;
+}
+
+export interface ImSendResult {
+  messageId: string;
+  chatId: string;
+}
+
 export type WorkerChannelUpstream =
   | RpcRequest<typeof WORKER_CHANNEL_METHODS.compactionRecord, CompactionRecordParams>
   | RpcRequest<typeof WORKER_CHANNEL_METHODS.mediaRead, MediaReadParams>
@@ -118,6 +135,7 @@ export type WorkerChannelUpstream =
   | RpcRequest<typeof WORKER_CHANNEL_METHODS.cronList, CronListParams>
   | RpcRequest<typeof WORKER_CHANNEL_METHODS.cronDelete, CronDeleteParams>
   | RpcRequest<typeof WORKER_CHANNEL_METHODS.ticketCreate, TicketCreateParams>
+  | RpcRequest<typeof WORKER_CHANNEL_METHODS.imSend, ImSendParams>
   | RpcNotification<typeof SERVER_CHANNEL_EVENTS.stream, WorkerStreamEvent>;
 
 export type WorkerChannelDownstream =
@@ -131,6 +149,7 @@ export type WorkerChannelDownstream =
   | RpcResponse<ScheduleView[]>
   | RpcResponse<{ deleted: true }>
   | RpcResponse<TicketCreateResult>
+  | RpcResponse<ImSendResult>
   | RpcNotification<typeof WORKER_CHANNEL_EVENTS.turnDispatch, TurnDispatchEnvelope>
   | RpcNotification<typeof WORKER_CHANNEL_EVENTS.ticketDispatch, TicketDispatchEnvelope>
   | RpcNotification<typeof WORKER_CHANNEL_EVENTS.runSteer, RunSteerPayload>

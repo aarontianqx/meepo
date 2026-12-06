@@ -9,7 +9,7 @@ import { withTicketContext } from './tool-context.js';
 import type { AnyAgentTool } from './tools.js';
 import { buildBasePrompt, renderPrompt, type PreparedPrompt } from './prompt.js';
 import { WORKER_CHANNEL_METHODS, formatInstant } from '@meepo/protocol';
-import { buildMemoryTools } from './tools.js';
+import { buildMemoryTools, buildImSendTool } from './tools.js';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -124,14 +124,25 @@ export class TicketRunner {
               ...createCodingTools(workDir, codingToolOptions(prepared?.timezone)),
               ...(lease?.tools ?? this.deps.extraTools?.() ?? []),
               ...(this.deps.rpc
-                ? buildMemoryTools(
-                    (method, params) =>
-                      this.deps.rpc!(method, {
-                        ...(params as Record<string, unknown>),
-                        runId: envelope.runId,
-                      }),
-                    { ticketId: envelope.ticketId }
-                  )
+                ? [
+                    ...buildMemoryTools(
+                      (method, params) =>
+                        this.deps.rpc!(method, {
+                          ...(params as Record<string, unknown>),
+                          runId: envelope.runId,
+                        }),
+                      { ticketId: envelope.ticketId }
+                    ),
+                    buildImSendTool(
+                      (method, params) =>
+                        this.deps.rpc!(method, {
+                          ...(params as Record<string, unknown>),
+                          runId: envelope.runId,
+                        }),
+                      { ticketId: envelope.ticketId },
+                      () => envelope.runId
+                    ),
+                  ]
                 : []),
             ],
             workDir

@@ -1,7 +1,7 @@
 import { WORKER_CHANNEL_METHODS, type Timing } from '@meepo/protocol';
 import { describe, expect, it } from 'vitest';
 
-import { buildCronTools, buildMemoryTools, buildTicketTools } from '../tools.js';
+import { buildCronTools, buildMemoryTools, buildTicketTools, buildImSendTool } from '../tools.js';
 
 interface RpcCall {
   method: string;
@@ -230,5 +230,48 @@ describe('buildMemoryTools', () => {
         expected_revision: 0,
       })
     ).rejects.toThrow('not_found');
+  });
+});
+
+describe('buildImSendTool', () => {
+  it('tells the model not to use ImSend for its own answer', () => {
+    const { rpc } = rpcRecorder();
+    const tool = buildImSendTool(rpc, { sessionId: 's1' }, () => 'run-1');
+    expect(tool.name).toBe('ImSend');
+    expect(tool.description).toContain('final answer');
+  });
+
+  it('forwards text and targetChatId with runId and a retry-stable idempotencyKey', async () => {
+    const { rpc, calls } = rpcRecorder({ messageId: 'om_123', chatId: 'oc_test' });
+    const tool = buildImSendTool(rpc, { sessionId: 's1' }, () => 'run-1');
+
+    const result = await tool.execute('call-send-1', {
+      text: 'hello from test',
+      targetChatId: 'oc_test',
+    });
+
+    expect(calls).toEqual([
+      {
+        method: WORKER_CHANNEL_METHODS.imSend,
+        params: {
+          runId: 'run-1',
+          sessionId: 's1',
+          text: 'hello from test',
+          targetChatId: 'oc_test',
+          idempotencyKey: 'run-1-call-send-1',
+        },
+      },
+    ]);
+    const text = result.content[0].type === 'text' ? result.content[0].text : '';
+    expect(text).toContain('"messageId": "om_123"');
+  });
+
+  it('fails if no active runId is available', async () => {
+    const { rpc } = rpcRecorder();
+    const tool = buildImSendTool(rpc, { sessionId: 's1' }, () => undefined);
+
+    await expect(tool.execute('call-fail', { text: 'test' })).rejects.toThrow(
+      'No active run ID available'
+    );
   });
 });
