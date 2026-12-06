@@ -24,7 +24,7 @@ export interface WorkerConfig {
   ticketsDir: string;
   /** Root for per-session conversation journals; always `<dataDir>/journals` */
   journalsDir: string;
-  /** Skills scanned at cold start; defaults to `<dataDir>/skills`, never the personal `~/.agents` */
+  /** Skills scanned at cold start; defaults to `<dataDir>/skills`, never the personal `~/.agents`; a leading `~` is expanded */
   skillsDir: string;
   /** Per-file cap for a project's AGENTS.md appended to tool results and carried at compaction */
   projectInstructionFileBytes: number;
@@ -54,7 +54,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
     enrollmentToken,
     workerId: persistentWorkerId(mergedEnv),
     dataDir,
-    skillsDir: env.MEEPO_SKILLS_DIR ?? file.skillsDir ?? join(dataDir, 'skills'),
+    skillsDir: expandHome(env.MEEPO_SKILLS_DIR ?? file.skillsDir ?? join(dataDir, 'skills')),
     tags: (env.MEEPO_TAGS ?? file.tags?.join(',') ?? '')
       .split(',')
       .map((tag) => tag.trim())
@@ -93,6 +93,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
   if (!['ws:', 'wss:'].includes(new URL(config.serverUrl).protocol))
     throw new Error('Invalid worker server URL');
   return config;
+}
+
+/** Replaces a leading `~` with the home directory; config values never pass through a shell. */
+function expandHome(path: string): string {
+  return path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(1)) : path;
 }
 
 function persistentWorkerId(env: NodeJS.ProcessEnv): string {
