@@ -493,7 +493,8 @@ export class SessionRunner {
     let compacted: AgentMessage[] | undefined;
     try {
       compacted = await this.compactor.compact(messages);
-    } catch {
+    } catch (error) {
+      console.warn('history compaction failed; truncating instead', error);
       compacted = undefined;
     }
     if (!compacted) {

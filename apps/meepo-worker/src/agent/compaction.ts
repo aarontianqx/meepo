@@ -113,7 +113,7 @@ export function createCompactor(
           undefined,
           BACKGROUND_CONTEXT
         );
-        if (!result.ok) throw new Error('History summary failed');
+        if (!result.ok) throw new Error(`History summary failed: ${result.error.message}`);
         return result.value;
       }
     );
