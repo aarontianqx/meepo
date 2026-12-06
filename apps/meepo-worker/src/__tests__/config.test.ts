@@ -1,5 +1,6 @@
+import { writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -25,6 +26,21 @@ describe('loadConfig skillsDir', () => {
   it('honors MEEPO_SKILLS_DIR', () => {
     expect(loadConfig({ ...base(), MEEPO_SKILLS_DIR: '/opt/skills' }).skillsDir).toBe(
       '/opt/skills'
+    );
+  });
+
+  it('expands a leading ~ from the environment and from worker.toml', () => {
+    const expected = join(homedir(), '.agents', 'skills');
+    expect(loadConfig({ ...base(), MEEPO_SKILLS_DIR: '~/.agents/skills' }).skillsDir).toBe(
+      expected
+    );
+    writeFileSync(join(dir, 'worker.toml'), 'skillsDir = "~/.agents/skills"\n');
+    expect(loadConfig(base()).skillsDir).toBe(expected);
+  });
+
+  it('leaves a ~ that is not a leading home reference alone', () => {
+    expect(loadConfig({ ...base(), MEEPO_SKILLS_DIR: '/opt/~skills' }).skillsDir).toBe(
+      '/opt/~skills'
     );
   });
 });
