@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const ROOT = process.cwd();
+const EVERGREEN_DIRS = ['specs/architecture', 'specs/features', 'specs/testing'];
 const IGNORED_DIRS = new Set(['.git', 'node_modules', '.moon', 'dist', 'build', 'coverage']);
 
 function slugify(heading) {
@@ -49,8 +50,7 @@ for (const file of files) {
   const relFile = path.relative(ROOT, file).split(path.sep).join('/');
   const raw = fs.readFileSync(file, 'utf8');
   const clean = stripFencedCode(raw);
-  const isEvergreen =
-    relFile.startsWith('specs/architecture/') || relFile.startsWith('specs/features/');
+  const isEvergreen = EVERGREEN_DIRS.some((dir) => relFile.startsWith(`${dir}/`));
 
   if (isEvergreen) {
     const headLines = clean
@@ -100,7 +100,7 @@ for (const file of files) {
   }
 }
 
-for (const sub of ['specs/architecture', 'specs/features']) {
+for (const sub of EVERGREEN_DIRS) {
   for (const name of fs.readdirSync(path.join(ROOT, sub))) {
     if (!name.endsWith('.md')) continue;
     const rel = `${sub}/${name}`;

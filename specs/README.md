@@ -4,7 +4,7 @@ This directory holds the authoritative architectural and functional specificatio
 
 ## 1. Purpose and Authoring Standard
 
-`specs/architecture/` and `specs/features/` form a **self-contained, implementation-independent design specification** of the system:
+`specs/architecture/` and `specs/features/` form a **self-contained, implementation-independent design specification** of the system, and `specs/testing/` holds the evergreen catalog of end-to-end cases used to verify it:
 
 - **Implementation Sufficiency**: Together, the evergreen specifications define Meepo's domain models, invariants, state machines, wire protocols, HTTP APIs, prompt/context assembly rules, security boundaries, limits, and failure semantics with enough precision to build an interoperable or clean-room implementation in any language without reading the current TypeScript codebase.
 - **Abstraction Discipline**: Specifications stay at the level of system boundaries, logical schemas, observable contracts, and behavioral invariants. Framework-internal mechanics, private helper names, test-double limitations, and historical database migration numbers do not belong in evergreen documents.
@@ -34,18 +34,19 @@ Each kind of contract has **one authoritative home**. Other documents summarize 
 
 Any code change that alters an observable contract or invariant must update its owning specification(s) in the **same task**:
 
-| Code / Behavioral Change                                                            | Specifications to Update                                                                           |
-| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| Persisted entity fields, constraints, uniqueness rules, or retention windows        | `architecture/domain-model.md` (+ owning feature spec if lifecycle changes)                        |
-| HTTP route, request/response shape, auth gate, error code, webhook, or Console WS   | `architecture/control-plane-api.md` (+ `features/console.md` if operator workflow changes)         |
-| `/ws/worker` RPC, notification, stream event, ACK/lease rule, or payload bound      | `architecture/worker-protocol.md` + `architecture/worker-data-plane.md`                            |
-| Cross-entity atomic transaction (`Tx*`), server maintenance loop, or secret storage | `architecture/server-control-plane.md`                                                             |
-| Local workspace tool, MCP reload, directory/media cache, model effort, compaction   | `architecture/worker-data-plane.md` (+ `features/ticket-pipeline.md` if read-only allowlist moves) |
-| System prompt text, freeze/refresh rules, turn XML/text wrappers, event rehydration | `features/prompt-and-context.md`                                                                   |
-| Space/Channel/Window routing, roles, `/new`, space rebind, or IM card rendering     | `features/space-and-chat.md` / `features/interactive-session.md`                                   |
-| Ticket state machine, retry eligibility, receipts, or `Schedule` / `Run` behavior   | `features/ticket-pipeline.md` / `features/triggers-and-scheduling.md`                              |
-| Space memory constraints, Memory Map rendering, search ranking, or Console pages    | `features/memory.md` / `features/console.md`                                                       |
-| Adding, renaming, or removing an evergreen spec file                                | Register in §4 Reading Map below (verified mechanically by `pnpm check`)                           |
+| Code / Behavioral Change                                                               | Specifications to Update                                                                           |
+| -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Persisted entity fields, constraints, uniqueness rules, or retention windows           | `architecture/domain-model.md` (+ owning feature spec if lifecycle changes)                        |
+| HTTP route, request/response shape, auth gate, error code, webhook, or Console WS      | `architecture/control-plane-api.md` (+ `features/console.md` if operator workflow changes)         |
+| `/ws/worker` RPC, notification, stream event, ACK/lease rule, or payload bound         | `architecture/worker-protocol.md` + `architecture/worker-data-plane.md`                            |
+| Cross-entity atomic transaction (`Tx*`), server maintenance loop, or secret storage    | `architecture/server-control-plane.md`                                                             |
+| Local workspace tool, MCP reload, directory/media cache, model effort, compaction      | `architecture/worker-data-plane.md` (+ `features/ticket-pipeline.md` if read-only allowlist moves) |
+| System prompt text, freeze/refresh rules, turn XML/text wrappers, event rehydration    | `features/prompt-and-context.md`                                                                   |
+| Space/Channel/Window routing, roles, `/new`, space rebind, or IM card rendering        | `features/space-and-chat.md` / `features/interactive-session.md`                                   |
+| Ticket state machine, retry eligibility, receipts, or `Schedule` / `Run` behavior      | `features/ticket-pipeline.md` / `features/triggers-and-scheduling.md`                              |
+| Space memory constraints, Memory Map rendering, search ranking, or Console pages       | `features/memory.md` / `features/console.md`                                                       |
+| An end-to-end behavior that only shows with a real server, worker, model or IM channel | `testing/regression-catalog.md` (add or retire a case; obey its admission rules)                   |
+| Adding, renaming, or removing an evergreen spec file                                   | Register in §4 Reading Map below (verified mechanically by `pnpm check`)                           |
 
 ### 2.4 Concrete Do / Don't Examples
 
@@ -103,6 +104,12 @@ Read these to understand domain workflows, user-facing behavior, and state machi
 5. [**Triggers and Scheduling**](features/triggers-and-scheduling.md) — Unified `Schedule → Ticket | Turn | Run` execution model, cron/jitter/coalescing rules, and agent scheduling tools.
 6. [**Space Memory**](features/memory.md) — Entry constraints, tombstone-backed revisions, deterministic Memory Map injection, trigram search, and memory tools.
 7. [**Management Console**](features/console.md) — Administrative and observational UI capabilities, role matrix, live transcript viewing, mailbox injection, and manual review.
+
+### Testing (`specs/testing/`)
+
+Read this before running or extending full-regression verification:
+
+1. [**Full-Regression Test Catalog**](testing/regression-catalog.md) — Admission rules for end-to-end cases, run modes and environment, the case list by area, and the change-to-cases impact map.
 
 ### Historical Proposals (`specs/proposals/`)
 

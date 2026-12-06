@@ -1,0 +1,136 @@
+# Full-Regression Test Catalog
+
+> **Scope**: Owns the list of end-to-end cases that are re-run against a real deployment after large changes, the rules for admitting new cases, and how a run is executed and reported. Behavior under test is owned by the documents in `specs/architecture/` and `specs/features/`; unit and integration tests live next to the code.
+
+## 1. Purpose and Admission Rules
+
+Unit tests with fakes cannot show effects that only appear when the server, a worker, a real model endpoint, the filesystem and (sometimes) an IM channel work together: a prompt prefix that silently stops matching the provider's cache, a message that is never delivered, a tool call left unpaired after a crash. This catalog is the short list of such effects. It is run in full after a large change (new protocol field, runner lifecycle change, prompt assembly change, dependency or runtime upgrade), and by impact area for smaller ones (see [§5](#5-impact-map)).
+
+A case is admitted only if **all** of these hold:
+
+1. **Integration-only**: a unit or integration test with in-memory doubles cannot establish the outcome, because it depends on at least two of: a running server, a worker process, a real model endpoint, real files and processes, a live IM channel.
+2. **Costly when broken**: a regression is user-visible, loses data or messages, or silently multiplies cost (for example by invalidating the prompt cache).
+3. **Observable pass criterion**: the case states what is looked at (an HTTP response, a run status, a transcript event, a hash of a model request, a message in a chat) and what value passes. "Looks right" is not a criterion.
+4. **Not already covered**: no other case checks the same outcome. Extend or merge before adding.
+5. **Cheap enough**: one case needs at most a few model turns and minutes of attention. Anything needing a special provider, a large synthetic context, or a human watching is marked as such, or stays out.
+
+Rules for changing the catalog:
+
+- A new case states its owner spec, why a unit test cannot cover it, and its pass criterion in the same change that adds it. A bug found by hand becomes a case only if it meets the rules above; otherwise it becomes a unit test.
+- When a unit or integration test comes to cover a case's outcome, the case is removed in the same change.
+- Cases are never added for pure logic, a single module's behavior, cosmetic rendering, performance numbers, or anything that works the same with the model replaced by a stub.
+- Case IDs are stable and never reused. Retired IDs are simply deleted.
+
+## 2. Run Modes and Environment
+
+Each case carries one mode:
+
+| Mode      | How it is driven                                                                                                              | Use when                                                             |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| **API**   | Console HTTP API on a non-IM `main` session (`POST /api/sessions`, `POST /api/sessions/:id/turns`) plus the worker processes. | Default. Needs no IM channel and touches no chat.                    |
+| **FAULT** | API mode plus deliberate failure: killing a worker or server, or switching the space's bound worker.                          | The case is about recovery, migration, or interruption.              |
+| **IM**    | A real message in a real chat on a registered channel, observed in the chat and through the API.                              | The outcome depends on IM semantics: routing, threads, media, cards. |
+
+Environment for a full run:
+
+- One server and **two workers** enrolled for the same space, so migration and failover can be exercised. Workers run as separate processes with separate data directories.
+- A real model endpoint with at least one reasoning-capable entry. Mock models are not used: several cases exist because a real provider validates replayed reasoning and caches prefixes.
+- For **IM** cases, exactly one consumer per IM application. A second long-connection consumer on the same application splits events and makes results meaningless.
+- Observation points: the sessions, runs and events APIs; worker and server logs; the chat itself for IM cases.
+- **Request capture** (needed by the context-continuity cases): a pass-through proxy in front of the model endpoint that records, per request, each message's role and a hash of its serialized form plus the system-prompt hash. It never records content or credentials. Two consecutive requests of one session have an _identical prefix of N messages_ when the first N message hashes match.
+- Test sessions are closed and temporary changes (provider URL, bound worker) are reverted at the end of a run.
+
+Run results are reported as outcomes (case ID, pass/fail, one line of evidence) in the pull request or a note under `specs/proposals/`, never in this catalog. Evidence contains no real hostnames, chat or user identifiers, credentials, or internal provider names.
+
+## 3. Case Catalog
+
+Each case lists its mode, steps, and pass criterion. "Turn" means one user message and the run it causes.
+
+### 3.1 Context Continuity (owner: [Worker Data Plane](../architecture/worker-data-plane.md), [Prompt and Context](../features/prompt-and-context.md))
+
+| ID   | Mode  | Steps                                                                                                                                                                 | Pass criterion                                                                                                                                                                                                                            |
+| ---- | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CX-1 | FAULT | Two turns that each call a tool, restart the session's worker, then a third turn. Request capture on.                                                                 | The first request after the restart repeats every message of the previous request unchanged, including assistant reasoning, tool results, user-message framing and the system prompt (identical prefix covers all earlier messages).      |
+| CX-2 | FAULT | Turn on worker A; switch the space's bound worker to B; turn on B; switch back to A; turn on A.                                                                       | Each turn completes and the model recalls facts from every earlier turn. On A's second stint the request carries no reasoning from before the move (context rebuilt from the transcript), and every earlier turn's content is present.    |
+| CX-3 | FAULT | Start a turn whose tool call runs long, kill the worker process with `SIGKILL` mid-tool, restart it, send another turn.                                               | The interrupted run ends `failed` (lease or worker loss). The next turn succeeds with no provider error about unpaired tool calls, and the model reports the earlier operation's outcome as unknown instead of repeating or inventing it. |
+| CX-4 | API   | Turn on one model entry; change the space's model to another entry (a reasoning-capable one with a different provider or model name); restart the worker; turn again. | The turn succeeds with no provider validation error about replayed reasoning, and recalls earlier turns.                                                                                                                                  |
+| CX-5 | API   | Open a new session on a worker that has never run it, with a transcript containing earlier turns (for example via CX-2's worker B).                                   | The model recalls the earlier turns from the transcript alone; no error.                                                                                                                                                                  |
+| CX-6 | API   | _Requires a registry entry with a small context window._ Grow a session past the compaction threshold, then restart the worker and send a turn.                       | Compaction happened before the restart (summary note in the transcript), and the turn after the restart resumes the compacted context: the request's message count is far below the full history.                                         |
+
+### 3.2 Turn Pipeline and Recovery (owner: [Interactive Session](../features/interactive-session.md), [Worker Protocol](../architecture/worker-protocol.md))
+
+| ID   | Mode  | Steps                                                                      | Pass criterion                                                                                                                                               |
+| ---- | ----- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| TP-1 | API   | One turn that requires a shell command and a file write, then read-back.   | Run `completed`; transcript has `user_message`, `tool_call`/`tool_result` pairs and `assistant_text` in order; the file exists in the session directory.     |
+| TP-2 | API   | While one turn is running, send three more `wait` turns quickly.           | The queued turns run as one merged turn: exactly one surviving run answers all three, the others end `merged` pointing at it; the reply addresses all three. |
+| TP-3 | API   | Start a long-running shell command, abort the run through the API.         | Run ends `failed(interrupted)`; the subprocess is gone on the worker host within seconds; the session accepts the next turn.                                 |
+| TP-4 | FAULT | Stop the bound worker, send two turns, start the worker again.             | Both turns stay `queued`; after reconnect they are delivered as one merged turn and complete; nothing is lost or answered twice.                             |
+| TP-5 | FAULT | Restart the server while a worker is connected and idle, then send a turn. | The worker reconnects and reconciles without manual action; the turn completes.                                                                              |
+| TP-6 | FAULT | Restart the server while a run is executing.                               | After reconnect the run is either completed with all its events present, or failed with an explicit reason. No run stays `running` indefinitely.             |
+
+### 3.3 Session Lifecycle and Migration (owner: [Interactive Session](../features/interactive-session.md), [Space and Chat](../features/space-and-chat.md))
+
+| ID   | Mode  | Steps                                                                                | Pass criterion                                                                                                                                                     |
+| ---- | ----- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| SL-1 | FAULT | Rebind the space while a `main` session's run is executing.                          | The run ends `failed(interrupted)`; a migration `system_note` is appended; the next turn runs on the new worker and the old worker's session directory is removed. |
+| SL-2 | IM    | With a `thread` session in a bound group, rebind the space, then send in the thread. | The thread session stays on its original worker and keeps its local files.                                                                                         |
+| SL-3 | IM    | Send `/new` in a `main` window after a conversation with a created file.             | A fresh session answers without the earlier context; the old transcript remains readable in the Console.                                                           |
+
+### 3.4 Tools, Memory, Isolation (owner: [Worker Data Plane](../architecture/worker-data-plane.md), [Space Memory](../features/memory.md))
+
+| ID   | Mode | Steps                                                                                                                         | Pass criterion                                                                                                                                                       |
+| ---- | ---- | ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TL-1 | API  | Ask the agent to run a command that prints more than 64 KiB.                                                                  | The model sees a head/tail preview with a local artifact path; the artifact holds the full output; the transcript event stays within its payload bound.              |
+| TL-2 | API  | Ask the agent to print its environment filtered for `MEEPO_`.                                                                 | Nothing is printed: shell and MCP subprocesses do not inherit worker configuration or secrets.                                                                       |
+| TL-3 | API  | In a directory containing a project `AGENTS.md`, make the agent read a file twice under it.                                   | The instructions block is appended to the first tool result only; the second touch does not repeat it.                                                               |
+| TL-4 | API  | Write a memory entry in one session; open a second session in the same space, ask about it; restart the worker; open a third. | The second session finds the entry by search; the third session's system prompt is identical to the second's (Memory Map unchanged) and lists the entry's directory. |
+
+### 3.5 Scheduling and Tickets (owner: [Triggers and Scheduling](../features/triggers-and-scheduling.md), [Ticket Pipeline](../features/ticket-pipeline.md))
+
+| ID   | Mode | Steps                                                                        | Pass criterion                                                                                                                          |
+| ---- | ---- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| SC-1 | API  | Ask the agent to schedule a one-shot wakeup a minute ahead; wait.            | At the due time a turn starts in the same session, with the schedule as its source, and the agent acts on it; the schedule is consumed. |
+| SC-2 | API  | Ask the agent to create a ticket with a small objective.                     | The ticket is claimed by a worker, runs in a fresh directory, completes, and a receipt appears in the originating session.              |
+| SC-3 | API  | Create a ticket with a long-running objective and cancel it through the API. | Ticket ends `cancelled`, its run is fenced, and the worker process stops executing.                                                     |
+
+### 3.6 IM Channel (owner: [Interactive Session](../features/interactive-session.md); IM mode only)
+
+Run these only when a change touches the IM adapter, routing, media, or card rendering, or before a release.
+
+| ID   | Steps                                                                                           | Pass criterion                                                                                                         |
+| ---- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| IM-1 | In a bound group, `@bot` a question in the main stream.                                         | A thread opens with a streaming card that settles into a final answer; a Meepo session exists for the thread.          |
+| IM-2 | In that thread, send a follow-up without `@bot`.                                                | The bot answers in the thread; the prompt carries no quoted root message.                                              |
+| IM-3 | In the main stream, send a message without `@bot`, then one that `@`s someone else.             | No run is created for either.                                                                                          |
+| IM-4 | Send a rich-text (`post`) message containing an `@bot` mention and markdown.                    | It is answered; the content reaches the model intact.                                                                  |
+| IM-5 | Send an image and ask what it shows (vision-capable entry), then the same on a text-only entry. | First: the answer describes the image. Second: the user gets the documented unsupported-image note, no error.          |
+| IM-6 | Ask for a very long answer.                                                                     | The answer is split over several cards with continuous numbering and unbroken code fences.                             |
+| IM-7 | During a run, trigger the stop action (button or abort API).                                    | The card shows the stopped state, not a failure; the run ends interrupted.                                             |
+| IM-8 | Restart the server with a thread active, then post in the thread.                               | The thread is re-adopted and answered without a new `@bot`.                                                            |
+| IM-9 | Reply with `@bot` in the group main stream a second time after other people chatted in between. | The new turn's context includes the main-stream messages posted since the previous turn, attributed to their speakers. |
+
+## 4. Executing a Run
+
+1. Deploy the change under test to the environment in [§2](#2-run-modes-and-environment) and start both workers fresh.
+2. Select cases by [§5](#5-impact-map) (all cases for a large change).
+3. For each case, open a new session, follow the steps, check the criterion at the stated observation point, and close the session.
+4. A failing case is not retried until its cause is understood; flaky results are reported as such. A failure is either fixed in the change under test or recorded as an accepted limitation in the owning spec's `Current Implementation Notes`.
+5. Revert temporary configuration, then report outcomes as described in [§2](#2-run-modes-and-environment).
+
+## 5. Impact Map
+
+| Change touches                                                            | Run                          |
+| ------------------------------------------------------------------------- | ---------------------------- |
+| Runner lifecycle, journal, history rehydration, compaction, model factory | 3.1, TP-1, TP-2              |
+| System prompt assembly, memory map, turn framing                          | 3.1 (CX-1, CX-5), TL-3, TL-4 |
+| `/ws/worker` protocol, leases, reconciliation, dispatch queue             | 3.2, CX-3                    |
+| Rebind, session close, `/new`, worker binding                             | 3.3, CX-2                    |
+| Local tools, output bounding, subprocess environment, MCP                 | 3.4, TP-3                    |
+| Scheduler, tickets, receipts                                              | 3.5                          |
+| IM adapter, routing, media, cards                                         | 3.6 plus SL-3                |
+| Runtime, dependency, or database migration changes                        | Everything                   |
+
+## 6. Current Implementation Notes
+
+- Runs are executed by hand or by a coding agent against a development deployment; there is no automated harness yet. The request-capture proxy is a throwaway script, not part of the repository.
+- CX-6 needs a registry entry with a small context window; until one is routinely available, it is run only for changes to compaction.
