@@ -19,6 +19,7 @@ Space Scope (Tenant-Isolated)
   │     ├── CanonicalEvent[] ordered by (sessionId, seq)
   │     └── CompactionCache[] keyed by (sessionId, coversThroughSeq)
   ├── Ticket[]               1:N attempts ──► Run[] + TicketReceipt[]
+  ├── BotPost[]              keyed by idempotencyKey; undelivered ones await a session in their window
   └── Schedule[]             fires ──► ScheduleFire[] ──► Ticket | Turn (Run)
 ```
 
@@ -185,6 +186,23 @@ Keyed uniquely by `(spaceId, path)`:
   - `result?`: `{ summary: string, branch?: string, prUrl?: string, commitSha?: string }` (`summary` is canonical; repository fields are optional legacy metadata).
   - `pendingSince` (start of current `pending` interval; governs 24h unclaimed timeout), `createdAt`, `updatedAt`, `completedAt?`.
 - **TicketReceipt**: Durable outbox record `{ runId (dedup key), sessionId, content, timestamp, delivered }` guaranteeing at-least-once delivery of terminal or `manual_review` notices back to `originSessionId`.
+
+### BotPost
+
+A message the bot posted on its own initiative through `ImSend`, recorded after the platform accepted it. Primary key `idempotencyKey` (the caller's retry key).
+
+| Field                | Type      | Constraints & Semantics                                                                                         |
+| -------------------- | --------- | --------------------------------------------------------------------------------------------------------------- |
+| `idempotencyKey`     | `string`  | Primary key; a repeated key returns this record instead of posting again.                                       |
+| `channelId`          | `string`  | Channel whose bot posted.                                                                                       |
+| `chatId`, `subId`    | `string`  | Target window address; `subId` follows `Session.threadId` (`'_group'` for a group main stream).                 |
+| `externalMessageId`  | `string`  | The platform's id of the posted message; also the transcript entry's `externalMessageId`.                       |
+| `author`             | `string`  | Speaker name shown to the agent: `<channel name> (bot)`.                                                        |
+| `text`               | `string`  | Posted text.                                                                                                    |
+| `createdAt`          | `integer` | Post time.                                                                                                      |
+| `deliveredSessionId` | `string?` | Session whose transcript received the entry; unset while the window had no session. Set once, never reassigned. |
+
+Recording a post and appending its entry to the target session's transcript is one transaction. Records are not pruned.
 
 ### Schedule & ScheduleFire
 

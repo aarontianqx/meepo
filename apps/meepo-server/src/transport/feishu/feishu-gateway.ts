@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 
 import type { Session } from '@meepo/core';
 import { formatQuotedMessage, type ImageReference } from '@meepo/protocol';
+import { botAuthorName } from '../../domain/im/bot-author.js';
+import { SlidingWindowLimit } from '../../infra/limits/sliding-window-limit.js';
 import type { DispatchOutcome, DispatchService } from '../../domain/dispatch/dispatch-service.js';
 import { NoOnlineWorkerError } from '../../domain/errors.js';
 import {
@@ -23,9 +25,16 @@ import type { RunRepository } from '../../domain/runs/run-repository.js';
 import type { SessionService } from '../../domain/sessions/session-service.js';
 import type { TranscriptService } from '../../domain/sessions/transcript-service.js';
 import type { SpaceRepository } from '../../domain/spaces/space-repository.js';
+import type { ImOutboundRepository } from '../../domain/outbound/im-outbound-repository.js';
 import { buildProcessingCard } from './card-streamer.js';
 import { DedupCache } from './dedup-cache.js';
-import type { FeishuCardActionEvent, FeishuClient, FeishuMessageEvent } from './feishu-client.js';
+import {
+  CARD_PLACEHOLDER,
+  IMAGE_PLACEHOLDER,
+  type FeishuCardActionEvent,
+  type FeishuClient,
+  type FeishuMessageEvent,
+} from './feishu-client.js';
 import { parsePostContent } from './post-content.js';
 
 const MESSAGE_DEDUP_TTL_MS = 30 * 60 * 1000;
@@ -35,6 +44,10 @@ const BACKFILL_WINDOW_MS = 24 * 60 * 60 * 1000;
 const THREAD_SEED_LIMIT = 50;
 /** Images taken from the message a turn replies to; the turn's own images are never capped. */
 const MAX_QUOTED_IMAGES = 4;
+/** What one session records of other bots' chatter, so a noisy bot cannot fill its context. */
+const BOT_RECORD_LIMIT = 30;
+const BOT_RECORD_WINDOW_MS = 60 * 60 * 1000;
+const CARD_UPGRADE_NOTICE = '请升级至最新版本客户端，以查看内容';
 
 export interface FeishuGatewayDeps {
   inbox?: InboundInbox;
@@ -42,6 +55,7 @@ export interface FeishuGatewayDeps {
   channelSpaceId?: string;
   allowedOpenIds?: string[];
   boundChatIds?: string[];
+  outboundRepo?: ImOutboundRepository;
   client: FeishuClient;
   sessionService: SessionService;
   dispatchService: DispatchService;
@@ -66,6 +80,9 @@ export class FeishuGateway {
   private readonly windowSessions = new Map<string, string>();
   /** Messages already told that no worker is online; their retries stay quiet. */
   private readonly offlineNoticed = new Set<string>();
+  /** Display names seen in @mentions; the only place a bot's name shows up in its own events. */
+  private readonly mentionNames = new Map<string, string>();
+  private readonly botRecordLimit = new SlidingWindowLimit(BOT_RECORD_LIMIT, BOT_RECORD_WINDOW_MS);
   private readonly onError: (err: unknown) => void;
 
   constructor(private readonly deps: FeishuGatewayDeps) {
@@ -76,12 +93,61 @@ export class FeishuGateway {
   /** Entry point for the raw WS event. Never throws. */
   async handleEvent(event: FeishuMessageEvent): Promise<void> {
     try {
+      this.rememberMentionNames(event);
+      if (event.sender?.sender_type && event.sender.sender_type !== 'user') {
+        await this.recordBotMessage(event);
+        return;
+      }
       const msg = normalizeMessage(event, this.deps.botOpenId);
       if (!msg) return;
       await this.handleInbound(msg);
     } catch (err: unknown) {
       this.report(err);
     }
+  }
+
+  private rememberMentionNames(event: FeishuMessageEvent): void {
+    for (const mention of event.message.mentions ?? []) {
+      if (mention.id?.open_id && mention.name)
+        this.mentionNames.set(mention.id.open_id, mention.name);
+    }
+  }
+
+  /**
+   * A message another app's bot posted in a group: it joins the transcript of the session in its
+   * window, if one exists, and never starts a turn. Without a session it is dropped; the history
+   * import of a session opening later reads it from the platform.
+   */
+  private async recordBotMessage(event: FeishuMessageEvent): Promise<void> {
+    const { message } = event;
+    const senderOpenId = event.sender?.sender_id?.open_id;
+    if (!senderOpenId || senderOpenId === this.deps.botOpenId || message.chat_type !== 'group')
+      return;
+    if (this.dedup.has(message.message_id)) return;
+    const spaceId = (await this.chatSpaceMap()).get(message.chat_id);
+    if (!spaceId) return;
+    const session = await this.deps.sessionService.findByThread(
+      spaceId,
+      message.chat_id,
+      message.thread_id ?? GROUP_MAIN_SUB_ID,
+      this.deps.channelId
+    );
+    if (!session || !this.botRecordLimit.tryHit(session.id)) return;
+
+    const { transcriptService, dispatchService } = this.deps;
+    const seqBefore = await transcriptService.latestSeq(session.id);
+    const recorded = await transcriptService.appendMessage(session.id, {
+      externalMessageId: message.message_id,
+      role: 'user',
+      author: botAuthorName(this.mentionNames.get(senderOpenId) ?? senderOpenId),
+      authorOpenId: senderOpenId,
+      content: shortenedForContext(botMessageText(message.message_type, message.content)),
+      sentAt: Number(message.create_time) || undefined,
+      timestamp: Number(message.create_time) || Date.now(),
+    });
+    this.dedup.add(message.message_id);
+    // A redelivered event returns the stored record; only a new one is news to the worker.
+    if (recorded.seq > seqBefore) await dispatchService.announceContext(session.id, [recorded]);
   }
 
   /**
@@ -363,6 +429,11 @@ export class FeishuGateway {
     if (decision.seedMainStream) {
       await this.seedMainStreamContext(sessionId, msg);
     }
+    await this.deliverOutboundBacklog(
+      sessionId,
+      msg.chatId,
+      decision.seedMainStream ? [threadId, GROUP_MAIN_SUB_ID] : [threadId]
+    );
 
     const { prompt, images } = await this.withQuotedMessage(msg);
     return this.deps.dispatchService.dispatchSessionTurn({
@@ -396,12 +467,33 @@ export class FeishuGateway {
         if (item.messageId === excludeMessageId) continue;
         await this.deps.transcriptService.appendMessage(sessionId, {
           externalMessageId: item.messageId,
-          role: item.isBot ? 'assistant' : 'user',
+          role: item.isSelf ? 'assistant' : 'user',
           author: item.authorName,
           content: item.content,
           timestamp: item.timestamp,
         });
       }
+    } catch (err: unknown) {
+      this.onError(err);
+    }
+  }
+
+  /**
+   * Adds the bot's own `ImSend` posts that landed in these windows while no session was there, so
+   * a reply to one of them reaches an agent that has seen it.
+   */
+  private async deliverOutboundBacklog(
+    sessionId: string,
+    chatId: string,
+    subIds: string[]
+  ): Promise<void> {
+    const { outboundRepo, channelId, dispatchService } = this.deps;
+    if (!outboundRepo || !channelId) return;
+    try {
+      const events = subIds.flatMap((subId) =>
+        outboundRepo.TxDeliverBacklog({ channelId, chatId, subId }, sessionId)
+      );
+      await dispatchService.announceContext(sessionId, events);
     } catch (err: unknown) {
       this.onError(err);
     }
@@ -625,6 +717,64 @@ export function normalizeMessage(
     mentionedOpenIds,
     unsupportedType: body.unsupported ? message.message_type : undefined,
   };
+}
+
+/** What a bot's message adds to the transcript: its text, or a placeholder for what has none. */
+function botMessageText(type: string, rawContent: string): string {
+  if (type === 'interactive') return cardText(rawContent);
+  const body = readBody(type, rawContent);
+  if (!body || body.unsupported) return `[${type}]`;
+  if (type === 'image') return IMAGE_PLACEHOLDER;
+  return [body.text, ...body.imageKeys.map(() => IMAGE_PLACEHOLDER)].filter(Boolean).join(' ');
+}
+
+/**
+ * The text a card carried when it was created. A streaming card's push holds only its first
+ * placeholder, and the platform serves no later version, so the result marks it as a card.
+ */
+function cardText(rawContent: string): string {
+  let content: { title?: string; elements?: unknown; user_dsl?: string };
+  try {
+    content = JSON.parse(rawContent) as typeof content;
+  } catch {
+    return CARD_PLACEHOLDER;
+  }
+  const texts = [
+    ...dslTexts(content.user_dsl),
+    ...(content.title ? [content.title] : []),
+    ...legacyTexts(content.elements),
+  ].filter((text) => text && text !== CARD_UPGRADE_NOTICE);
+  return texts.length ? `${CARD_PLACEHOLDER} ${texts.join('\n')}` : CARD_PLACEHOLDER;
+}
+
+/** Texts of the markdown and div elements of a card's body (wire input). */
+function dslTexts(userDsl: string | undefined): string[] {
+  if (!userDsl) return [];
+  try {
+    const dsl = JSON.parse(userDsl) as {
+      body?: { elements?: { content?: string; text?: { content?: string } }[] };
+    };
+    return (dsl.body?.elements ?? []).map(
+      (element) => element.content ?? element.text?.content ?? ''
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** Texts of the flattened `elements` rows the platform derives from a card (wire input). */
+function legacyTexts(elements: unknown): string[] {
+  if (!Array.isArray(elements)) return [];
+  return (elements as unknown[][]).flat().flatMap((node) => {
+    const { tag, text } = (node ?? {}) as { tag?: string; text?: unknown };
+    return tag === 'text' && typeof text === 'string' ? [text] : [];
+  });
+}
+
+function shortenedForContext(text: string): string {
+  return text.length > MAIN_STREAM_LIMITS.messageChars
+    ? `${text.slice(0, MAIN_STREAM_LIMITS.messageChars)}…`
+    : text;
 }
 
 interface MessageBody {

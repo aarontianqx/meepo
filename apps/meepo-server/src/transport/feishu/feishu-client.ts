@@ -1,6 +1,7 @@
 import * as lark from '@larksuiteoapi/node-sdk';
 
 import type { FeishuConfig } from '../../config.js';
+import { botAuthorName } from '../../domain/im/bot-author.js';
 import type { MainStreamMessage } from '../../domain/im/main-stream-context.js';
 import { parsePostContent } from './post-content.js';
 
@@ -8,7 +9,8 @@ const USER_NAME_TTL_MS = 60 * 60 * 1000;
 const USER_NAME_MISS_TTL_MS = 5 * 60 * 1000;
 const MAX_RECENT_MESSAGE_PAGES = 20;
 const MAX_MAIN_STREAM_PAGES = 3;
-const IMAGE_PLACEHOLDER = '[图片]';
+export const IMAGE_PLACEHOLDER = '[图片]';
+export const CARD_PLACEHOLDER = '[卡片消息]';
 
 export interface ReplyResult {
   messageId: string;
@@ -44,7 +46,8 @@ export interface ThreadHistoryMessage {
   authorName: string;
   content: string;
   timestamp: number;
-  isBot: boolean;
+  /** Posted by this app itself (as opposed to a person or another app's bot). */
+  isSelf: boolean;
 }
 
 /** Raw `card.action.trigger` event, reduced to the fields the handler reads. */
@@ -88,7 +91,7 @@ export interface FeishuClient {
   ): Promise<{ sender: string; text: string; chatId: string; imageKeys: string[] } | undefined>;
   /**
    * Main-stream messages of a group created in `[since, before)` (epoch ms), oldest first: no
-   * thread replies and no messages from apps. Stops once more than `limit` are found;
+   * thread replies and no messages from this app itself. Stops once more than `limit` are found;
    * `moreAvailable` says it stopped with more messages inside the window.
    */
   listMainStreamMessages?(
@@ -106,7 +109,11 @@ export class LarkFeishuClient implements FeishuClient {
   private readonly chatNames = new Map<string, string>();
   private readonly userNames = new Map<string, { name: string; expiresAt: number }>();
 
-  constructor(private readonly client: lark.Client) {}
+  constructor(
+    private readonly client: lark.Client,
+    /** This app's id: the sender id of its own messages in listings. */
+    private readonly appId: string
+  ) {}
 
   async findReply(input: {
     chatId: string;
@@ -187,6 +194,24 @@ export class LarkFeishuClient implements FeishuClient {
     return { messageId: res.data?.message_id ?? '', threadId: res.data?.thread_id };
   }
 
+  async sendText(
+    receiveId: string,
+    text: string,
+    opts?: { receiveIdType?: 'chat_id' | 'open_id'; uuid?: string }
+  ): Promise<ReplyResult> {
+    const res = await this.client.im.v1.message.create({
+      params: { receive_id_type: opts?.receiveIdType ?? 'chat_id' },
+      data: {
+        receive_id: receiveId,
+        msg_type: 'text',
+        content: JSON.stringify({ text }),
+        uuid: opts?.uuid,
+      },
+    });
+    if (res.code) throw new Error(`im message.create failed: ${res.code} ${res.msg}`);
+    return { messageId: res.data?.message_id ?? '', threadId: res.data?.thread_id };
+  }
+
   async replyCard(
     messageId: string,
     cardId: string,
@@ -251,14 +276,18 @@ export class LarkFeishuClient implements FeishuClient {
     for (const item of items.slice(-limit)) {
       const content = messageText(item);
       if (!content.trim()) continue;
-      const isBot = item.sender?.sender_type === 'app';
       const senderId = item.sender?.id;
+      const isApp = item.sender?.sender_type === 'app';
       out.push({
         messageId: item.message_id ?? '',
-        authorName: senderId && !isBot ? await this.getUserName(senderId) : (senderId ?? 'unknown'),
+        authorName: !senderId
+          ? 'unknown'
+          : isApp
+            ? botAuthorName(senderId)
+            : await this.getUserName(senderId),
         content: content.trim(),
         timestamp: Number(item.create_time ?? 0) || Date.now(),
-        isBot,
+        isSelf: isApp && senderId === this.appId,
       });
     }
     return out;
@@ -311,7 +340,7 @@ export class LarkFeishuClient implements FeishuClient {
           item.message_id === range.excludeMessageId ||
           item.deleted ||
           !item.sender?.id ||
-          item.sender.sender_type === 'app' ||
+          (item.sender.sender_type === 'app' && item.sender.id === this.appId) ||
           // A reply inside a thread belongs to that thread's own session.
           (item.thread_id && item.root_id) ||
           timestamp >= range.before ||
@@ -320,7 +349,11 @@ export class LarkFeishuClient implements FeishuClient {
           continue;
         newestFirst.push({
           messageId: item.message_id,
-          authorName: await this.getUserName(item.sender.id),
+          // Other apps' bots are listed by app id: their open_id and name are not available here.
+          authorName:
+            item.sender.sender_type === 'app'
+              ? botAuthorName(item.sender.id)
+              : await this.getUserName(item.sender.id),
           authorOpenId: item.sender.id,
           content: contextContent(item),
           timestamp,
@@ -506,6 +539,8 @@ export function messageText(item: ReadableItem): string {
 
 /** One line of context for a message: its text, with images and unreadable types as placeholders. */
 function contextContent(item: ReadableItem): string {
+  // A card's text is not readable through the API (streaming cards return an upgrade notice).
+  if (item.msg_type === 'interactive') return CARD_PLACEHOLDER;
   const body = readableBody(item);
   if (!body) return `[${item.msg_type ?? 'unknown'}]`;
   return [body.text.trim(), ...body.imageKeys.map(() => IMAGE_PLACEHOLDER)]

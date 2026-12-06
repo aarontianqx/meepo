@@ -249,6 +249,7 @@ describe('SessionManager runner creation', () => {
     expect(toolNames).toEqual(expect.arrayContaining(['read', 'bash', 'edit', 'write']));
     expect(toolNames).toEqual(expect.arrayContaining(['CronCreate', 'CronList', 'CronDelete']));
     expect(toolNames).toContain('TicketCreate');
+    expect(toolNames).toContain('ImSend');
   });
 
   it('appends the server systemPromptContribution verbatim', async () => {

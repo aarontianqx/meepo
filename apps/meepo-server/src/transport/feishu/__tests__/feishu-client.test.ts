@@ -102,7 +102,7 @@ describe('LarkFeishuClient.listMainStreamMessages', () => {
       },
       contact: { v3: { user: { get: async () => ({ data: { user: { name: 'Alice' } } }) } } },
     };
-    return { client: new LarkFeishuClient(stub as unknown as lark.Client), params };
+    return { client: new LarkFeishuClient(stub as unknown as lark.Client, 'cli_self'), params };
   }
 
   const range = { since: 1_000_000, before: 2_000_000, excludeMessageId: 'om_trigger', limit: 30 };
@@ -145,13 +145,13 @@ describe('LarkFeishuClient.listMainStreamMessages', () => {
     });
   });
 
-  it('skips thread replies, apps, deleted messages, the trigger and anything outside the window', async () => {
+  it('skips thread replies, this app, deleted messages, the trigger and anything outside the window', async () => {
     const { client } = clientWith([
       {
         items: [
           item('om_keep', 1_500_000),
           item('om_reply', 1_500_000, { thread_id: 'omt_1', root_id: 'om_1' }),
-          item('om_app', 1_500_000, { sender: sender('cli_bot', 'app') }),
+          item('om_self', 1_500_000, { sender: sender('cli_self', 'app') }),
           item('om_deleted', 1_500_000, { deleted: true }),
           item('om_trigger', 1_500_000),
           item('om_late', 2_000_000),
@@ -161,6 +161,29 @@ describe('LarkFeishuClient.listMainStreamMessages', () => {
     ]);
     const result = await client.listMainStreamMessages('oc_group', range);
     expect(result.messages.map((m) => m.messageId)).toEqual(['om_keep']);
+  });
+
+  it("keeps other apps' bot messages, named as bots, and shows cards as a placeholder", async () => {
+    const { client } = clientWith([
+      {
+        items: [
+          item('om_card', 1_600_000, {
+            msg_type: 'interactive',
+            sender: sender('cli_other', 'app'),
+            body: {
+              content:
+                '{"elements":[[{"tag":"text","text":"请升级至最新版本客户端，以查看内容"}]]}',
+            },
+          }),
+          item('om_bot', 1_500_000, { sender: sender('cli_other', 'app') }),
+        ],
+      },
+    ]);
+    const result = await client.listMainStreamMessages('oc_group', range);
+    expect(result.messages.map((m) => [m.authorName, m.content])).toEqual([
+      ['cli_other (bot)', 'text of om_bot'],
+      ['cli_other (bot)', '[卡片消息]'],
+    ]);
   });
 
   it('shows images and unreadable types as placeholders', async () => {

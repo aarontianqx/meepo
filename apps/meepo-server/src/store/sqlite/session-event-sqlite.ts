@@ -46,6 +46,16 @@ export class SqliteSessionEventRepository implements SessionEventRepository {
     payload: unknown,
     timestamp: number = Date.now()
   ): Promise<SessionEventRecord> {
+    return this.appendSync(sessionId, type, payload, timestamp);
+  }
+
+  /** `append` for callers composing it into a larger transaction. */
+  appendSync(
+    sessionId: string,
+    type: string,
+    payload: unknown,
+    timestamp: number = Date.now()
+  ): SessionEventRecord {
     return this.db.transaction(() => {
       const externalId = (payload as { externalMessageId?: string } | undefined)?.externalMessageId;
       if (externalId) {

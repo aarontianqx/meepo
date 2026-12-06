@@ -27,6 +27,7 @@ import {
   type TicketCreateParams,
   type TicketCreateResult,
   type Timing,
+  type ImSendParams,
   type WorkerChannelDownstream,
   type WorkerHeartbeatPayload,
   type WorkerRegisterPayload,
@@ -40,6 +41,7 @@ import type { SessionService } from '../../domain/sessions/session-service.js';
 import type { StreamProcessor } from '../../domain/sessions/stream-processor.js';
 import type { TranscriptService } from '../../domain/sessions/transcript-service.js';
 import type { TicketService } from '../../domain/tickets/ticket-service.js';
+import type { ImSendService } from '../../domain/outbound/im-send-service.js';
 import type { WorkerService } from '../../domain/workers/worker-service.js';
 
 type Logger = Pick<Console, 'info' | 'warn' | 'error'>;
@@ -60,6 +62,7 @@ export interface WorkerChannelDeps {
   ticketService: TicketService;
   transcriptService: TranscriptService;
   streamProcessor: StreamProcessor;
+  imSendService?: ImSendService;
   promptService?: PromptService;
   memoryService?: MemoryService;
   connections?: WorkerConnectionHub;
@@ -142,6 +145,7 @@ export class WorkerChannelHandler implements WorkerSender {
             WORKER_CHANNEL_METHODS.cronCreate,
             WORKER_CHANNEL_METHODS.cronDelete,
             WORKER_CHANNEL_METHODS.ticketCreate,
+            WORKER_CHANNEL_METHODS.imSend,
           ].some((method) => method === frame.method)
         ) {
           const run = params.runId
@@ -350,6 +354,12 @@ export class WorkerChannelHandler implements WorkerSender {
         }
         case WORKER_CHANNEL_METHODS.ticketCreate: {
           const result = await this.onTicketCreate(frame.params as TicketCreateParams, authorId);
+          this.send(socket, { kind: 'response', id: frame.id, result });
+          return;
+        }
+        case WORKER_CHANNEL_METHODS.imSend: {
+          if (!this.deps.imSendService) throw validation('IM sending is not available');
+          const result = await this.deps.imSendService.send(frame.params as ImSendParams);
           this.send(socket, { kind: 'response', id: frame.id, result });
           return;
         }

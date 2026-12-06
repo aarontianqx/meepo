@@ -7,6 +7,8 @@ import {
   type ScheduleView,
   type TicketCreateResult,
   type Timing,
+  type ImSendParams,
+  type ImSendResult,
 } from '@meepo/protocol';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 
@@ -54,6 +56,16 @@ const ticketCreateSchema = Type.Object({
     Type.Array(Type.String(), { description: 'Worker tags required to run the ticket' })
   ),
   timing: Type.Optional(timingSchema),
+});
+
+const imSendSchema = Type.Object({
+  text: Type.String({ description: 'Message body to deliver to the IM window' }),
+  targetChatId: Type.Optional(
+    Type.String({
+      description:
+        "A bound group's chat ID (oc_xxx); the message goes to that group's main stream. Defaults to the current conversation.",
+    })
+  ),
 });
 
 type TimingInput = Static<typeof timingSchema>;
@@ -233,4 +245,34 @@ export function buildMemoryTools(
       }
     },
   }));
+}
+
+/** `ImSend`: the agent posts to an IM chat on its own; the server checks the target and records it. */
+export function buildImSendTool(
+  rpc: RpcFn,
+  scope: { sessionId?: string; ticketId?: string },
+  getRunId: () => string | undefined
+): AnyAgentTool {
+  return {
+    name: 'ImSend',
+    label: 'Send message to IM',
+    description:
+      'Post a message to an IM chat on your own initiative, for example to notify another group. ' +
+      'Your final answer already reaches the current conversation; do not use this tool to deliver it.',
+    parameters: imSendSchema,
+    execute: async (toolCallId, params) => {
+      const runId = getRunId();
+      if (!runId) throw new Error('No active run ID available for ImSend');
+      const idempotencyKey = `${runId}-${toolCallId}`;
+      const payload: ImSendParams = {
+        runId,
+        ...scope,
+        text: params.text,
+        targetChatId: params.targetChatId,
+        idempotencyKey,
+      };
+      const res = (await rpc(WORKER_CHANNEL_METHODS.imSend, payload)) as ImSendResult;
+      return toTextResult(res);
+    },
+  };
 }

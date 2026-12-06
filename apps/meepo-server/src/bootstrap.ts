@@ -24,6 +24,8 @@ import { ChannelService } from './domain/channels/channel-service.js';
 import { SqliteChannelRepository } from './store/sqlite/channel-sqlite.js';
 import { SecretCodec } from './infra/secrets/secret-codec.js';
 import { ChannelRuntime } from './transport/feishu/channel-runtime.js';
+import { SqliteImOutboundRepository } from './store/sqlite/im-outbound-sqlite.js';
+import { ImSendService } from './domain/outbound/im-send-service.js';
 import type { FastifyInstance } from 'fastify';
 
 import { loadConfig, type ServerConfig } from './config.js';
@@ -106,6 +108,7 @@ export async function bootstrap(config: ServerConfig = loadConfig()): Promise<Se
   const dispatchQueue = new SqliteDispatchQueueRepository(db);
 
   const connections = new WorkerConnectionHub();
+  const imOutboundRepo = new SqliteImOutboundRepository(db, sessionEvents);
   const lifecycle: SessionLifecycle = new SessionLifecycle(
     new SqliteSessionLifecycle(db),
     connections,
@@ -202,6 +205,14 @@ export async function bootstrap(config: ServerConfig = loadConfig()): Promise<Se
       memoryService,
       settingsService
     ),
+    imSendService: new ImSendService(
+      imOutboundRepo,
+      channelService,
+      sessionService,
+      ticketService,
+      dispatchService,
+      { sendText: (...args) => channelRuntime.sendText(...args) }
+    ),
     onWorkerReady: (workerId) => {
       void dispatchService.flushWorkerQueues(workerId).catch((err) => app.log.error(err));
     },
@@ -234,7 +245,7 @@ export async function bootstrap(config: ServerConfig = loadConfig()): Promise<Se
     sessionService,
     async (channel) => {
       const larkClient = createLarkClient(channel);
-      const feishuClient = new LarkFeishuClient(larkClient);
+      const feishuClient = new LarkFeishuClient(larkClient, channel.appId);
       const replyOutbox = new ReplyOutbox(channel.id, new SqliteMessageOutbox(db), feishuClient);
       const cardOutbox = new SqliteCardOutbox(db);
       cardOutbox.reconcile(channel.id);
@@ -260,6 +271,7 @@ export async function bootstrap(config: ServerConfig = loadConfig()): Promise<Se
         defaultSpaceId: channel.spaceId,
         allowedOpenIds: channel.allowedOpenIds,
         boundChatIds: channel.boundChatIds,
+        outboundRepo: imOutboundRepo,
         onError: (err) => app.log.error(err, 'feishu gateway failed'),
       });
       const connection = startFeishuWs(
@@ -284,6 +296,10 @@ export async function bootstrap(config: ServerConfig = loadConfig()): Promise<Se
         },
         render: cardStreamer.handleEvent,
         notify: (sessionId, text) => feishuGateway.notifySession(sessionId, text),
+        sendText: (target, text, uuid) =>
+          target.anchorMessageId
+            ? feishuClient.replyText(target.anchorMessageId, text, { replyInThread: true, uuid })
+            : feishuClient.sendText(target.chatId, text, { uuid }),
       };
     },
     (err) => app.log.error(err, 'channel connection failed')

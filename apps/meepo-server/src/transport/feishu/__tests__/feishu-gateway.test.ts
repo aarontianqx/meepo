@@ -1,7 +1,12 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Space, WorkerNode } from '@meepo/core';
-import type { TurnDispatchEnvelope, WorkerChannelDownstream } from '@meepo/protocol';
+import type {
+  CanonicalEvent,
+  TranscriptMessage,
+  TurnDispatchEnvelope,
+  WorkerChannelDownstream,
+} from '@meepo/protocol';
 
 import { DispatchService } from '../../../domain/dispatch/dispatch-service.js';
 import type { WorkerSender } from '../../../domain/dispatch/worker-sender.js';
@@ -18,7 +23,7 @@ import { MemoryTicketRepository } from '../../../store/memory/ticket-memory.js';
 import { MemoryWorkerRepository } from '../../../store/memory/worker-memory.js';
 import { NoOnlineWorkerError } from '../../../domain/errors.js';
 import type { FeishuClient, FeishuMessageEvent, ReplyResult } from '../feishu-client.js';
-import { FeishuGateway, normalizeMessage } from '../feishu-gateway.js';
+import { FeishuGateway, normalizeMessage, type FeishuGatewayDeps } from '../feishu-gateway.js';
 
 const BOT = 'ou_bot';
 const MODEL = { modelId: 'm' };
@@ -196,6 +201,7 @@ describe('FeishuGateway', () => {
   let client: FakeFeishuClient;
   let sender: FakeSender;
   let gateway: FeishuGateway;
+  let deps: FeishuGatewayDeps;
   let sessionService: SessionService;
   let transcriptService: TranscriptService;
   let runs: MemoryRunRepository;
@@ -249,7 +255,7 @@ describe('FeishuGateway', () => {
     );
 
     client = new FakeFeishuClient();
-    gateway = new FeishuGateway({
+    deps = {
       inbox: {
         put: (_channel, msg) => {
           inbox.set(msg.messageId, msg);
@@ -268,7 +274,8 @@ describe('FeishuGateway', () => {
       botOpenId: BOT,
       defaultSpaceId: 'sp_default',
       onError: (error) => errors.push(error),
-    });
+    };
+    gateway = new FeishuGateway(deps);
   });
 
   it('prewarms a thread for a main-stream mention, then dispatches a thread session', async () => {
@@ -359,14 +366,14 @@ describe('FeishuGateway', () => {
         authorName: 'Aaron',
         content: 'earlier discussion',
         timestamp: 1000,
-        isBot: false,
+        isSelf: false,
       },
       {
         messageId: 'om_h2',
         authorName: 'TestBot',
         content: 'bot earlier reply',
         timestamp: 2000,
-        isBot: true,
+        isSelf: true,
       },
     ];
     await gateway.handleInbound(
@@ -387,6 +394,230 @@ describe('FeishuGateway', () => {
     const dispatches = sender.dispatches();
     expect(dispatches).toHaveLength(1);
     expect(dispatches[0].prompt).toContain('join in');
+  });
+
+  describe('messages from other bots', () => {
+    const OTHER_BOT = 'ou_other_bot';
+    const botEvent = (overrides: Partial<FeishuMessageEvent['message']> = {}, sender = OTHER_BOT) =>
+      ({
+        sender: { sender_id: { open_id: sender }, sender_type: 'bot' },
+        message: {
+          message_id: 'om_bot_1',
+          chat_id: 'oc_group',
+          chat_type: 'group',
+          thread_id: 'omt_prewarm',
+          message_type: 'text',
+          content: JSON.stringify({ text: 'build finished' }),
+          create_time: '1700000000000',
+          ...overrides,
+        },
+      }) satisfies FeishuMessageEvent;
+
+    async function engagedThread() {
+      await gateway.handleInbound(makeMsg({ mentionedOpenIds: [BOT] }));
+      const session = await sessionService.findByThread('sp_group', 'oc_group', 'omt_prewarm');
+      return session!.id;
+    }
+
+    const recorded = async (sessionId: string) =>
+      (await transcriptService.listEvents(sessionId))
+        .map((event) => event.payload as TranscriptMessage)
+        .filter((message) => message.author?.endsWith('(bot)'));
+
+    const contextFrames = () =>
+      sender.sent.filter((item) => 'event' in item.frame && item.frame.event === 'context.append');
+
+    it('records a bot message in the thread session without starting a turn', async () => {
+      const sessionId = await engagedThread();
+      const turnsBefore = sender.dispatches().length;
+
+      await gateway.handleEvent(botEvent());
+
+      expect(await recorded(sessionId)).toEqual([
+        expect.objectContaining({
+          role: 'user',
+          author: 'ou_other_bot (bot)',
+          authorOpenId: OTHER_BOT,
+          content: 'build finished',
+          externalMessageId: 'om_bot_1',
+          timestamp: 1_700_000_000_000,
+        }),
+      ]);
+      expect(sender.dispatches()).toHaveLength(turnsBefore);
+      expect(contextFrames()).toHaveLength(1);
+    });
+
+    it('names a bot by the name it was @mentioned with', async () => {
+      const sessionId = await engagedThread();
+      await gateway.handleEvent({
+        ...makeEvent({
+          content: JSON.stringify({ text: '@_user_1 take a look' }),
+          mentions: [{ key: '@_user_1', name: 'OtherBot', id: { open_id: OTHER_BOT } }],
+        }),
+        sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
+      });
+
+      await gateway.handleEvent(botEvent());
+
+      expect((await recorded(sessionId))[0].author).toBe('OtherBot (bot)');
+    });
+
+    it('records a main-stream bot message only when the group has a main session', async () => {
+      await engagedThread();
+      await gateway.handleEvent(botEvent({ thread_id: undefined }));
+      expect(contextFrames()).toHaveLength(0);
+
+      await gateway.handleInbound(
+        makeMsg({ messageId: 'om_r', mentionedOpenIds: [BOT], rootId: 'om_root' })
+      );
+      const main = (await sessionService.listBySpace('sp_group')).find((s) => s.kind === 'main');
+      await gateway.handleEvent(botEvent({ thread_id: undefined, message_id: 'om_bot_2' }));
+
+      expect(await recorded(main!.id)).toHaveLength(1);
+    });
+
+    it('ignores its own messages, other chats and windows without a session', async () => {
+      const sessionId = await engagedThread();
+
+      await gateway.handleEvent(botEvent({}, BOT));
+      await gateway.handleEvent(botEvent({ chat_id: 'oc_unbound', message_id: 'om_x' }));
+      await gateway.handleEvent(botEvent({ thread_id: 'omt_unknown', message_id: 'om_y' }));
+
+      expect(await recorded(sessionId)).toHaveLength(0);
+      expect(errors).toEqual([]);
+    });
+
+    it('records a redelivered event once', async () => {
+      const sessionId = await engagedThread();
+
+      await gateway.handleEvent(botEvent());
+      await gateway.handleEvent(botEvent());
+
+      expect(await recorded(sessionId)).toHaveLength(1);
+      expect(contextFrames()).toHaveLength(1);
+    });
+
+    it('records a card as such, with the text it was created with', async () => {
+      const sessionId = await engagedThread();
+      const card = (dsl: unknown) =>
+        JSON.stringify({
+          title: null,
+          elements: [[{ tag: 'text', text: '请升级至最新版本客户端，以查看内容' }]],
+          user_dsl: JSON.stringify(dsl),
+        });
+
+      await gateway.handleEvent(
+        botEvent({
+          message_type: 'interactive',
+          message_id: 'om_card_1',
+          content: card({ body: { elements: [{ tag: 'markdown', content: '💭 thinking' }] } }),
+        })
+      );
+      await gateway.handleEvent(
+        botEvent({
+          message_type: 'interactive',
+          message_id: 'om_card_2',
+          content: card({ body: { elements: [] } }),
+        })
+      );
+
+      expect((await recorded(sessionId)).map((m) => m.content)).toEqual([
+        '[卡片消息] 💭 thinking',
+        '[卡片消息]',
+      ]);
+    });
+
+    it('marks files and images instead of dropping them', async () => {
+      const sessionId = await engagedThread();
+
+      await gateway.handleEvent(
+        botEvent({ message_type: 'file', message_id: 'om_f', content: '{"file_key":"f"}' })
+      );
+      await gateway.handleEvent(
+        botEvent({ message_type: 'image', message_id: 'om_i', content: '{"image_key":"k"}' })
+      );
+
+      expect((await recorded(sessionId)).map((m) => m.content)).toEqual(['[file]', '[图片]']);
+    });
+
+    it('shortens a long message and caps how many one session records per hour', async () => {
+      const sessionId = await engagedThread();
+      await gateway.handleEvent(
+        botEvent({ content: JSON.stringify({ text: 'x'.repeat(600) }), message_id: 'om_long' })
+      );
+      for (let i = 0; i < 40; i++)
+        await gateway.handleEvent(botEvent({ message_id: `om_flood_${i}` }));
+
+      const messages = await recorded(sessionId);
+      expect(messages[0].content).toHaveLength(501);
+      expect(messages).toHaveLength(30);
+    });
+
+    it('imports other bots as speakers, not as the assistant, when a thread session starts', async () => {
+      client.threadHistory = [
+        {
+          messageId: 'om_h1',
+          authorName: 'cli_other (bot)',
+          content: 'from another bot',
+          timestamp: 1000,
+          isSelf: false,
+        },
+        {
+          messageId: 'om_h2',
+          authorName: 'cli_self (bot)',
+          content: 'my earlier reply',
+          timestamp: 2000,
+          isSelf: true,
+        },
+      ];
+      await gateway.handleInbound(
+        makeMsg({ messageId: 'om_9', threadId: 'omt_fresh', mentionedOpenIds: [BOT] })
+      );
+      const session = await sessionService.findByThread('sp_group', 'oc_group', 'omt_fresh');
+
+      const history = (await transcriptService.listEvents(session!.id))
+        .map((event) => event.payload as TranscriptMessage)
+        .filter((message) => message.externalMessageId?.startsWith('om_h'));
+      expect(history.map((m) => [m.role, m.author, m.content])).toEqual([
+        ['user', 'cli_other (bot)', 'from another bot'],
+        ['assistant', 'cli_self (bot)', 'my earlier reply'],
+      ]);
+    });
+  });
+
+  it('adds the bot posts staged for a window to the session that opens there', async () => {
+    const staged: CanonicalEvent = {
+      seq: 1,
+      type: 'message',
+      payload: { role: 'user', author: 'TestBot (bot)', content: 'codeword 42', timestamp: 5 },
+      timestamp: 5,
+    };
+    const windows: string[] = [];
+    const announce = vi.spyOn(deps.dispatchService, 'announceContext');
+    const withBacklog = new FeishuGateway({
+      ...deps,
+      channelId: 'ch_t',
+      outboundRepo: {
+        getByIdempotencyKey: async () => undefined,
+        TxRecord: () => undefined,
+        TxDeliverBacklog: (window) => {
+          windows.push(window.subId);
+          return window.subId === '_group' ? [staged] : [];
+        },
+      },
+    });
+
+    await withBacklog.handleInbound(makeMsg({ mentionedOpenIds: [BOT] }));
+
+    // A main-stream mention opens a thread session, but it reads the main stream too.
+    expect(windows).toEqual(['omt_prewarm', '_group']);
+    const sessionId = (await sessionService.findByThread(
+      'sp_group',
+      'oc_group',
+      'omt_prewarm',
+      'ch_t'
+    ))!.id;
+    expect(announce).toHaveBeenCalledWith(sessionId, [staged]);
   });
 
   it('lets the origin user abort a run via card action, and rejects others', async () => {
