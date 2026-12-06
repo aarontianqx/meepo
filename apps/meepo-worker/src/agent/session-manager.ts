@@ -10,7 +10,6 @@ import {
   type ProjectInstructionLimits,
 } from './project-instructions.js';
 import { codingToolOptions } from './tool-env.js';
-import { reclaimDirectories, touchDirectory } from './retention.js';
 import { loadImages } from './media.js';
 import type { AnyAgentTool } from './tools.js';
 import { buildBasePrompt, renderPrompt, type PreparedPrompt } from './prompt.js';
@@ -293,10 +292,6 @@ export class SessionManager {
   startSweep(intervalMs = 60_000): void {
     this.sweepTimer = setInterval(() => {
       this.sweep();
-      void reclaimDirectories(
-        this.deps.sessionsDir,
-        new Set(['.media', ...this.runners.keys(), ...this.pendingCreates.keys()])
-      ).catch((error) => console.error('Session cleanup failed', error));
     }, intervalMs);
     this.sweepTimer.unref();
   }
@@ -466,7 +461,6 @@ export class SessionManager {
     if (this.deps.ensureSessionDir) return this.deps.ensureSessionDir(sessionId);
     const dir = join(this.deps.sessionsDir, sessionId);
     await mkdir(dir, { recursive: true });
-    await touchDirectory(dir);
     return dir;
   }
 

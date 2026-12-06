@@ -208,13 +208,13 @@ Keyed uniquely by `(spaceId, path)`:
 
 ### Reliability Inboxes, Queues, and Retention Summary
 
-| Store / Artifact                    | Purpose                                                            | Retention Policy                           |
-| ----------------------------------- | ------------------------------------------------------------------ | ------------------------------------------ |
-| `CanonicalEvent` / `Run` / `Ticket` | Authoritative audit and execution history                          | Permanent (no automatic server expiry)     |
-| `DispatchQueue`                     | Server-side turn envelopes awaiting online worker (no raw secrets) | Deleted upon terminal settlement or merge  |
-| `InboundInbox`                      | Raw normalized IM events persisted before domain processing        | Deleted immediately upon `TxEnqueueTurn`   |
-| `ProcessedMessages`                 | `(channelId, messageId)` durable IM deduplication ledger           | Swept after **7 days**                     |
-| `WebhookRequests`                   | `(spaceId, key)` idempotency ledger                                | Swept after **30 days**                    |
-| `CardOutbox` / `MessageOutbox`      | Crash-resilient outbound IM card and text reply projections        | Marked complete once delivered and settled |
-| Worker task directories             | `<sessionsDir>/<id>`, `<ticketsDir>/<id>/attempt-N`                | Reclaimed after **7 days** of inactivity   |
-| Worker media cache                  | `<sessionsDir>/.media/<sha256>` original downloaded images         | Retained across task-directory reclamation |
+| Store / Artifact                    | Purpose                                                            | Retention Policy                                                             |
+| ----------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| `CanonicalEvent` / `Run` / `Ticket` | Authoritative audit and execution history                          | Permanent (no automatic server expiry)                                       |
+| `DispatchQueue`                     | Server-side turn envelopes awaiting online worker (no raw secrets) | Deleted upon terminal settlement or merge                                    |
+| `InboundInbox`                      | Raw normalized IM events persisted before domain processing        | Deleted immediately upon `TxEnqueueTurn`                                     |
+| `ProcessedMessages`                 | `(channelId, messageId)` durable IM deduplication ledger           | Swept after **7 days**                                                       |
+| `WebhookRequests`                   | `(spaceId, key)` idempotency ledger                                | Swept after **30 days**                                                      |
+| `CardOutbox` / `MessageOutbox`      | Crash-resilient outbound IM card and text reply projections        | Marked complete once delivered and settled                                   |
+| Worker task directories             | `<sessionsDir>/<id>`, `<ticketsDir>/<id>/attempt-N`                | Never reclaimed automatically; session directory deleted on `session.closed` |
+| Worker media cache                  | `<sessionsDir>/.media/<sha256>` original downloaded images         | Retained when the session directory is deleted                               |
