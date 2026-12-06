@@ -124,6 +124,13 @@ export interface TurnDispatchEnvelope {
   mergedSourceIds?: string[];
   currentTime?: number;
   snapshotBeforeSeq?: number;
+  /** Server `seq` of every user input folded into a merged turn; absent for a single input. */
+  inputSeqs?: number[];
+  /**
+   * The session last ran on a different worker: drop the local runner and conversation journal
+   * and rebuild context from the transcript. Absent when the local context is still current.
+   */
+  resetContext?: boolean;
   sessionKind: 'main' | 'thread';
   prompt: string;
   source: DispatchSource;

@@ -1,6 +1,6 @@
 # Feature: Prompt and Context Assembly
 
-> **Scope**: Specifies how Meepo constructs system prompts, freezes and refreshes context layers across warm and cold executions, formats per-turn user/machine inputs, and rehydrates canonical server events into model conversation history.
+> **Scope**: Specifies how Meepo constructs system prompts, freezes and refreshes context layers across warm and cold executions, formats per-turn user/machine inputs, and rehydrates canonical server events into model conversation history when a worker has no journal of it (the journal itself is owned by [Worker Data Plane](../architecture/worker-data-plane.md)).
 
 ## 1. Two-Stage System Prompt Assembly
 
@@ -46,11 +46,11 @@ For interactive sessions, the worker persists the rendered `{ base, memoryMap, m
 
 ## 2. Three-Tier Refresh Timing
 
-| Context Layer                                                                     | Refresh Cadence                                                       | Rationale                                                                                                                                                                                                  |
-| --------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Session identity, instructions, `promptPreset` & timezone** (`prompt_identity`) | **Frozen for session life** (only `/new` or a new session changes it) | Prevents persona/workflow drift mid-session and keeps the leading system-prompt prefix byte-identical; a later change of the space timezone must not rewrite how an existing conversation shows its times. |
-| **Host skills, tools/MCP, and `Memory Map`**                                      | **Cold starts only** (new session, TTL eviction, restart, rebind)     | Preserves LLM prefix KV-cache hits across warm turns; placing `Memory Map` at the very end bounds cache churn.                                                                                             |
-| **Wall-clock time & full Memory entry bodies**                                    | **Live per turn / on-demand tool read**                               | Agent always knows exact elapsed time (`<current-time>`) and reads latest memory revisions without prompt edits.                                                                                           |
+| Context Layer                                                                     | Refresh Cadence                                                       | Rationale                                                                                                                                                                                                                                                                                   |
+| --------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Session identity, instructions, `promptPreset` & timezone** (`prompt_identity`) | **Frozen for session life** (only `/new` or a new session changes it) | Prevents persona/workflow drift mid-session and keeps the leading system-prompt prefix byte-identical; a later change of the space timezone must not rewrite how an existing conversation shows its times.                                                                                  |
+| **Host skills, tools/MCP, and `Memory Map`**                                      | **Cold starts only** (new session, TTL eviction, restart, rebind)     | Preserves LLM prefix KV-cache hits across warm turns; placing `Memory Map` at the very end bounds cache churn. The system prompt is re-rendered on every cold start even when the conversation resumes from a journal, so only the conversation part of the prefix is guaranteed identical. |
+| **Wall-clock time & full Memory entry bodies**                                    | **Live per turn / on-demand tool read**                               | Agent always knows exact elapsed time (`<current-time>`) and reads latest memory revisions without prompt edits.                                                                                                                                                                            |
 
 ## 3. Turn and Ticket Input Framing
 
@@ -106,9 +106,11 @@ Tool environment: MEEPO_IDEMPOTENCY_KEY=<ticketId>-<attempt>. Pass this value as
 <ticket.contextSummary>   (included when present)
 ```
 
-## 4. Cold-Start Canonical Event Rehydration
+## 4. Canonical Event Rehydration
 
-When cold-starting a session runner, the worker fetches `session.snapshot` (`beforeSeq` excluding the currently dispatching turn's own newly appended input event so it is not duplicated) and reconstructs model messages in `seq` order:
+A cold-starting session runner that has a local conversation journal does not rehydrate the past: it replays the journal verbatim and rehydrates only the transcript events it has not seen (imported messages, notes, runs that executed elsewhere). A runner with no journal rehydrates everything: a session's first dispatch to a worker, and the first dispatch after the server resets its context. The rules below apply to both.
+
+When cold-starting a session runner without a journal, the worker fetches `session.snapshot` (`beforeSeq` excluding the currently dispatching turn's own newly appended input event so it is not duplicated) and reconstructs model messages in `seq` order:
 
 1. **Compacted prefix summary**: If a non-degraded `CompactionCache` exists (or was built during paged `loadDurableHistory`), it is injected first as a user message: `<system_note>[Summary of earlier events]\n<summary></system_note>`. Project instructions of the projects worked in (including ones whose events were compacted away) are merged into this note as a `[Project instructions carried over]` section (see the worker data-plane spec).
 2. **Event-to-message mapping**:
@@ -118,6 +120,6 @@ When cold-starting a session runner, the worker fetches `session.snapshot` (`bef
    - `assistant_text`: Assistant text message.
    - `tool_call` + `tool_result`: Matched by `(runId, toolCallId)`. If a provider reused the same `toolCallId` string across different runs in the same session, the rehydrator disambiguates later occurrences as `<id>_<seq>` so model API tool-ID uniqueness holds. The result is restored as the text the model saw live — the text parts of the recorded tool result joined, non-text parts shown as `[type]`, any other payload (for example a truncated one) as JSON — never as the wrapped result object, so a cold-started session reads its tool results like a warm one.
    - `prompt_identity` / `prompt_snapshot`: Audit metadata skipped during message list construction.
-3. **Synthetic unknown-outcome guard**: If a `tool_call` has no persisted `tool_result` (because the worker crashed or lost its lease mid-tool), rehydration synthesizes a matching `toolResult` with `isError: true`:
+3. **Synthetic unknown-outcome guard**: If a `tool_call` has no persisted `tool_result` (because the worker crashed or lost its lease mid-tool), rehydration synthesizes a matching `toolResult` with `isError: true`. When resuming from a journal only the last assistant message can have open calls, and the transcript's result is used for them if it arrived:
    > `Outcome unknown: worker stopped before the result was confirmed. Do not blindly repeat this operation; inspect its effects or ask the user.`
    > _Rationale: Satisfies the model API's strict `toolCall`↔`toolResult` pairing requirement while preventing the agent from assuming the tool either succeeded cleanly or never ran._

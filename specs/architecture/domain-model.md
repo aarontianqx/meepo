@@ -148,14 +148,14 @@ _Rationale: Credentials change with the upstream service and models change with 
 ### CanonicalEvent & CompactionCache
 
 - **CanonicalEvent** (`primary key (sessionId, seq)`):
-  - `seq`: Strictly monotonic `1..N` integer per session.
+  - `seq`: Strictly monotonic `1..N` integer per session. The transcript records what users and operators see; it deliberately omits the model's reasoning blocks and exact per-turn message framing, which the owning worker keeps in its conversation journal.
   - `type`: `'user_message'` (legacy `'message'` accepted on read) | `'assistant_text'` | `'tool_call'` | `'tool_result'` | `'system_note'` | `'prompt_identity'` | `'prompt_snapshot'`. Streaming deltas (`text_delta`, `thinking_delta`, `tool_execution_update`) are never stored here.
   - `payload`: Structured JSON bounded to `64 KiB` for tool arguments/results. Image inputs store `ImageReference { messageId, fileKey, mimeType?, sizeBytes? }` — never raw image bytes.
   - `timestamp`: Event commit time (`integer`).
   - `runId?`, `clientSeq?`: Unique index on `(runId, clientSeq)` where `runId IS NOT NULL` enforces idempotent worker event ingestion.
 - **CompactionCache** (`primary key (sessionId, coversThroughSeq)`):
   - `{ sessionId, coversThroughSeq, summary (≤ 32 KiB), degraded: boolean, createdAt }`.
-  - Disposable prefix summary cache accelerating cold recovery; raw `CanonicalEvent` rows are never mutated or deleted, and `degraded = true` caches are excluded from snapshot reuse so future cold starts retry from raw events.
+  - Disposable prefix summary cache accelerating cold recovery from the transcript (a worker that resumes from its own journal does not read it); raw `CanonicalEvent` rows are never mutated or deleted, and `degraded = true` caches are excluded from snapshot reuse so future cold starts retry from raw events.
 
 ### MemoryEntry
 

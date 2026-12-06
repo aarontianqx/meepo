@@ -60,6 +60,7 @@ const sessionManager = new SessionManager({
   rpc: (method, params) => client.rpc(method, params),
   emit,
   sessionsDir: config.sessionsDir,
+  journalsDir: config.journalsDir,
   sessionTtlMs: config.sessionTtlMs,
   skillsDir: config.skillsDir,
   projectInstructionLimits,

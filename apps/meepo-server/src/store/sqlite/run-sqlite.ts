@@ -133,6 +133,17 @@ export class SqliteRunRepository implements RunRepository {
     return rows.map(rowToRun);
   }
 
+  async lastStartedWorker(sessionId: string): Promise<string | undefined> {
+    const row = this.db
+      .prepare(
+        `SELECT worker_id FROM runs
+         WHERE json_extract(work,'$.turnRef.sessionId') = ? AND started_at IS NOT NULL
+         ORDER BY started_at DESC LIMIT 1`
+      )
+      .get(sessionId) as { worker_id: string | null } | undefined;
+    return row?.worker_id ?? undefined;
+  }
+
   async latestAttempt(ticketId: string): Promise<number> {
     const row = this.db
       .prepare(`SELECT MAX(attempt) AS latest FROM runs WHERE json_extract(work, '$.ticketId') = ?`)

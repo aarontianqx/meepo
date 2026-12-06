@@ -16,7 +16,8 @@ export interface DurableHistoryDeps {
   maxBufferedBytes?: number;
   maxBufferedEvents?: number;
 }
-const relevant = new Set([
+/** Transcript event types that become model messages. */
+export const HISTORY_EVENT_TYPES = new Set([
   'message',
   'user_message',
   'system_note',
@@ -69,7 +70,7 @@ export async function loadDurableHistory(deps: DurableHistoryDeps): Promise<Sess
       throw new Error('Snapshot cursor did not advance');
     afterSeq = next ?? afterSeq;
     for (const event of batch) {
-      if (!relevant.has(event.type)) continue;
+      if (!HISTORY_EVENT_TYPES.has(event.type)) continue;
       const size = Buffer.byteLength(historyText(event));
       if (bufferedBytes + size > maxBufferedBytes || events.length >= maxBufferedEvents)
         throw new Error(

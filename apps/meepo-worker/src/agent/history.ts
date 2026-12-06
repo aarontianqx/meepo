@@ -1,5 +1,5 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { AssistantMessage, ToolCall } from '@earendil-works/pi-ai';
+import type { AssistantMessage, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai';
 import { formatUserMessage, resultText } from '@meepo/protocol';
 import type { CanonicalEvent, ModelConfig, TranscriptMessage } from '@meepo/protocol';
 
@@ -99,25 +99,59 @@ export function restoreEvents(
       ];
       message.stopReason = 'toolUse';
       messages.push(message);
-      const resultEvent = results.get(key);
-      const resultPayload = resultEvent?.payload as
-        { result?: unknown; isError?: boolean } | undefined;
-      messages.push({
-        role: 'toolResult',
-        toolCallId: id,
-        toolName: name,
-        content: [
-          {
-            type: 'text',
-            text: resultEvent
-              ? resultText(resultPayload?.result)
-              : 'Outcome unknown: worker stopped before the result was confirmed. Do not blindly repeat this operation; inspect its effects or ask the user.',
-          },
-        ],
-        isError: resultEvent ? !!resultPayload?.isError : true,
-        timestamp: resultEvent?.timestamp ?? event.timestamp,
-      });
+      messages.push(toolResultMessage(id, name, results.get(key), event.timestamp));
     }
   }
   return messages;
+}
+
+/**
+ * Results for the last assistant message's tool calls that never got one in `messages`, because
+ * the worker stopped between executing the tool and recording its result. The transcript's result
+ * is used when it arrived, otherwise the outcome is marked unknown.
+ */
+export function missingToolResults(
+  messages: AgentMessage[],
+  events: CanonicalEvent[]
+): ToolResultMessage[] {
+  const last = messages.findLastIndex((message) => message.role === 'assistant');
+  if (last < 0) return [];
+  const assistant = messages[last] as AssistantMessage;
+  const answered = new Set(
+    messages.slice(last + 1).flatMap((m) => (m.role === 'toolResult' ? [m.toolCallId] : []))
+  );
+  return assistant.content
+    .filter((block): block is ToolCall => block.type === 'toolCall' && !answered.has(block.id))
+    .map((call) => {
+      const resultEvent = events.find(
+        (e) =>
+          e.type === 'tool_result' && (e.payload as { toolCallId: string }).toolCallId === call.id
+      );
+      return toolResultMessage(call.id, call.name, resultEvent, assistant.timestamp);
+    });
+}
+
+/** The result message for a tool call: the recorded outcome, or an explicit unknown when absent. */
+function toolResultMessage(
+  id: string,
+  name: string,
+  resultEvent: CanonicalEvent | undefined,
+  timestamp: number
+): ToolResultMessage {
+  const payload = resultEvent?.payload as { result?: unknown; isError?: boolean } | undefined;
+  return {
+    role: 'toolResult',
+    toolCallId: id,
+    toolName: name,
+    content: [
+      {
+        type: 'text',
+        text: resultEvent
+          ? resultText(payload?.result)
+          : 'Outcome unknown: worker stopped before the result was confirmed. Do not blindly repeat this operation; inspect its effects or ask the user.',
+      },
+    ],
+    isError: resultEvent ? !!payload?.isError : true,
+    timestamp: resultEvent?.timestamp ?? timestamp,
+  };
 }

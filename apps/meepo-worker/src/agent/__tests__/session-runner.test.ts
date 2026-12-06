@@ -3,6 +3,7 @@ import type { AssistantMessage, StopReason } from '@earendil-works/pi-ai';
 import type { WorkerStreamEvent } from '@meepo/protocol';
 import { describe, expect, it } from 'vitest';
 
+import type { RunnerJournal } from '../journal.js';
 import {
   SessionRunner,
   mergeQueuedTurns,
@@ -290,6 +291,7 @@ describe('mergeQueuedTurns', () => {
     ]);
     expect(merged).toEqual({
       images: [],
+      seqs: [],
       runId: 't1',
       timeoutSeconds: undefined,
       prompt: '[1/3] [Alice] first\n\n[2/3] [Bob] second\n\n[3/3] third',
@@ -429,5 +431,93 @@ describe('SessionRunner compaction', () => {
 
     expect(calls).toHaveLength(0);
     expect(agent.state.messages).toEqual([userMessage('old')]);
+  });
+});
+
+describe('SessionRunner journal', () => {
+  type Entry =
+    | { kind: 'message'; runId?: string; message: AgentMessage; seqs?: number[] }
+    | { kind: 'history'; messages: AgentMessage[]; seqs: number[] }
+    | { kind: 'compaction'; head: AgentMessage[]; keep: number };
+
+  function journaled(compactor?: SessionCompactor) {
+    const agent = new FakeAgent();
+    const entries: Entry[] = [];
+    const journal: RunnerJournal = {
+      message: (runId, message, seqs) => entries.push({ kind: 'message', runId, message, seqs }),
+      history: (messages, seqs) => entries.push({ kind: 'history', messages, seqs }),
+      compaction: (head, keep) => entries.push({ kind: 'compaction', head, keep }),
+    };
+    const order: string[] = [];
+    const runner = new SessionRunner({
+      agent,
+      sessionId: 's1',
+      workerId: 'w1',
+      emit: (event) => order.push(event.type),
+      compactor,
+      journal,
+    });
+    return { agent, entries, order, runner };
+  }
+
+  it('records each message with its run, and the turn seqs with the first user message only', async () => {
+    const { agent, entries, runner } = journaled();
+
+    runner.runTurn('t1', 'p1', 'wait', undefined, undefined, [7, 8]);
+    agent.emitEvent({ type: 'message_end', message: userMessage('p1') });
+    agent.emitEvent({ type: 'message_end', message: assistantMessage('answer') });
+    agent.emitEvent({ type: 'message_end', message: userMessage('steered') });
+
+    expect(entries).toEqual([
+      { kind: 'message', runId: 't1', message: userMessage('p1'), seqs: [7, 8] },
+      { kind: 'message', runId: 't1', message: assistantMessage('answer'), seqs: undefined },
+      { kind: 'message', runId: 't1', message: userMessage('steered'), seqs: undefined },
+    ]);
+    agent.finishRun();
+    await flush();
+  });
+
+  it('journals a message before the server sees its event', () => {
+    const { agent, entries, order, runner } = journaled();
+    runner.runTurn('t1', 'p1', 'wait');
+    const before = order.length;
+
+    agent.emitEvent({ type: 'message_end', message: assistantMessage('answer') });
+
+    expect(entries).toHaveLength(1);
+    expect(order.length).toBeGreaterThan(before);
+  });
+
+  it('journals appended history when it joins the context, not when it arrives', async () => {
+    const { agent, entries, runner } = journaled();
+    runner.appendHistory([userMessage('idle')], [3]);
+    expect(agent.state.messages).toEqual([userMessage('idle')]);
+    expect(entries).toEqual([{ kind: 'history', messages: [userMessage('idle')], seqs: [3] }]);
+
+    runner.runTurn('t1', 'p1', 'wait');
+    runner.appendHistory([userMessage('late')], [4]);
+    expect(entries).toHaveLength(1);
+    expect(agent.state.messages).toEqual([userMessage('idle')]);
+
+    agent.finishRun();
+    runner.runTurn('t2', 'p2', 'wait');
+    await flush();
+    expect(entries.at(-1)).toEqual({ kind: 'history', messages: [userMessage('late')], seqs: [4] });
+  });
+
+  it('records a compaction as the new head plus how many old messages it kept', async () => {
+    const old = ['a', 'b', 'c', 'd'].map(userMessage);
+    const summary = userMessage('SUMMARY');
+    const { agent, entries, runner } = journaled({
+      estimate: () => 1_000_000,
+      shouldCompact: () => true,
+      compact: (messages) => Promise.resolve([summary, ...messages.slice(-2)]),
+    });
+    agent.state.messages = old;
+
+    runner.runTurn('t1', 'p1', 'wait');
+    await flush();
+
+    expect(entries).toEqual([{ kind: 'compaction', head: [summary], keep: 2 }]);
   });
 });

@@ -2,6 +2,7 @@ import type { AgentEvent, AgentMessage } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage, ImageContent } from '@earendil-works/pi-ai';
 import { boundedPayload, type DeliveryMode, type WorkerStreamEvent } from '@meepo/protocol';
 
+import type { RunnerJournal } from './journal.js';
 import type { SlotSemaphore } from './slot-semaphore.js';
 
 const RESULT_SUMMARY_MAX_CHARS = 2_000;
@@ -193,6 +194,8 @@ export class StreamForwarder {
 
 export interface QueuedTurn {
   images?: ImageContent[];
+  /** Transcript `seq` of every user input this turn answers; recorded with its user message. */
+  seqs?: number[];
   urgent?: boolean;
   runId: string;
   prompt: string;
@@ -216,6 +219,7 @@ export function mergeQueuedTurns(turns: QueuedTurn[]): QueuedTurn | undefined {
     runId: first.runId,
     prompt,
     images: turns.flatMap((t) => t.images ?? []),
+    seqs: turns.flatMap((t) => t.seqs ?? []),
     timeoutSeconds: first.timeoutSeconds,
   };
 }
@@ -236,6 +240,26 @@ export interface SessionRunnerOptions {
   /** Worker-global run concurrency limit; omit for unbounded (tests). */
   slots?: SlotSemaphore;
   checkpoint?: (runId?: string) => Promise<void>;
+  /** Records the context verbatim for cold-start recovery; omit to disable (tests). */
+  journal?: RunnerJournal;
+}
+
+/** Messages applied to the context together, with the transcript `seq`s they were built from. */
+interface HistoryBatch {
+  messages: AgentMessage[];
+  seqs: number[];
+}
+
+/** How many trailing messages of `before` survive unchanged at the end of `after`. */
+function retainedCount(before: AgentMessage[], after: AgentMessage[]): number {
+  let count = 0;
+  while (
+    count < before.length &&
+    count < after.length &&
+    before[before.length - 1 - count] === after[after.length - 1 - count]
+  )
+    count += 1;
+  return count;
 }
 
 /**
@@ -257,7 +281,10 @@ export class SessionRunner {
   private readonly compactor?: SessionCompactor;
   private readonly afterCompaction?: SessionRunnerOptions['afterCompaction'];
   private readonly slots?: SlotSemaphore;
-  private readonly pendingHistory: AgentMessage[] = [];
+  private readonly journal?: RunnerJournal;
+  private readonly pendingHistory: HistoryBatch[] = [];
+  /** `seqs` of the running turn, recorded with the first user message pi appends for it. */
+  private userSeqs: number[] = [];
   private readonly queue: QueuedTurn[] = [];
   private current?: QueuedTurn;
   private running = false;
@@ -277,9 +304,12 @@ export class SessionRunner {
     this.compactor = options.compactor;
     this.afterCompaction = options.afterCompaction;
     this.slots = options.slots;
+    this.journal = options.journal;
     this.forwarder = new StreamForwarder(options.emit);
     this.idleSince = this.now();
     this.agent.subscribe((event) => {
+      // Recorded before the event reaches the server, so every assistant event it sees has a journal entry.
+      if (event.type === 'message_end') this.recordMessage(event.message);
       this.onAgentEvent(event);
       if (
         options.checkpoint &&
@@ -290,9 +320,20 @@ export class SessionRunner {
     });
   }
 
-  appendHistory(messages: AgentMessage[]): void {
-    if (this.running) this.pendingHistory.push(...messages);
-    else this.agent.state.messages = [...this.agent.state.messages, ...messages];
+  appendHistory(messages: AgentMessage[], seqs: number[]): void {
+    if (this.running) this.pendingHistory.push({ messages, seqs });
+    else this.applyHistory({ messages, seqs });
+  }
+
+  private applyHistory(batch: HistoryBatch): void {
+    this.agent.state.messages = [...this.agent.state.messages, ...batch.messages];
+    this.journal?.history(batch.messages, batch.seqs);
+  }
+
+  private recordMessage(message: AgentMessage): void {
+    if (!this.journal) return;
+    const seqs = message.role === 'user' ? this.userSeqs.splice(0) : [];
+    this.journal.message(this.current?.runId, message, seqs.length ? seqs : undefined);
   }
 
   get currentRunId(): string | undefined {
@@ -308,13 +349,15 @@ export class SessionRunner {
     prompt: string,
     delivery: DeliveryMode,
     timeoutSeconds?: number,
-    images?: ImageContent[]
+    images?: ImageContent[],
+    seqs?: number[]
   ): void {
     const turn: QueuedTurn = {
       runId,
       prompt,
       timeoutSeconds,
       images,
+      seqs,
       urgent: delivery === 'urgent',
     };
     if (!this.running) {
@@ -373,9 +416,10 @@ export class SessionRunner {
   }
 
   private async startTurn(turn: QueuedTurn): Promise<void> {
-    this.agent.state.messages = [...this.agent.state.messages, ...this.pendingHistory.splice(0)];
+    for (const batch of this.pendingHistory.splice(0)) this.applyHistory(batch);
     this.running = true;
     this.current = turn;
+    this.userSeqs = [...(turn.seqs ?? [])];
     this.timedOut = false;
     this.abortedCurrent = false;
     this.armTimeout(turn);
@@ -469,6 +513,8 @@ export class SessionRunner {
       }
     }
     this.agent.state.messages = compacted;
+    const keep = retainedCount(messages, compacted);
+    this.journal?.compaction(compacted.slice(0, compacted.length - keep), keep);
   }
 
   private completeCurrent(): void {

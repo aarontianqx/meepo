@@ -22,6 +22,8 @@ export interface WorkerConfig {
   sessionsDir: string;
   /** Root for neutral per-ticket working directories */
   ticketsDir: string;
+  /** Root for per-session conversation journals; always `<dataDir>/journals` */
+  journalsDir: string;
   /** Skills scanned at cold start; defaults to `<dataDir>/skills`, never the personal `~/.agents` */
   skillsDir: string;
   /** Per-file cap for a project's AGENTS.md appended to tool results and carried at compaction */
@@ -61,6 +63,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
     sessionsDir:
       env.MEEPO_SESSIONS_DIR ?? file.sessionsDir ?? join(homedir(), '.meepo', 'sessions'),
     ticketsDir: env.MEEPO_TICKETS_DIR ?? file.ticketsDir ?? join(homedir(), '.meepo', 'tickets'),
+    journalsDir: join(dataDir, 'journals'),
     projectInstructionFileBytes: Number(
       env.MEEPO_PROJECT_INSTRUCTION_FILE_BYTES ?? file.projectInstructionFileBytes ?? 16 * 1024
     ),

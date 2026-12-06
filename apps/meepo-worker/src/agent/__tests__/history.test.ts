@@ -1,6 +1,7 @@
+import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { describe, expect, it } from 'vitest';
 import type { CanonicalEvent, ModelConfig } from '@meepo/protocol';
-import { restoreEvents } from '../history.js';
+import { missingToolResults, restoreEvents } from '../history.js';
 import { keepRecentMessages } from '../session-runner.js';
 import { SlotSemaphore } from '../slot-semaphore.js';
 const model: ModelConfig = {
@@ -169,5 +170,61 @@ describe('cold recovery and scheduling contracts', () => {
     expect(order).toEqual(['session', 'ticket']);
     slots.release();
     expect(slots.activeCount).toBe(0);
+  });
+});
+
+describe('missingToolResults', () => {
+  const call = (id: string) => ({ type: 'toolCall' as const, id, name: 'bash', arguments: {} });
+  const assistant = (...ids: string[]): AgentMessage => ({
+    role: 'assistant',
+    content: ids.map(call),
+    api: 'openai-completions',
+    provider: 'test',
+    model: 'test',
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: 'toolUse',
+    timestamp: 5,
+  });
+  const answered = (id: string): AgentMessage => ({
+    role: 'toolResult',
+    toolCallId: id,
+    toolName: 'bash',
+    content: [{ type: 'text', text: 'done' }],
+    isError: false,
+    timestamp: 6,
+  });
+
+  it('pairs only the tool calls of the last assistant message that have no result', () => {
+    const results = missingToolResults(
+      [assistant('old'), assistant('a', 'b'), answered('a')],
+      [event(9, 'tool_result', { toolCallId: 'b', result: 'from server' })]
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({
+      toolCallId: 'b',
+      isError: false,
+      content: [{ type: 'text', text: expect.stringContaining('from server') }],
+    });
+  });
+
+  it('marks the outcome unknown when the server never got the result', () => {
+    const results = missingToolResults([assistant('a')], []);
+    expect(results[0]).toMatchObject({
+      toolCallId: 'a',
+      isError: true,
+      content: [{ type: 'text', text: expect.stringContaining('Outcome unknown') }],
+    });
+  });
+
+  it('adds nothing when every call is answered or there is no assistant message', () => {
+    expect(missingToolResults([assistant('a'), answered('a')], [])).toEqual([]);
+    expect(missingToolResults([], [])).toEqual([]);
   });
 });

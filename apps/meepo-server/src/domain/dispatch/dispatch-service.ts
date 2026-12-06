@@ -184,6 +184,7 @@ export class DispatchService {
     }
 
     envelope.mediaNamespace = session.channelId;
+    if (await this.contextMovedTo(session.id, workerId, run.id)) envelope.resetContext = true;
     if (online) {
       this.sender.sendToWorker(workerId, {
         kind: 'notification',
@@ -329,6 +330,9 @@ export class DispatchService {
               ...item.envelope,
               model: this.resolveSpaceModel(space),
               mediaNamespace: session?.channelId,
+              ...((await this.contextMovedTo(sessionId, workerId, item.envelope.runId)) && {
+                resetContext: true,
+              }),
             },
           });
       }
@@ -387,6 +391,9 @@ export class DispatchService {
         payload: {
           ...merged,
           mediaNamespace: session?.channelId,
+          ...((await this.contextMovedTo(sessionId, workerId, primary.id)) && {
+            resetContext: true,
+          }),
         },
       });
     return queued.length;
@@ -414,6 +421,25 @@ export class DispatchService {
       }
     }
     return flushed;
+  }
+
+  /**
+   * Whether the session last ran on another worker, so the target's local conversation record no
+   * longer matches the transcript. Derived from the last started run: queued runs keep no
+   * history, and a rebind re-targets them without executing anything. A run of this session
+   * already in flight on the target carried the reset itself; repeating it would drop that run.
+   */
+  private async contextMovedTo(
+    sessionId: string,
+    workerId: string,
+    runId: string
+  ): Promise<boolean> {
+    const last = await this.runs.lastStartedWorker(sessionId);
+    if (last === undefined || last === workerId) return false;
+    const onTarget = await this.runs.list({ sessionId, workerId });
+    return !onTarget.some(
+      (run) => run.id !== runId && (run.status === 'dispatched' || run.status === 'running')
+    );
   }
 
   private async bindSessionWorker(sessionId: string, space: Space): Promise<string> {
@@ -505,6 +531,7 @@ function mergeQueued(queued: QueuedDispatch[]): Omit<TurnDispatchEnvelope, 'mode
     mergedSourceIds: queued.flatMap(
       (q) => q.envelope.mergedSourceIds ?? [q.envelope.turnRef?.sourceId ?? q.id]
     ),
+    inputSeqs: queued.flatMap((q) => q.envelope.inputSeqs ?? q.envelope.snapshotBeforeSeq ?? []),
   };
 }
 
