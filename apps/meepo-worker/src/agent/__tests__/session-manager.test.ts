@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { AgentEvent, AgentMessage, AgentOptions } from '@earendil-works/pi-agent-core';
+import type { AssistantMessage } from '@earendil-works/pi-ai';
 import {
   WORKER_CHANNEL_METHODS,
   type CanonicalEvent,
@@ -13,6 +14,7 @@ import {
 } from '@meepo/protocol';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { SessionJournal } from '../journal.js';
 import {
   SessionManager,
   buildSessionSystemPrompt,
@@ -144,6 +146,8 @@ describe('SessionManager runner creation', () => {
     await rm(sessionsDir, { recursive: true, force: true });
   });
 
+  let journalSeq = 0;
+
   function setup(deps: Partial<SessionManagerDeps> = {}) {
     const captured: AgentOptions[] = [];
     const manager = new SessionManager({
@@ -156,6 +160,7 @@ describe('SessionManager runner creation', () => {
       },
       emit: () => undefined,
       sessionsDir,
+      journalsDir: join(sessionsDir, `journals-${journalSeq++}`),
       sessionTtlMs: 60_000,
       createAgent: (options) => {
         captured.push(options);
@@ -172,8 +177,9 @@ describe('SessionManager runner creation', () => {
       release = resolve;
     });
     const prompt = vi.fn(async () => {});
+    const rpc = vi.fn(() => snapshot);
     const { manager } = setup({
-      rpc: () => snapshot,
+      rpc,
       createAgent: () => ({
         subscribe: () => () => {},
         prompt,
@@ -183,7 +189,7 @@ describe('SessionManager runner creation', () => {
       }),
     });
     const pending = manager.handleDispatch(envelope({ sessionId: 'cancel-start' }));
-    await new Promise((resolve) => setImmediate(resolve));
+    await vi.waitFor(() => expect(rpc).toHaveBeenCalled());
     manager.handleAbort({ runId: 'run-1' });
     release({ messages: [] });
     await expect(pending).rejects.toThrow('cancelled during startup');
@@ -459,5 +465,159 @@ describe('SessionManager runner creation', () => {
 
     expect(captured).toHaveLength(1);
     expect(manager.runnerForSession('sess-1')).toBeDefined();
+  });
+});
+
+describe('SessionManager context journal', () => {
+  let root: string;
+
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), 'meepo-journal-manager-'));
+  });
+
+  afterAll(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const at = (seq: number, type: string, payload: unknown, runId?: string): CanonicalEvent => ({
+    seq,
+    type,
+    payload,
+    timestamp: seq,
+    runId,
+  });
+
+  /** A manager over `events` as the server would serve them (honoring `afterSeq`). */
+  function start(name: string, events: CanonicalEvent[], idle = false) {
+    const calls: Array<Record<string, unknown>> = [];
+    const captured: AgentOptions[] = [];
+    const journalsDir = join(root, name, 'journals');
+    const manager = new SessionManager({
+      workerId: 'w1',
+      rpc: (method, params) => {
+        if (method !== WORKER_CHANNEL_METHODS.sessionSnapshot) return Promise.resolve({});
+        const query = params as { afterSeq?: number };
+        calls.push(query as Record<string, unknown>);
+        return Promise.resolve({
+          sessionId: 'sess-1',
+          version: 1,
+          messages: [],
+          events: events.filter((event) => event.seq > (query.afterSeq ?? 0)),
+        });
+      },
+      emit: () => undefined,
+      sessionsDir: join(root, name, 'sessions'),
+      journalsDir,
+      sessionTtlMs: 60_000,
+      createAgent: (options) => {
+        captured.push(options);
+        const agent = new StubAgent();
+        // An idle session's last turn is over; a stub that never settles would block closing it.
+        if (idle) agent.prompt = () => Promise.resolve();
+        return agent;
+      },
+    });
+    return { manager, calls, captured, journal: new SessionJournal(journalsDir, 'sess-1') };
+  }
+
+  const thinking: AssistantMessage = {
+    role: 'assistant',
+    content: [
+      { type: 'thinking', thinking: 'plan', thinkingSignature: 'sig-1' },
+      { type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'ls' } },
+    ],
+    api: 'openai-completions',
+    provider: 'other-provider',
+    model: 'older-model',
+    usage: {
+      input: 1,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 2,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: 'toolUse',
+    timestamp: 3,
+  };
+
+  it('writes the rebuilt base to a new journal and resumes it verbatim after a restart', async () => {
+    const events = [
+      at(1, 'user_message', { role: 'user', content: 'hello', timestamp: 1 }),
+      at(2, 'assistant_text', { content: 'hi' }),
+    ];
+    const first = start('base', events);
+    await first.manager.handleDispatch(envelope());
+    const base = first.captured[0].initialState?.messages;
+    expect(base).toHaveLength(2);
+
+    const second = start('base', events);
+    await second.manager.handleDispatch(envelope());
+    expect(second.captured[0].initialState?.messages).toEqual(base);
+    expect(second.calls.at(-1)).toMatchObject({ afterSeq: 2 });
+  });
+
+  it('keeps thinking blocks and signatures of the journaled run, whatever model wrote them', async () => {
+    const run = start('thinking', [
+      at(1, 'user_message', { role: 'user', content: 'go', timestamp: 1 }),
+      at(2, 'assistant_text', { content: 'summary-only copy' }, 'r1'),
+    ]);
+    run.journal.message('r1', { role: 'user', content: 'go', timestamp: 1 }, [1]);
+    run.journal.message('r1', thinking);
+    run.journal.message('r1', {
+      role: 'toolResult',
+      toolCallId: 'call-1',
+      toolName: 'bash',
+      content: [{ type: 'text', text: 'a b' }],
+      isError: false,
+      timestamp: 4,
+    });
+
+    await run.manager.handleDispatch(envelope());
+
+    const messages = run.captured[0].initialState?.messages ?? [];
+    expect(messages).toHaveLength(3);
+    expect(messages[1]).toEqual(thinking);
+  });
+
+  it('adds only events the journal has not seen, and answers a tool call left open', async () => {
+    const run = start('tail', [
+      at(1, 'user_message', { role: 'user', content: 'go', timestamp: 1 }),
+      at(2, 'tool_call', { toolCallId: 'call-1', toolName: 'bash', args: {} }, 'r1'),
+      at(3, 'tool_result', { toolCallId: 'call-1', result: 'server copy' }, 'r1'),
+      at(4, 'user_message', { role: 'user', content: 'later', timestamp: 4 }, 'r2'),
+    ]);
+    run.journal.message('r1', { role: 'user', content: 'go', timestamp: 1 }, [1]);
+    run.journal.message('r1', thinking);
+
+    await run.manager.handleDispatch(envelope());
+
+    const messages = run.captured[0].initialState?.messages ?? [];
+    expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'toolResult', 'user']);
+    expect(messages[2]).toMatchObject({
+      toolCallId: 'call-1',
+      content: [{ type: 'text', text: expect.stringContaining('server copy') }],
+    });
+    expect(messages[3]).toMatchObject({ role: 'user', content: 'later' });
+    // What was added is journaled, so the next restart reproduces the same context.
+    expect((await run.journal.replay())?.messages).toEqual(messages);
+    expect((await run.journal.replay())?.maxSeq).toBe(4);
+  });
+
+  it('drops the local runner and journal when the server says the session moved', async () => {
+    const events = [at(1, 'user_message', { role: 'user', content: 'from server', timestamp: 1 })];
+    const run = start('reset', events, true);
+    run.journal.message('old', { role: 'user', content: 'stale local', timestamp: 0 }, [9]);
+    await run.manager.handleDispatch(envelope({ runId: 'r-old' }));
+    expect(run.captured).toHaveLength(1);
+
+    await run.manager.handleDispatch(envelope({ runId: 'r-new', resetContext: true }));
+
+    expect(run.captured).toHaveLength(2);
+    expect(run.captured[1].initialState?.messages).toEqual([
+      { role: 'user', content: 'from server', timestamp: 1 },
+    ]);
+    expect(run.calls.at(-1)).toMatchObject({ useCompaction: true, afterSeq: undefined });
+    expect(existsSync(join(root, 'reset', 'sessions', 'sess-1'))).toBe(true);
   });
 });

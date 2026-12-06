@@ -1,4 +1,5 @@
-import { loadDurableHistory, SUMMARY_NOTE_PREFIX } from './durable-history.js';
+import { HISTORY_EVENT_TYPES, loadDurableHistory, SUMMARY_NOTE_PREFIX } from './durable-history.js';
+import { SessionJournal } from './journal.js';
 import { boundedTools } from './tool-output.js';
 import {
   instructionMarkersInEvents,
@@ -28,13 +29,14 @@ import {
   type ContextAppendPayload,
   type RunAbortPayload,
   type RunSteerPayload,
+  type CanonicalEvent,
   type SessionSnapshot,
   type TranscriptMessage,
   type TurnDispatchEnvelope,
   type WorkerStreamEvent,
 } from '@meepo/protocol';
 
-import { historicUserContent, restoreEvents } from './history.js';
+import { historicUserContent, missingToolResults, restoreEvents } from './history.js';
 import { createModel, createStreamFn } from './model-factory.js';
 import { createCompactor } from './compaction.js';
 import { SessionRunner, type RunnerAgent } from './session-runner.js';
@@ -52,6 +54,8 @@ export interface SessionManagerDeps {
   emit: (event: WorkerStreamEvent) => void;
   /** Root for neutral per-session working directories (`<sessionsDir>/<sessionId>`). */
   sessionsDir: string;
+  /** Root for per-session conversation journals (`<journalsDir>/<sessionId>.jsonl`). */
+  journalsDir: string;
   sessionTtlMs: number;
   /** Directory scanned for skills when rendering the cold-start prompt. */
   skillsDir?: string;
@@ -177,6 +181,11 @@ export class SessionManager {
     await this.closing.get(envelope.sessionId);
     const generation = this.generations.get(envelope.sessionId) ?? 0;
     if (this.cancelledRuns.has(envelope.runId)) throw new Error('Run cancelled during startup');
+    // The session ran elsewhere since: this worker's runner and journal no longer match the transcript.
+    if (envelope.resetContext) {
+      await this.closeResources(envelope.sessionId, false);
+      this.journalFor(envelope.sessionId).reset();
+    }
     const runner = await this.getOrCreateRunner(envelope);
     if ((this.generations.get(envelope.sessionId) ?? 0) !== generation)
       throw new Error('Session closed during startup');
@@ -200,7 +209,9 @@ export class SessionManager {
       `${envelope.currentTime ? `<current-time>${formatInstant(envelope.currentTime, this.timezones.get(envelope.sessionId))}</current-time>\n` : ''}${project ? `${project}\n` : ''}${envelope.prompt}\n${media.notes.join('\n')}`,
       envelope.delivery,
       envelope.timeoutSeconds,
-      media.images
+      media.images,
+      envelope.inputSeqs ??
+        (envelope.snapshotBeforeSeq === undefined ? [] : [envelope.snapshotBeforeSeq])
     );
   }
 
@@ -209,7 +220,8 @@ export class SessionManager {
     const model = this.models.get(payload.sessionId);
     if (runner && model)
       runner.appendHistory(
-        restoreEvents(payload.events, model, this.timezones.get(payload.sessionId))
+        restoreEvents(payload.events, model, this.timezones.get(payload.sessionId)),
+        payload.events.map((event) => event.seq)
       );
   }
 
@@ -339,23 +351,32 @@ export class SessionManager {
       : ((await this.deps.rpc(WORKER_CHANNEL_METHODS.promptPrepare, {
           sessionId: envelope.sessionId,
         })) as PreparedPrompt);
+    const journal = this.journalFor(envelope.sessionId);
     // Markers of events a compaction dropped while loading; the tracker needs the work dir first.
     const dropped: InstructionMarker[] = [];
-    const messages = await this.fetchSnapshot(envelope, dropped, prepared?.timezone);
+    const resumed = await this.resumeFromJournal(envelope, journal, prepared?.timezone);
+    const rebuilt = resumed
+      ? undefined
+      : await this.fetchSnapshot(envelope, dropped, prepared?.timezone);
+    const messages = resumed ?? rebuilt!.messages;
     const workDir = await this.ensureSessionDir(envelope.sessionId);
     const instructions = new ProjectInstructionTracker(workDir, this.deps.projectInstructionLimits);
     instructions.restoreMarkers(dropped);
     instructions.restore(messages);
-    // A cached summary stands in for earlier history: carry the projects worked in since, and
-    // those a compaction dropped while loading, into it.
-    const [head, ...tail] = messages;
-    if (
-      head?.role === 'user' &&
-      typeof head.content === 'string' &&
-      head.content.startsWith(`<system_note>${SUMMARY_NOTE_PREFIX}`)
-    ) {
-      const carried = await instructions.carryOver(tail);
-      if (carried) messages[0] = withCarryOver(head, carried);
+    if (rebuilt) {
+      // A cached summary stands in for earlier history: carry the projects worked in since, and
+      // those a compaction dropped while loading, into it.
+      const [head, ...tail] = messages;
+      if (
+        head?.role === 'user' &&
+        typeof head.content === 'string' &&
+        head.content.startsWith(`<system_note>${SUMMARY_NOTE_PREFIX}`)
+      ) {
+        const carried = await instructions.carryOver(tail);
+        if (carried) messages[0] = withCarryOver(head, carried);
+      }
+      // The journal starts from exactly what the agent starts with.
+      if (messages.length > 0 || rebuilt.seqs.length > 0) journal.history(messages, rebuilt.seqs);
     }
     const lease = this.deps.acquireTools?.();
     if (lease) this.toolReleases.set(envelope.sessionId, lease.release);
@@ -420,6 +441,7 @@ export class SessionManager {
       },
       slots: this.deps.slots,
       checkpoint: this.deps.beforeExecution,
+      journal,
     });
     this.runners.set(envelope.sessionId, runner);
     return runner;
@@ -448,11 +470,57 @@ export class SessionManager {
     return dir;
   }
 
+  private journalFor(sessionId: string): SessionJournal {
+    return new SessionJournal(this.deps.journalsDir, sessionId);
+  }
+
+  /** Stops a cold start for a run that was cancelled while it was loading. */
+  private async checkpoint(envelope: TurnDispatchEnvelope): Promise<void> {
+    if (this.cancelledRuns.has(envelope.runId))
+      throw new Error('Run cancelled during history recovery');
+    await this.deps.beforeExecution?.(envelope.runId);
+  }
+
+  /**
+   * The context this worker recorded, plus the transcript events it has not seen since (the
+   * session's own runs are already in the journal). Undefined when there is no journal to resume.
+   */
+  private async resumeFromJournal(
+    envelope: TurnDispatchEnvelope,
+    journal: SessionJournal,
+    timezone?: string
+  ): Promise<AgentMessage[] | undefined> {
+    const replay = await journal.replay();
+    if (!replay) return undefined;
+    await this.checkpoint(envelope);
+    const snapshot = (await this.deps.rpc(WORKER_CHANNEL_METHODS.sessionSnapshot, {
+      sessionId: envelope.sessionId,
+      beforeTimestamp: envelope.snapshotBefore,
+      beforeSeq: envelope.snapshotBeforeSeq,
+      afterSeq: replay.maxSeq,
+    })) as SessionSnapshot;
+    const rows = snapshot.events ?? [];
+    const unseen = rows.filter(
+      (event) =>
+        HISTORY_EVENT_TYPES.has(event.type) && !(event.runId && replay.runIds.has(event.runId))
+    );
+    const rebuilt = [
+      ...missingToolResults(replay.messages, rows),
+      ...(await this.restoreWithImages(envelope, unseen, timezone)),
+    ];
+    if (rebuilt.length > 0 || rows.length > 0)
+      journal.history(
+        rebuilt,
+        rows.map((event) => event.seq)
+      );
+    return [...replay.messages, ...rebuilt];
+  }
+
   private async fetchSnapshot(
     envelope: TurnDispatchEnvelope,
     dropped: InstructionMarker[],
     timezone?: string
-  ): Promise<AgentMessage[]> {
+  ): Promise<{ messages: AgentMessage[]; seqs: number[] }> {
     const compactor = createCompactor(envelope.model);
     const snapshot = await loadDurableHistory({
       fetch: async (afterSeq) =>
@@ -465,11 +533,7 @@ export class SessionManager {
         })) as SessionSnapshot,
       summarize: compactor.summarize,
       dropped: (events) => dropped.push(...instructionMarkersInEvents(events)),
-      checkpoint: async () => {
-        if (this.cancelledRuns.has(envelope.runId))
-          throw new Error('Run cancelled during history recovery');
-        await this.deps.beforeExecution?.(envelope.runId);
-      },
+      checkpoint: () => this.checkpoint(envelope),
       record: async (cache, degraded) => {
         await this.deps.rpc(WORKER_CHANNEL_METHODS.compactionRecord, {
           sessionId: envelope.sessionId,
@@ -479,38 +543,52 @@ export class SessionManager {
         });
       },
     });
-    if (snapshot.events) {
-      const restored = restoreEvents(snapshot.events, envelope.model, timezone);
-      const users = restored.filter((m) => m.role === 'user');
-      let index = 0;
-      for (const event of snapshot.events) {
-        const payload = event.payload as TranscriptMessage;
-        if (
-          event.type !== 'system_note' &&
-          !(event.type === 'user_message' || (event.type === 'message' && payload.role === 'user'))
-        )
-          continue;
-        const message = users[index++];
-        if (!message || message.role !== 'user' || !payload.images?.length) continue;
-        const media = await loadImages(
-          payload.images,
-          await this.ensureSessionDir(envelope.sessionId),
-          this.mediaSource(envelope),
-          createModel(envelope.model).input.includes('image'),
-          join(this.deps.sessionsDir, '.media')
-        );
-        message.content = [
-          {
-            type: 'text',
-            text: `${typeof message.content === 'string' ? message.content : payload.content}\n${media.notes.join('\n')}`,
-          },
-          ...media.images,
-        ];
-      }
-      return restored;
+    if (snapshot.events)
+      return {
+        messages: await this.restoreWithImages(envelope, snapshot.events, timezone),
+        seqs: snapshot.events.map((event) => event.seq),
+      };
+    return {
+      messages: snapshot.messages.map((message, index) =>
+        transcriptToAgentMessage(message, index, envelope.model, timezone)
+      ),
+      seqs: [],
+    };
+  }
+
+  /** Rebuild messages from transcript events, attaching the images their user messages carry. */
+  private async restoreWithImages(
+    envelope: TurnDispatchEnvelope,
+    events: CanonicalEvent[],
+    timezone?: string
+  ): Promise<AgentMessage[]> {
+    const restored = restoreEvents(events, envelope.model, timezone);
+    const users = restored.filter((m) => m.role === 'user');
+    let index = 0;
+    for (const event of events) {
+      const payload = event.payload as TranscriptMessage;
+      if (
+        event.type !== 'system_note' &&
+        !(event.type === 'user_message' || (event.type === 'message' && payload.role === 'user'))
+      )
+        continue;
+      const message = users[index++];
+      if (!message || message.role !== 'user' || !payload.images?.length) continue;
+      const media = await loadImages(
+        payload.images,
+        await this.ensureSessionDir(envelope.sessionId),
+        this.mediaSource(envelope),
+        createModel(envelope.model).input.includes('image'),
+        join(this.deps.sessionsDir, '.media')
+      );
+      message.content = [
+        {
+          type: 'text',
+          text: `${typeof message.content === 'string' ? message.content : payload.content}\n${media.notes.join('\n')}`,
+        },
+        ...media.images,
+      ];
     }
-    return snapshot.messages.map((message, index) =>
-      transcriptToAgentMessage(message, index, envelope.model, timezone)
-    );
+    return restored;
   }
 }

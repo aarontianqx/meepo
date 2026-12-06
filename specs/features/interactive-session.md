@@ -81,6 +81,8 @@ Both explicit space rebinding (`POST /api/spaces/:id/binding`) and `/new` are **
 | **Running**        | Marks active run `failed(interrupted)`, sends `run.abort` + `session.closed`, closes streaming card, then applies Idle path.   | Marks active run `failed(interrupted)`, sends `run.abort` + `session.closed`, closes streaming card, then applies Idle path.         |
 | **Worker offline** | Fences dead run as `failed(interrupted)` in storage immediately and migrates session + queued turns without waiting for lease. | Fences non-terminal runs in storage immediately, closes old session, cancels schedules, and opens fresh session.                     |
 
+After a rebind the first turn on the new worker rebuilds its context from the transcript (`resetContext`, see [Worker Protocol](../architecture/worker-protocol.md)); binding the space back later does the same, so a worker never resumes a context that missed the turns run elsewhere.
+
 _Rationale: Rebinding is most urgently needed when a developer laptop goes offline; refusing rebind while a run is active or offline would trap main chat windows behind expired leases, whereas leaving `thread` sessions pinned protects uncommitted task files on the original machine._
 
 ## 4. Outbound Streaming Projection

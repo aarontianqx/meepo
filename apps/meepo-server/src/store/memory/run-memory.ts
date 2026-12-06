@@ -30,6 +30,11 @@ export class MemoryRunRepository extends MemoryTable<Run> implements RunReposito
       .sort((a, b) => a.attempt - b.attempt);
   }
 
+  async lastStartedWorker(sessionId: string): Promise<string | undefined> {
+    const started = (await this.list({ sessionId })).filter((run) => run.startedAt !== undefined);
+    return started.sort((a, b) => b.startedAt! - a.startedAt!)[0]?.workerId;
+  }
+
   async latestAttempt(ticketId: string): Promise<number> {
     const runs = await this.listByTicket(ticketId);
     return runs.reduce((latest, run) => Math.max(latest, run.attempt), 0);

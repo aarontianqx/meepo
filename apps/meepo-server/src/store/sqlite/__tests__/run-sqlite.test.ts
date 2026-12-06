@@ -91,4 +91,20 @@ describe('SqliteRunRepository', () => {
 
     expect(await repo.latestAttempt('ticket-1')).toBe(3);
   });
+
+  it('reports the worker of the last started run of a session', async () => {
+    const turn = (id: string, sessionId: string, overrides: Partial<Run>): Run =>
+      makeRun({
+        id,
+        work: { kind: 'turn', turnRef: { sessionId, sourceId: id } },
+        ...overrides,
+      });
+    await repo.save(turn('a', 's1', { workerId: 'w1', startedAt: 10, status: 'completed' }));
+    await repo.save(turn('b', 's1', { workerId: 'w2', startedAt: 20, status: 'completed' }));
+    await repo.save(turn('c', 's1', { workerId: 'w3', status: 'queued' }));
+    await repo.save(turn('d', 's2', { workerId: 'w9', startedAt: 30, status: 'completed' }));
+
+    expect(await repo.lastStartedWorker('s1')).toBe('w2');
+    expect(await repo.lastStartedWorker('none')).toBeUndefined();
+  });
 });

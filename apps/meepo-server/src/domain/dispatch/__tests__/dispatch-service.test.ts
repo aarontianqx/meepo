@@ -211,6 +211,108 @@ describe('DispatchService', () => {
     });
   });
 
+  describe('resetContext', () => {
+    async function dispatchedEnvelope(): Promise<TurnDispatchEnvelope> {
+      const frame = sender.sent[sender.sent.length - 1].frame;
+      if (frame.kind !== 'notification') throw new Error('expected notification');
+      return frame.payload as TurnDispatchEnvelope;
+    }
+
+    beforeEach(async () => {
+      await spaces.save(makeSpace('sp1', 'w1'));
+      await workers.save(makeWorker('w1', ['sp1']));
+      await workers.save(makeWorker('w2', ['sp1']));
+      await sessions.save(makeSession('se1', 'sp1', 'main'));
+      sender.connected.add('w1');
+      sender.connected.add('w2');
+    });
+
+    it('is absent for a session that never ran and for the worker it last ran on', async () => {
+      await service.dispatchSessionTurn({ sessionId: 'se1', ...turn });
+      expect((await dispatchedEnvelope()).resetContext).toBeUndefined();
+
+      await runs.save({
+        id: 'ran',
+        work: { kind: 'turn', turnRef: { sessionId: 'se1', sourceId: 'x' } },
+        attempt: 1,
+        workerId: 'w1',
+        status: 'completed',
+        createdAt: 1,
+        startedAt: 2,
+      });
+      await service.dispatchSessionTurn({ sessionId: 'se1', ...turn });
+      expect((await dispatchedEnvelope()).resetContext).toBeUndefined();
+    });
+
+    it('is set when the session last ran on another worker, even if a later run was only queued there', async () => {
+      await runs.save({
+        id: 'ran',
+        work: { kind: 'turn', turnRef: { sessionId: 'se1', sourceId: 'x' } },
+        attempt: 1,
+        workerId: 'w2',
+        status: 'completed',
+        createdAt: 1,
+        startedAt: 2,
+      });
+      await runs.save({
+        id: 'queued-on-w1',
+        work: { kind: 'turn', turnRef: { sessionId: 'se1', sourceId: 'y' } },
+        attempt: 1,
+        workerId: 'w1',
+        status: 'queued',
+        createdAt: 3,
+      });
+
+      await service.dispatchSessionTurn({ sessionId: 'se1', ...turn });
+      expect((await dispatchedEnvelope()).resetContext).toBe(true);
+    });
+
+    it('is not repeated while an earlier run of the session is in flight on the target', async () => {
+      await runs.save({
+        id: 'ran',
+        work: { kind: 'turn', turnRef: { sessionId: 'se1', sourceId: 'x' } },
+        attempt: 1,
+        workerId: 'w2',
+        status: 'completed',
+        createdAt: 1,
+        startedAt: 2,
+      });
+
+      await service.dispatchSessionTurn({ sessionId: 'se1', ...turn });
+      expect((await dispatchedEnvelope()).resetContext).toBe(true);
+      await service.dispatchSessionTurn({ sessionId: 'se1', ...turn, prompt: 'next' });
+      expect((await dispatchedEnvelope()).resetContext).toBeUndefined();
+    });
+
+    it('survives a flush of queued turns, merged with every input seq', async () => {
+      await workers.save(makeWorker('w1', ['sp1'], { status: 'offline' }));
+      sender.connected.delete('w1');
+      await runs.save({
+        id: 'ran',
+        work: { kind: 'turn', turnRef: { sessionId: 'se1', sourceId: 'x' } },
+        attempt: 1,
+        workerId: 'w2',
+        status: 'completed',
+        createdAt: 1,
+        startedAt: 2,
+      });
+      await service.dispatchSessionTurn({ sessionId: 'se1', ...turn });
+      await service.dispatchSessionTurn({ sessionId: 'se1', ...turn, prompt: 'second' });
+      for (const [index, item] of (await queue.listBySession('se1')).entries()) {
+        await queue.enqueue({
+          ...item,
+          envelope: { ...item.envelope, snapshotBeforeSeq: 10 + index },
+        });
+      }
+
+      sender.connected.add('w1');
+      await service.flushWorkerQueues('w1');
+      const envelope = await dispatchedEnvelope();
+      expect(envelope.resetContext).toBe(true);
+      expect(envelope.inputSeqs).toEqual([10, 11]);
+    });
+  });
+
   it('pins a thread session to its dispatch target across turns', async () => {
     await spaces.save(makeSpace('sp1'));
     await workers.save(makeWorker('w1', ['sp1']));
