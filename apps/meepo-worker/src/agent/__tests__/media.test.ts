@@ -1,4 +1,3 @@
-import { reclaimDirectories } from '../retention.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -32,7 +31,7 @@ describe('image boundaries', () => {
     expect((await loadImages(refs, dir, credentials)).images).toHaveLength(1);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
-  it('retains shared media when session directories are closed or reclaimed', async () => {
+  it('retains shared media when a session directory is closed', async () => {
     const root = await mkdtemp(join(tmpdir(), 'meepo-media-retention-'));
     dirs.push(root);
     const session = join(root, 'session');
@@ -49,7 +48,6 @@ describe('image boundaries', () => {
       credentials = { namespace: 'test', download: fetcher };
     expect((await loadImages(refs, session, credentials, true, cache)).images).toHaveLength(1);
     await rm(session, { recursive: true, force: true });
-    await reclaimDirectories(root, new Set(['.media']), Date.now() + 8 * 86400000);
     expect((await loadImages(refs, session, credentials, true, cache)).images).toHaveLength(1);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });

@@ -15,7 +15,7 @@ Agent tool / Console / HTTP / Webhook / Schedule
 
 - **No session affinity**: Any online, enrolled worker matching `space.requiredTags ∪ ticket.requiredTags` with a free slot may claim a pending ticket, preferring the lowest `activeSlots / maxSlots` ratio.
 - **Clean context**: Tickets never inherit raw conversational chat logs; they receive only `{ title, objective, contextSummary? }` plus space memory tools (`MemoryList`/`Search`/`Read`/`Write`/`Delete`) and workspace/MCP tools. Orchestration tools (`Cron*`, `TicketCreate`) are withheld so tickets cannot spawn unbounded background work.
-- **Fresh workspace per attempt**: Every dispatch increments `attempt` (`1..3`) and creates a brand-new `<ticketsDir>/<ticketId>/attempt-<attempt>` directory; prior attempt directories remain untouched until the 7-day directory sweep reclaims them.
+- **Fresh workspace per attempt**: Every dispatch increments `attempt` (`1..3`) and creates a brand-new `<ticketsDir>/<ticketId>/attempt-<attempt>` directory; prior attempt directories remain on disk untouched (no automatic cleanup).
 
 ## 2. Ticket State Machine
 

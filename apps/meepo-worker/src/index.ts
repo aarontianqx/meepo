@@ -119,11 +119,6 @@ const client = new WorkerClient(config, {
   },
 });
 
-const retentionTimer = setInterval(() => {
-  void ticketRunner.reclaim().catch((error) => console.error('Ticket cleanup failed', error));
-}, 60000);
-retentionTimer.unref();
-await ticketRunner.reclaim();
 client.start();
 sessionManager.startSweep();
 console.log(`meepo-worker ${config.workerId} connecting to ${config.serverUrl} ...`);
@@ -131,7 +126,6 @@ console.log(`meepo-worker ${config.workerId} connecting to ${config.serverUrl} .
 for (const signal of ['SIGTERM', 'SIGINT'] as const)
   process.once(signal, () => {
     if (config.configPath) unwatchFile(config.configPath);
-    clearInterval(retentionTimer);
     const deadline = setTimeout(() => process.exit(1), 10000);
     deadline.unref();
     void Promise.allSettled([sessionManager.shutdown(), ticketRunner.shutdown()])

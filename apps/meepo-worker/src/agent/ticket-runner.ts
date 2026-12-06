@@ -5,7 +5,6 @@ import {
   type ProjectInstructionLimits,
 } from './project-instructions.js';
 import { codingToolOptions } from './tool-env.js';
-import { reclaimDirectories, touchDirectory } from './retention.js';
 import { withTicketContext } from './tool-context.js';
 import type { AnyAgentTool } from './tools.js';
 import { buildBasePrompt, renderPrompt, type PreparedPrompt } from './prompt.js';
@@ -198,19 +197,9 @@ export class TicketRunner {
       if (acquired) this.deps.slots!.release();
       if (timeoutTimer) clearTimeout(timeoutTimer);
       this.active.delete(envelope.runId);
-      void reclaimDirectories(
-        this.deps.ticketsDir,
-        new Set([...this.active.values()].map((r) => r.ticketId))
-      ).catch((error) => console.error('Ticket cleanup failed', error));
     }
   }
 
-  async reclaim(): Promise<void> {
-    await reclaimDirectories(
-      this.deps.ticketsDir,
-      new Set([...this.active.values()].map((r) => r.ticketId))
-    );
-  }
   async shutdown(): Promise<void> {
     for (const id of this.active.keys())
       this.handleAbort({ runId: id, reason: 'Worker shutting down' });
@@ -230,7 +219,6 @@ export class TicketRunner {
     if (this.deps.ensureTicketDir) return this.deps.ensureTicketDir(ticketId);
     const dir = join(this.deps.ticketsDir, ticketId, `attempt-${attempt}`);
     await mkdir(dir, { recursive: true });
-    await touchDirectory(join(this.deps.ticketsDir, ticketId));
     return dir;
   }
 }
