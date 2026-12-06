@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { MemoryService } from '../memory/memory-service.js';
 import type { SettingsService } from '../settings/settings-service.js';
 import type { SpaceRepository } from '../spaces/space-repository.js';
@@ -59,6 +61,10 @@ export class PromptService {
       if (sessionId)
         await this.transcripts.appendEvent(sessionId, 'prompt_identity', { base, timezone });
     }
-    return { base, timezone, memoryMap: this.memory.map(spaceId), memoryMapVersion: Date.now() };
+    const memoryMap = this.memory.map(spaceId);
+    // A digest, not a clock: an unchanged map must render byte-identically on every cold start,
+    // or the provider's prompt cache misses from the first message of a resumed conversation.
+    const memoryMapVersion = createHash('sha256').update(memoryMap).digest().readUIntBE(0, 6);
+    return { base, timezone, memoryMap, memoryMapVersion };
   }
 }
