@@ -53,7 +53,17 @@ export interface ThreadHistoryMessage {
 /** Raw `card.action.trigger` event, reduced to the fields the handler reads. */
 export interface FeishuCardActionEvent {
   operator?: { open_id?: string };
-  action?: { tag?: string; value?: Record<string, string> };
+  action?: {
+    tag?: string;
+    value?: Record<string, string>;
+    /** Fields of a submitted card form; a multi-select holds an array. */
+    form_value?: Record<string, string | string[]>;
+  };
+}
+
+/** What a card callback answers with: a short notice shown to the person who clicked. */
+export interface CardActionResponse {
+  toast: { type: 'info' | 'success' | 'warning' | 'error'; content: string };
 }
 
 /**
@@ -480,7 +490,7 @@ export async function fetchBotOpenId(client: lark.Client): Promise<string> {
 export function startFeishuWs(
   config: FeishuConfig,
   onEvent: (event: FeishuMessageEvent) => Promise<void>,
-  onCardAction?: (event: FeishuCardActionEvent) => Promise<void>
+  onCardAction?: (event: FeishuCardActionEvent) => Promise<CardActionResponse | undefined>
 ): lark.WSClient {
   const wsClient = new lark.WSClient({
     appId: config.appId,
@@ -493,7 +503,7 @@ export function startFeishuWs(
       await onEvent(data as FeishuMessageEvent);
     },
     'card.action.trigger': async (data: unknown) => {
-      await onCardAction?.(data as FeishuCardActionEvent);
+      return onCardAction?.(data as FeishuCardActionEvent);
     },
   });
   wsClient.start({ eventDispatcher });

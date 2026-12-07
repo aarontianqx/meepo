@@ -149,6 +149,35 @@ A message another app's bot posts in a bound group reaches the app only when the
 
 Messages this app posted without `ImSend` (for example through a command-line tool on the worker host) and messages posted while the long connection was down are not covered; the main-stream lookback recovers some of the latter.
 
-## 6. Current Implementation Notes
+## 6. Structured Questions (`AskUserQuestion`)
+
+An agent that needs a decision can ask the people in its window to choose, using a card, instead of describing options in prose and waiting for typed replies.
+
+- **Tool signature** (interactive sessions only; tickets have no window to ask in):
+  ```ts
+  AskUserQuestion(params: {
+    question: string;                                      // ≤ 500 characters
+    options: { label: string; description?: string }[];    // 2–6; label ≤ 40, description ≤ 100, labels distinct
+    multiSelect?: boolean;                                 // default: single choice
+    allowOther?: boolean;                                  // also accept free text, ≤ 500 characters
+    timeoutMinutes?: number;                               // default 1440 (24 h), at most 10080 (7 days)
+  }): Promise<{ questionId: string }>
+  ```
+- **Asking ends the turn**: The call returns at once. Its result tells the model to end the turn after at most one sentence; the tool description tells it to ask only when it cannot continue and to prefer a sensible default. Nothing waits inside the run, so no slot is held and a run can still be fenced at any moment.
+- **Who answers**: Anyone who can see the card in its window. The first valid submission wins; later ones are told the question was already answered. The answerer is shown on the settled card.
+- **How the answer arrives**: The answer starts the next turn as a user message whose author is the answerer and whose text names the question and the selected options or free text. A repeated callback does not start a second turn.
+- **Expiry**: When `expiresAt` passes unanswered, the question expires and the agent is woken with a system note that the question timed out, so it can proceed with a default or tell the people.
+- **At most one open question per session**: A new question supersedes the open one. A user message arriving in the window also supersedes it, because a typed reply may already have answered it and a later click must not start a contradicting turn. Messages that are not a person's reply (schedule fires, ticket receipts, context appends) do not. A question whose session has closed is cancelled.
+- **Card**: A single choice without free text shows one button per option; a click submits. Otherwise the card holds a form (a select, an optional text input, and a submit button). After the question ends the card is rewritten once as read-only text showing the outcome and the answerer; late clicks get a toast naming the outcome.
+- **Validation**: Selections must be indexes of the stored options and free text is length-bounded; the callback is wire input and is not trusted. A single choice accepts exactly one option.
+- **Rate limit**: A session may ask at most **10** questions per hour.
+- **Idempotency**: The tool call supplies a retry key derived from the run and the tool call. A retried call returns the recorded question without posting a second card.
+- **Audit**: The transcript records a `question` event on asking and a `question_resolved` event with the outcome and answer. They exist for the Console and audit, and are not part of the model's history; the model already holds the tool call and the later turn.
+
+_Rationale: The state of a question and its answer must change together, and several people may click at once, so the question is its own entity resolved by one conditional update (see the domain model). The card and the agent's wake-up are side effects of that outcome, recorded as owed and retried until done; the database, not the card, is the truth. Expiry is a stored timestamp checked periodically rather than a timer per question, so a restart loses nothing._
+
+## 7. Current Implementation Notes
 
 - Cards reconstructed solely from storage after a server crash between journal commit and in-memory rendering read `Run.terminalReason` (`'interrupted'` or `'error'`) rather than the raw error string, so crash-recovered stops and model errors render their generic localized fallback (`本次执行已中断。` / `模型调用失败，请稍后再试。`).
+- **Question cards**: Buttons and the form's submit button use the schema 2.0 `behaviors` callback form; the callback's return value is the toast shown to the clicker and must arrive within about 3 seconds, so it carries only the committed outcome while the card rewrite and the wake-up run afterwards. The settled card is rewritten once (sequence `1`).
+- **Orphan card**: The card is posted before the question is recorded. A crash between the two leaves a card whose buttons answer nothing (a click gets the "no longer exists" toast); the retried tool call posts a second card. Accepted as rare.

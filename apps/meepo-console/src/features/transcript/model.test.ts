@@ -60,6 +60,25 @@ describe('buildTimeline', () => {
     ]);
   });
 
+  it('shows a question and how it ended as notes', () => {
+    const items = buildTimeline([
+      event(1, 'question', {
+        prompt: 'Which environment?',
+        options: [{ label: 'staging' }, { label: 'prod' }],
+      }),
+      event(2, 'question_resolved', {
+        status: 'answered',
+        answer: { selected: ['staging'], answeredBy: 'Alice' },
+      }),
+      event(3, 'question_resolved', { status: 'expired' }),
+    ]);
+    expect(items.map((i) => (i.kind === 'note' ? i.content : ''))).toEqual([
+      'Question: Which environment? [staging / prod]',
+      'Question answered by Alice: staging',
+      'Question expired',
+    ]);
+  });
+
   it('shows the base prompt once and reports run outcomes', () => {
     const items = buildTimeline([
       event(1, 'prompt_identity', { base: 'You are Meepo.' }),

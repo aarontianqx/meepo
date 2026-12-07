@@ -142,6 +142,50 @@ export interface Session {
   lastActiveAt: number;
 }
 
+/** One choice of a {@link Question}. */
+export interface QuestionOption {
+  label: string;
+  description?: string;
+}
+
+/**
+ * Terminal states of a question. `superseded` means a user message or a newer question made it
+ * moot; `cancelled` means its session ended.
+ */
+export type QuestionStatus = 'open' | 'answered' | 'expired' | 'superseded' | 'cancelled';
+
+/** What a person submitted for a question. */
+export interface QuestionAnswer {
+  /** Labels of the chosen options. */
+  selected: string[];
+  /** Free text, when the question allows it. */
+  other?: string;
+  answeredByOpenId: string;
+  answeredBy: string;
+  answeredAt: number;
+}
+
+/** A structured question an agent put to the people in its window (`AskUserQuestion`). */
+export interface Question {
+  id: string;
+  sessionId: string;
+  /** The run that asked. */
+  runId: string;
+  idempotencyKey: string;
+  prompt: string;
+  options: QuestionOption[];
+  multiSelect: boolean;
+  allowOther: boolean;
+  status: QuestionStatus;
+  createdAt: number;
+  expiresAt: number;
+  resolvedAt?: number;
+  answer?: QuestionAnswer;
+  /** The platform card showing the question, and the message that carries it. */
+  cardId: string;
+  cardMessageId: string;
+}
+
 /** Timing rule of a schedule: one-shot (`at`) or recurring (`cron`) */
 export type ScheduleTiming =
   { kind: 'at'; at: number } | { kind: 'cron'; expression: string; timezone?: string };

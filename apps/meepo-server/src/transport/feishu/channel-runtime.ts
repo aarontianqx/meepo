@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Channel, ChannelService } from '../../domain/channels/channel-service.js';
 import type { ImSendTarget } from '../../domain/outbound/im-send-service.js';
+import type { QuestionCardTarget } from '../../domain/questions/question-service.js';
 import type { StreamRenderHook } from '../../domain/sessions/stream-processor.js';
 import type { SessionService } from '../../domain/sessions/session-service.js';
 
@@ -9,6 +10,13 @@ export interface ChannelConnection {
   render: StreamRenderHook;
   notify(sessionId: string, text: string): Promise<void>;
   sendText(target: ImSendTarget, text: string, uuid: string): Promise<{ messageId: string }>;
+  /** Creates a card and replies with it under the target's anchor message. */
+  postCard(
+    target: QuestionCardTarget,
+    cardJson: string,
+    uuid: string
+  ): Promise<{ cardId: string; messageId: string }>;
+  updateCard(cardId: string, cardJson: string, sequence: number, uuid: string): Promise<void>;
 }
 
 /** Owns exactly one Feishu long connection per registered app. */
@@ -70,9 +78,29 @@ export class ChannelRuntime {
     text: string,
     uuid: string
   ): Promise<{ messageId: string }> {
+    return this.online(channelId).sendText(target, text, uuid);
+  }
+  async postCard(
+    channelId: string,
+    target: QuestionCardTarget,
+    cardJson: string,
+    uuid: string
+  ): Promise<{ cardId: string; messageId: string }> {
+    return this.online(channelId).postCard(target, cardJson, uuid);
+  }
+  async updateCard(
+    channelId: string,
+    cardId: string,
+    cardJson: string,
+    sequence: number,
+    uuid: string
+  ): Promise<void> {
+    await this.online(channelId).updateCard(cardId, cardJson, sequence, uuid);
+  }
+  private online(channelId: string): ChannelConnection {
     const live = this.live.get(channelId);
     if (!live) throw new Error(`Channel is not online: ${channelId}`);
-    return live.connection.sendText(target, text, uuid);
+    return live.connection;
   }
   stop(): void {
     for (const entry of this.live.values()) entry.connection.stop();

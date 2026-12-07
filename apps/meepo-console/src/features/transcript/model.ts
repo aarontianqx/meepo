@@ -110,6 +110,33 @@ export function buildTimeline(events: CanonicalEvent[]): TimelineItem[] {
         );
         break;
       }
+      case 'question': {
+        const asked = payload as { prompt: string; options: { label: string }[] };
+        items.push({
+          kind: 'note',
+          key,
+          at: event.timestamp,
+          content: `Question: ${asked.prompt} [${asked.options.map((o) => o.label).join(' / ')}]`,
+        });
+        break;
+      }
+      case 'question_resolved': {
+        const resolved = payload as {
+          status: string;
+          answer?: { selected: string[]; other?: string; answeredBy: string };
+        };
+        const { answer } = resolved;
+        const given = answer ? [...answer.selected, ...(answer.other ? [answer.other] : [])] : [];
+        items.push({
+          kind: 'note',
+          key,
+          at: event.timestamp,
+          content: answer
+            ? `Question answered by ${answer.answeredBy}: ${given.join(', ')}`
+            : `Question ${resolved.status}`,
+        });
+        break;
+      }
       case 'tool_call': {
         const call = payload as { toolCallId: string; toolName: string; args: unknown };
         const item: Extract<TimelineItem, { kind: 'tool' }> = {

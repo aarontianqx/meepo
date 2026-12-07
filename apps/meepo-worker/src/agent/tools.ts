@@ -9,6 +9,8 @@ import {
   type Timing,
   type ImSendParams,
   type ImSendResult,
+  type QuestionAskParams,
+  type QuestionAskResult,
 } from '@meepo/protocol';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 
@@ -56,6 +58,24 @@ const ticketCreateSchema = Type.Object({
     Type.Array(Type.String(), { description: 'Worker tags required to run the ticket' })
   ),
   timing: Type.Optional(timingSchema),
+});
+
+const askUserQuestionSchema = Type.Object({
+  question: Type.String({ description: 'The question, up to 500 characters' }),
+  options: Type.Array(
+    Type.Object({
+      label: Type.String({ description: 'Short choice text, up to 40 characters' }),
+      description: Type.Optional(
+        Type.String({ description: 'One line explaining the choice, up to 100 characters' })
+      ),
+    }),
+    { minItems: 2, maxItems: 6, description: 'The choices to offer, two to six' }
+  ),
+  multiSelect: Type.Optional(Type.Boolean({ description: 'Allow choosing several options' })),
+  allowOther: Type.Optional(Type.Boolean({ description: 'Also let the user type a free answer' })),
+  timeoutMinutes: Type.Optional(
+    Type.Number({ description: 'How long the question stays open; defaults to 24 hours' })
+  ),
 });
 
 const imSendSchema = Type.Object({
@@ -273,6 +293,44 @@ export function buildImSendTool(
       };
       const res = (await rpc(WORKER_CHANNEL_METHODS.imSend, payload)) as ImSendResult;
       return toTextResult(res);
+    },
+  };
+}
+
+/** `AskUserQuestion`: posts a question card and ends the turn; the answer arrives as the next message. */
+export function buildAskUserQuestionTool(
+  rpc: RpcFn,
+  sessionId: string,
+  getRunId: () => string | undefined
+): AnyAgentTool {
+  return {
+    name: 'AskUserQuestion',
+    label: 'Ask the user a question',
+    description:
+      'Ask the people in this conversation to choose between options, using a card they can click. ' +
+      'Use it only when you cannot continue without their decision; if a sensible default exists, proceed with it. ' +
+      'The tool returns at once and does not wait: after calling it, write at most one short sentence and end your turn. ' +
+      'The answer arrives as the next user message, or a note that the question timed out.',
+    parameters: askUserQuestionSchema,
+    execute: async (toolCallId, params) => {
+      const runId = getRunId();
+      if (!runId) throw new Error('No active run ID available for AskUserQuestion');
+      const payload: QuestionAskParams = {
+        runId,
+        sessionId,
+        question: params.question,
+        options: params.options,
+        multiSelect: params.multiSelect,
+        allowOther: params.allowOther,
+        timeoutMinutes: params.timeoutMinutes,
+        idempotencyKey: `${runId}-${toolCallId}`,
+      };
+      const res = (await rpc(WORKER_CHANNEL_METHODS.questionAsk, payload)) as QuestionAskResult;
+      return toTextResult({
+        questionId: res.questionId,
+        status:
+          'The question was posted. End your turn now; the answer will arrive as the next message.',
+      });
     },
   };
 }

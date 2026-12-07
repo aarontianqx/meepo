@@ -1,7 +1,13 @@
 import { WORKER_CHANNEL_METHODS, type Timing } from '@meepo/protocol';
 import { describe, expect, it } from 'vitest';
 
-import { buildCronTools, buildMemoryTools, buildTicketTools, buildImSendTool } from '../tools.js';
+import {
+  buildAskUserQuestionTool,
+  buildCronTools,
+  buildImSendTool,
+  buildMemoryTools,
+  buildTicketTools,
+} from '../tools.js';
 
 interface RpcCall {
   method: string;
@@ -273,5 +279,47 @@ describe('buildImSendTool', () => {
     await expect(tool.execute('call-fail', { text: 'test' })).rejects.toThrow(
       'No active run ID available'
     );
+  });
+});
+
+describe('buildAskUserQuestionTool', () => {
+  it('forwards the question with runId and a retry-stable idempotencyKey, and tells the model to stop', async () => {
+    const { rpc, calls } = rpcRecorder({ questionId: 'q_1', expiresAt: 5 });
+    const tool = buildAskUserQuestionTool(rpc, 's1', () => 'run-1');
+
+    const result = await tool.execute('call-q-1', {
+      question: 'Which environment?',
+      options: [{ label: 'staging' }, { label: 'prod', description: 'live' }],
+      multiSelect: false,
+      timeoutMinutes: 30,
+    });
+
+    expect(calls).toEqual([
+      {
+        method: WORKER_CHANNEL_METHODS.questionAsk,
+        params: {
+          runId: 'run-1',
+          sessionId: 's1',
+          question: 'Which environment?',
+          options: [{ label: 'staging' }, { label: 'prod', description: 'live' }],
+          multiSelect: false,
+          allowOther: undefined,
+          timeoutMinutes: 30,
+          idempotencyKey: 'run-1-call-q-1',
+        },
+      },
+    ]);
+    const text = result.content[0].type === 'text' ? result.content[0].text : '';
+    expect(text).toContain('"questionId": "q_1"');
+    expect(text).toContain('End your turn now');
+  });
+
+  it('fails if no active runId is available', async () => {
+    const { rpc } = rpcRecorder();
+    const tool = buildAskUserQuestionTool(rpc, 's1', () => undefined);
+
+    await expect(
+      tool.execute('c', { question: 'q', options: [{ label: 'a' }, { label: 'b' }] })
+    ).rejects.toThrow('No active run ID available');
   });
 });

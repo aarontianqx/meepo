@@ -26,16 +26,23 @@ import type { SessionService } from '../../domain/sessions/session-service.js';
 import type { TranscriptService } from '../../domain/sessions/transcript-service.js';
 import type { SpaceRepository } from '../../domain/spaces/space-repository.js';
 import type { ImOutboundRepository } from '../../domain/outbound/im-outbound-repository.js';
+import type {
+  QuestionAnswerOutcome,
+  QuestionRejection,
+  QuestionService,
+} from '../../domain/questions/question-service.js';
 import { buildProcessingCard } from './card-streamer.js';
 import { DedupCache } from './dedup-cache.js';
 import {
   CARD_PLACEHOLDER,
   IMAGE_PLACEHOLDER,
+  type CardActionResponse,
   type FeishuCardActionEvent,
   type FeishuClient,
   type FeishuMessageEvent,
 } from './feishu-client.js';
 import { parsePostContent } from './post-content.js';
+import { ANSWER_QUESTION_ACTION, selectionOfCallback } from './question-card.js';
 
 const MESSAGE_DEDUP_TTL_MS = 30 * 60 * 1000;
 const WORKER_OFFLINE_TEXT = '当前没有在线的 worker，消息已排队，worker 恢复后会自动处理。';
@@ -56,6 +63,7 @@ export interface FeishuGatewayDeps {
   allowedOpenIds?: string[];
   boundChatIds?: string[];
   outboundRepo?: ImOutboundRepository;
+  questions?: Pick<QuestionService, 'answer' | 'supersedeOpen'>;
   client: FeishuClient;
   sessionService: SessionService;
   dispatchService: DispatchService;
@@ -285,21 +293,42 @@ export class FeishuGateway {
       .slice(0, 40);
   }
 
-  /** Handles `card.action.trigger`: only the run's initiating users may abort it. */
-  async handleCardAction(event: FeishuCardActionEvent): Promise<void> {
+  /**
+   * Handles `card.action.trigger`: an answer to a question card, or a run's stop button, which
+   * only the run's initiating users may press. The response is the notice the clicker sees.
+   */
+  async handleCardAction(event: FeishuCardActionEvent): Promise<CardActionResponse | undefined> {
     try {
       const value = event.action?.value;
-      if (value?.action !== 'abort_run' || !value.runId) return;
+      if (value?.action === ANSWER_QUESTION_ACTION) return await this.answerQuestion(event);
+      if (value?.action !== 'abort_run' || !value.runId) return undefined;
       const run = await this.deps.runs.getById(value.runId);
-      if (!run || run.work.kind !== 'turn') return;
+      if (!run || run.work.kind !== 'turn') return undefined;
       const session = await this.deps.sessionService.getSession(run.work.turnRef.sessionId);
-      if (this.deps.channelId && session.channelId !== this.deps.channelId) return;
+      if (this.deps.channelId && session.channelId !== this.deps.channelId) return undefined;
       const operator = event.operator?.open_id;
-      if (!operator || !run.initiatorIds?.includes(operator)) return;
+      if (!operator || !run.initiatorIds?.includes(operator)) return undefined;
       await this.deps.dispatchService.abortRun(value.runId);
     } catch (err: unknown) {
       this.onError(err);
     }
+    return undefined;
+  }
+
+  /** Anyone who can see a question card in its chat may answer it; the first submission wins. */
+  private async answerQuestion(
+    event: FeishuCardActionEvent
+  ): Promise<CardActionResponse | undefined> {
+    const questionId = event.action?.value?.questionId;
+    const operator = event.operator?.open_id;
+    if (!this.deps.questions || !questionId || !operator) return undefined;
+    const outcome = await this.deps.questions.answer({
+      questionId,
+      operatorOpenId: operator,
+      operatorName: (await this.deps.client.getUserName?.(operator)) ?? operator,
+      selection: selectionOfCallback(event.action?.value, event.action?.form_value),
+    });
+    return { toast: questionToast(outcome) };
   }
 
   /** Sends a plain notification to a session's window (ticket results, system notices). */
@@ -435,6 +464,8 @@ export class FeishuGateway {
       decision.seedMainStream ? [threadId, GROUP_MAIN_SUB_ID] : [threadId]
     );
 
+    // A person writing in the window answers or overrides any open question, so its buttons end.
+    this.deps.questions?.supersedeOpen(sessionId);
     const { prompt, images } = await this.withQuotedMessage(msg);
     return this.deps.dispatchService.dispatchSessionTurn({
       sessionId,
@@ -807,4 +838,32 @@ function readBody(type: string, rawContent: string): MessageBody | null {
   }
   const text = (content as { text?: unknown }).text;
   return typeof text === 'string' ? { text, imageKeys: [] } : null;
+}
+
+const REJECTION_TOASTS: Record<QuestionRejection, string> = {
+  nothing_selected: '请至少选择一项或填写内容。',
+  invalid_selection: '选择无效，请重新选择。',
+  text_not_allowed: '该提问不接受自由输入。',
+  text_too_long: '输入内容过长。',
+};
+
+function questionToast(outcome: QuestionAnswerOutcome): CardActionResponse['toast'] {
+  switch (outcome.kind) {
+    case 'accepted':
+      return { type: 'success', content: '已提交。' };
+    case 'unknown':
+      return { type: 'error', content: '该提问已不存在。' };
+    case 'invalid':
+      return { type: 'warning', content: REJECTION_TOASTS[outcome.reason] };
+    case 'resolved':
+      return {
+        type: 'info',
+        content:
+          outcome.status === 'answered'
+            ? '该提问已被回答。'
+            : outcome.status === 'expired'
+              ? '该提问已超时。'
+              : '该提问已失效。',
+      };
+  }
 }
