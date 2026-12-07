@@ -28,6 +28,7 @@ import {
   type TicketCreateResult,
   type Timing,
   type ImSendParams,
+  type QuestionAskParams,
   type WorkerChannelDownstream,
   type WorkerHeartbeatPayload,
   type WorkerRegisterPayload,
@@ -42,6 +43,7 @@ import type { StreamProcessor } from '../../domain/sessions/stream-processor.js'
 import type { TranscriptService } from '../../domain/sessions/transcript-service.js';
 import type { TicketService } from '../../domain/tickets/ticket-service.js';
 import type { ImSendService } from '../../domain/outbound/im-send-service.js';
+import type { QuestionService } from '../../domain/questions/question-service.js';
 import type { WorkerService } from '../../domain/workers/worker-service.js';
 
 type Logger = Pick<Console, 'info' | 'warn' | 'error'>;
@@ -63,6 +65,7 @@ export interface WorkerChannelDeps {
   transcriptService: TranscriptService;
   streamProcessor: StreamProcessor;
   imSendService?: ImSendService;
+  questionService?: QuestionService;
   promptService?: PromptService;
   memoryService?: MemoryService;
   connections?: WorkerConnectionHub;
@@ -146,6 +149,7 @@ export class WorkerChannelHandler implements WorkerSender {
             WORKER_CHANNEL_METHODS.cronDelete,
             WORKER_CHANNEL_METHODS.ticketCreate,
             WORKER_CHANNEL_METHODS.imSend,
+            WORKER_CHANNEL_METHODS.questionAsk,
           ].some((method) => method === frame.method)
         ) {
           const run = params.runId
@@ -360,6 +364,12 @@ export class WorkerChannelHandler implements WorkerSender {
         case WORKER_CHANNEL_METHODS.imSend: {
           if (!this.deps.imSendService) throw validation('IM sending is not available');
           const result = await this.deps.imSendService.send(frame.params as ImSendParams);
+          this.send(socket, { kind: 'response', id: frame.id, result });
+          return;
+        }
+        case WORKER_CHANNEL_METHODS.questionAsk: {
+          if (!this.deps.questionService) throw validation('Questions are not available');
+          const result = await this.deps.questionService.ask(frame.params as QuestionAskParams);
           this.send(socket, { kind: 'response', id: frame.id, result });
           return;
         }

@@ -47,6 +47,7 @@ export const WORKER_CHANNEL_METHODS = {
   cronDelete: 'cron.delete',
   ticketCreate: 'ticket.create',
   imSend: 'im.send',
+  questionAsk: 'question.ask',
 } as const;
 
 /** Notifications the server pushes to the worker. */
@@ -107,6 +108,27 @@ export interface ImSendResult {
   chatId: string;
 }
 
+export interface QuestionAskParams {
+  runId: string;
+  sessionId: string;
+  question: string;
+  /** Two to six choices the user picks from. */
+  options: { label: string; description?: string }[];
+  /** Allows picking several options; a single choice otherwise. */
+  multiSelect?: boolean;
+  /** Adds a free-text answer next to the options. */
+  allowOther?: boolean;
+  /** How long the question stays answerable; the server applies a default and a maximum. */
+  timeoutMinutes?: number;
+  /** Retry key: the same key never posts a second card. */
+  idempotencyKey: string;
+}
+
+export interface QuestionAskResult {
+  questionId: string;
+  expiresAt: number;
+}
+
 export type WorkerChannelUpstream =
   | RpcRequest<typeof WORKER_CHANNEL_METHODS.compactionRecord, CompactionRecordParams>
   | RpcRequest<typeof WORKER_CHANNEL_METHODS.mediaRead, MediaReadParams>
@@ -136,6 +158,7 @@ export type WorkerChannelUpstream =
   | RpcRequest<typeof WORKER_CHANNEL_METHODS.cronDelete, CronDeleteParams>
   | RpcRequest<typeof WORKER_CHANNEL_METHODS.ticketCreate, TicketCreateParams>
   | RpcRequest<typeof WORKER_CHANNEL_METHODS.imSend, ImSendParams>
+  | RpcRequest<typeof WORKER_CHANNEL_METHODS.questionAsk, QuestionAskParams>
   | RpcNotification<typeof SERVER_CHANNEL_EVENTS.stream, WorkerStreamEvent>;
 
 export type WorkerChannelDownstream =
@@ -150,6 +173,7 @@ export type WorkerChannelDownstream =
   | RpcResponse<{ deleted: true }>
   | RpcResponse<TicketCreateResult>
   | RpcResponse<ImSendResult>
+  | RpcResponse<QuestionAskResult>
   | RpcNotification<typeof WORKER_CHANNEL_EVENTS.turnDispatch, TurnDispatchEnvelope>
   | RpcNotification<typeof WORKER_CHANNEL_EVENTS.ticketDispatch, TicketDispatchEnvelope>
   | RpcNotification<typeof WORKER_CHANNEL_EVENTS.runSteer, RunSteerPayload>

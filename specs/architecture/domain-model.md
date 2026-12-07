@@ -20,6 +20,7 @@ Space Scope (Tenant-Isolated)
   │     └── CompactionCache[] keyed by (sessionId, coversThroughSeq)
   ├── Ticket[]               1:N attempts ──► Run[] + TicketReceipt[]
   ├── BotPost[]              keyed by idempotencyKey; undelivered ones await a session in their window
+  ├── Question[]             at most one open per Session; resolved by one conditional update
   └── Schedule[]             fires ──► ScheduleFire[] ──► Ticket | Turn (Run)
 ```
 
@@ -204,6 +205,22 @@ A message the bot posted on its own initiative through `ImSend`, recorded after 
 
 Recording a post and appending its entry to the target session's transcript is one transaction. Records are not pruned.
 
+### Question
+
+A structured question an agent asked through `AskUserQuestion`. Its status and answer change together and several people may answer at once, so it is an entity of its own rather than state replayed from events.
+
+| Field                                              | Type      | Constraints & Semantics                                                                                        |
+| -------------------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------- |
+| `id`, `sessionId`, `runId`                         | `string`  | The asking session and the run that asked.                                                                     |
+| `idempotencyKey`                                   | `string`  | Unique; a repeated key returns this question instead of posting a second card.                                 |
+| `prompt`, `options[]`, `multiSelect`, `allowOther` | mixed     | The definition; never changes. `options` are `{ label, description? }`.                                        |
+| `status`                                           | enum      | `open` → exactly one of `answered`, `expired`, `superseded`, `cancelled`.                                      |
+| `createdAt`, `expiresAt`, `resolvedAt?`            | `integer` | `expiresAt` is indexed for the expiry sweep.                                                                   |
+| `answer?`                                          | `object`  | `{ selected: string[] (labels), other?, answeredByOpenId, answeredBy, answeredAt }`; set only with `answered`. |
+| `cardId`, `cardMessageId`                          | `string`  | The card entity and the message that carries it.                                                               |
+
+At most one question per session is `open`: opening a question supersedes the previous one in the same transaction. Leaving `open` is a conditional update (`WHERE status = 'open'`) committed together with a `question_resolved` transcript event, so of several simultaneous resolutions exactly one wins. Answering and expiring also owe a wake-up of the session, and every resolution owes a rewrite of the card; both are recorded as pending on the row and cleared once done, so a crash after the resolution never loses either. Expired and closed-session questions are found by a periodic sweep over the stored `expiresAt` and the owning session's status.
+
 ### Schedule & ScheduleFire
 
 - **Schedule**:
@@ -226,13 +243,13 @@ Recording a post and appending its entry to the target session's transcript is o
 
 ### Reliability Inboxes, Queues, and Retention Summary
 
-| Store / Artifact                    | Purpose                                                            | Retention Policy                                                             |
-| ----------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
-| `CanonicalEvent` / `Run` / `Ticket` | Authoritative audit and execution history                          | Permanent (no automatic server expiry)                                       |
-| `DispatchQueue`                     | Server-side turn envelopes awaiting online worker (no raw secrets) | Deleted upon terminal settlement or merge                                    |
-| `InboundInbox`                      | Raw normalized IM events persisted before domain processing        | Deleted immediately upon `TxEnqueueTurn`                                     |
-| `ProcessedMessages`                 | `(channelId, messageId)` durable IM deduplication ledger           | Swept after **7 days**                                                       |
-| `WebhookRequests`                   | `(spaceId, key)` idempotency ledger                                | Swept after **30 days**                                                      |
-| `CardOutbox` / `MessageOutbox`      | Crash-resilient outbound IM card and text reply projections        | Marked complete once delivered and settled                                   |
-| Worker task directories             | `<sessionsDir>/<id>`, `<ticketsDir>/<id>/attempt-N`                | Never reclaimed automatically; session directory deleted on `session.closed` |
-| Worker media cache                  | `<sessionsDir>/.media/<sha256>` original downloaded images         | Retained when the session directory is deleted                               |
+| Store / Artifact                                 | Purpose                                                            | Retention Policy                                                             |
+| ------------------------------------------------ | ------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| `CanonicalEvent` / `Run` / `Ticket` / `Question` | Authoritative audit and execution history                          | Permanent (no automatic server expiry)                                       |
+| `DispatchQueue`                                  | Server-side turn envelopes awaiting online worker (no raw secrets) | Deleted upon terminal settlement or merge                                    |
+| `InboundInbox`                                   | Raw normalized IM events persisted before domain processing        | Deleted immediately upon `TxEnqueueTurn`                                     |
+| `ProcessedMessages`                              | `(channelId, messageId)` durable IM deduplication ledger           | Swept after **7 days**                                                       |
+| `WebhookRequests`                                | `(spaceId, key)` idempotency ledger                                | Swept after **30 days**                                                      |
+| `CardOutbox` / `MessageOutbox`                   | Crash-resilient outbound IM card and text reply projections        | Marked complete once delivered and settled                                   |
+| Worker task directories                          | `<sessionsDir>/<id>`, `<ticketsDir>/<id>/attempt-N`                | Never reclaimed automatically; session directory deleted on `session.closed` |
+| Worker media cache                               | `<sessionsDir>/.media/<sha256>` original downloaded images         | Retained when the session directory is deleted                               |

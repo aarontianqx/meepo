@@ -26,6 +26,9 @@ import { SecretCodec } from './infra/secrets/secret-codec.js';
 import { ChannelRuntime } from './transport/feishu/channel-runtime.js';
 import { SqliteImOutboundRepository } from './store/sqlite/im-outbound-sqlite.js';
 import { ImSendService } from './domain/outbound/im-send-service.js';
+import { QuestionService } from './domain/questions/question-service.js';
+import { SqliteQuestionRepository } from './store/sqlite/question-sqlite.js';
+import { FeishuQuestionCards } from './transport/feishu/question-card.js';
 import type { FastifyInstance } from 'fastify';
 
 import { loadConfig, type ServerConfig } from './config.js';
@@ -182,6 +185,16 @@ export async function bootstrap(config: ServerConfig = loadConfig()): Promise<Se
     sessionRepository,
     dispatchService
   );
+  const questionService = new QuestionService(
+    new SqliteQuestionRepository(db, sessionEvents),
+    sessionService,
+    dispatchService,
+    new FeishuQuestionCards({
+      postCard: (...args) => channelRuntime.postCard(...args),
+      updateCard: (...args) => channelRuntime.updateCard(...args),
+    }),
+    (err) => app.log.error(err, 'question handling failed')
+  );
   const workerChannel = new WorkerChannelHandler({
     mediaService: new MediaService(
       sessionRepository,
@@ -205,6 +218,7 @@ export async function bootstrap(config: ServerConfig = loadConfig()): Promise<Se
       memoryService,
       settingsService
     ),
+    questionService,
     imSendService: new ImSendService(
       imOutboundRepo,
       channelService,
@@ -272,6 +286,7 @@ export async function bootstrap(config: ServerConfig = loadConfig()): Promise<Se
         allowedOpenIds: channel.allowedOpenIds,
         boundChatIds: channel.boundChatIds,
         outboundRepo: imOutboundRepo,
+        questions: questionService,
         onError: (err) => app.log.error(err, 'feishu gateway failed'),
       });
       const connection = startFeishuWs(
@@ -300,6 +315,16 @@ export async function bootstrap(config: ServerConfig = loadConfig()): Promise<Se
           target.anchorMessageId
             ? feishuClient.replyText(target.anchorMessageId, text, { replyInThread: true, uuid })
             : feishuClient.sendText(target.chatId, text, { uuid }),
+        postCard: async (target, cardJson, uuid) => {
+          const cardId = await feishuClient.createCard(cardJson);
+          const reply = await feishuClient.replyCard(target.anchorMessageId, cardId, {
+            replyInThread: target.replyInThread,
+            uuid,
+          });
+          return { cardId, messageId: reply.messageId };
+        },
+        updateCard: (cardId, cardJson, sequence, uuid) =>
+          feishuClient.updateCard(cardId, cardJson, sequence, uuid),
       };
     },
     (err) => app.log.error(err, 'channel connection failed')
@@ -314,6 +339,10 @@ export async function bootstrap(config: ServerConfig = loadConfig()): Promise<Se
     channelRuntime.stop();
   });
 
+  const questionTimer = setInterval(() => {
+    void questionService.sweep().catch((err) => app.log.error(err, 'question sweep failed'));
+  }, 5_000);
+  questionTimer.unref();
   const retentionTimer = setInterval(() => {
     db.prepare('DELETE FROM processed_messages WHERE processed_at < ?').run(
       Date.now() - 7 * 86400000

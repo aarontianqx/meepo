@@ -40,7 +40,13 @@ import { createModel, createStreamFn } from './model-factory.js';
 import { createCompactor } from './compaction.js';
 import { SessionRunner, type RunnerAgent } from './session-runner.js';
 import type { SlotSemaphore } from './slot-semaphore.js';
-import { buildCronTools, buildTicketTools, buildMemoryTools, buildImSendTool } from './tools.js';
+import {
+  buildAskUserQuestionTool,
+  buildCronTools,
+  buildTicketTools,
+  buildMemoryTools,
+  buildImSendTool,
+} from './tools.js';
 
 type RpcFn = (method: string, params: unknown) => Promise<unknown>;
 
@@ -391,6 +397,11 @@ export class SessionManager {
           buildImSendTool(
             executionRpc,
             { sessionId: envelope.sessionId },
+            () => this.runners.get(envelope.sessionId)?.currentRunId
+          ),
+          buildAskUserQuestionTool(
+            executionRpc,
+            envelope.sessionId,
             () => this.runners.get(envelope.sessionId)?.currentRunId
           ),
         ],

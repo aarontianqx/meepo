@@ -652,6 +652,76 @@ describe('FeishuGateway', () => {
     expect(aborts[0].workerId).toBe('w1');
   });
 
+  describe('structured questions', () => {
+    const answer = vi.fn();
+    const supersedeOpen = vi.fn();
+    let withQuestions: FeishuGateway;
+
+    beforeEach(() => {
+      answer.mockReset();
+      supersedeOpen.mockReset();
+      client.userNames.set('ou_user', 'Alice');
+      withQuestions = new FeishuGateway({ ...deps, questions: { answer, supersedeOpen } });
+    });
+
+    const click = (value: Record<string, string>, formValue?: Record<string, string | string[]>) =>
+      withQuestions.handleCardAction({
+        operator: { open_id: 'ou_user' },
+        action: {
+          value: { action: 'answer_question', questionId: 'q_1', ...value },
+          form_value: formValue,
+        },
+      });
+
+    it('passes a button click to the question service as the clicking user', async () => {
+      answer.mockResolvedValue({ kind: 'accepted' });
+
+      const response = await click({ options: '1' });
+
+      expect(answer).toHaveBeenCalledWith({
+        questionId: 'q_1',
+        operatorOpenId: 'ou_user',
+        operatorName: 'Alice',
+        selection: { optionIndexes: [1], other: undefined },
+      });
+      expect(response).toEqual({ toast: { type: 'success', content: '已提交。' } });
+    });
+
+    it('passes a form submission with its fields', async () => {
+      answer.mockResolvedValue({ kind: 'accepted' });
+
+      await click({}, { options: ['0', '2'], other: 'x' });
+
+      expect(answer.mock.calls[0][0].selection).toEqual({ optionIndexes: [0, 2], other: 'x' });
+    });
+
+    it('tells the user why an answer was not taken', async () => {
+      answer.mockResolvedValueOnce({ kind: 'resolved', status: 'expired' });
+      answer.mockResolvedValueOnce({ kind: 'invalid', reason: 'nothing_selected' });
+      answer.mockResolvedValueOnce({ kind: 'unknown' });
+
+      expect((await click({ options: '0' }))?.toast).toMatchObject({ type: 'info' });
+      expect((await click({}))?.toast).toMatchObject({ type: 'warning' });
+      expect((await click({ options: '0' }))?.toast).toMatchObject({ type: 'error' });
+    });
+
+    it('ignores question clicks when questions are not enabled', async () => {
+      expect(
+        await gateway.handleCardAction({
+          operator: { open_id: 'ou_user' },
+          action: { value: { action: 'answer_question', questionId: 'q_1', options: '0' } },
+        })
+      ).toBeUndefined();
+    });
+
+    it('ends the open question when a person writes in the window', async () => {
+      await withQuestions.handleInbound(makeMsg({ mentionedOpenIds: [BOT], text: 'never mind' }));
+
+      const sessionId = sender.dispatches()[0].sessionId;
+      expect(supersedeOpen).toHaveBeenCalledWith(sessionId);
+    });
+  });
+
   it('replies when /new has no active session in the window', async () => {
     await gateway.handleInbound(makeMsg({ text: '/new', mentionedOpenIds: [BOT] }));
     expect(client.replies.at(-1)?.text).toContain('没有进行中的会话');

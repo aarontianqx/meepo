@@ -432,6 +432,34 @@ export const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 24,
+    name: 'structured questions',
+    up(db) {
+      db.exec(`
+        CREATE TABLE questions (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          run_id TEXT NOT NULL,
+          idempotency_key TEXT NOT NULL UNIQUE,
+          status TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL,
+          resolved_at INTEGER,
+          card_id TEXT NOT NULL,
+          card_message_id TEXT NOT NULL,
+          definition TEXT NOT NULL,
+          answer TEXT,
+          wake_pending INTEGER NOT NULL DEFAULT 0,
+          card_pending INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX questions_open_by_session ON questions(session_id) WHERE status = 'open';
+        CREATE INDEX questions_open_by_expiry ON questions(expires_at) WHERE status = 'open';
+        CREATE INDEX questions_pending_effects ON questions(id)
+          WHERE wake_pending = 1 OR card_pending = 1;
+      `);
+    },
+  },
 ];
 
 /** Applies pending migrations in version order, tracking progress via `user_version`. */
