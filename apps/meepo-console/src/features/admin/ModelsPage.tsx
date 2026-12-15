@@ -8,10 +8,16 @@ import { keys } from '../../api/keys';
 import { invalidate, useQuery } from '../../api/query';
 import type { ModelEntry, Provider } from '../../api/types';
 import { hostOf } from '../../lib/format';
-import { formatTokens, providerIdFor } from '../../lib/models';
+import {
+  DEFAULT_PROVIDER_KIND,
+  PROVIDER_KINDS,
+  formatTokens,
+  providerIdFor,
+  providerKindLabel,
+} from '../../lib/models';
 import { Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
-import { Checkbox, Field, Input, Segmented } from '../../ui/Form';
+import { Checkbox, Field, Input, Segmented, Select } from '../../ui/Form';
 import { Icon } from '../../ui/Icon';
 import { EmptyState, ErrorState, ListSkeleton, Page, PageHeader } from '../../ui/Misc';
 import { Modal, useConfirm } from '../../ui/Modal';
@@ -23,8 +29,6 @@ type Capabilities = 'suggest' | 'manual';
 type Editing =
   | { kind: 'provider'; provider: Provider | undefined }
   | { kind: 'model'; provider: Provider; model: ModelEntry | undefined };
-
-const DEFAULT_KIND = 'openai-completions';
 
 function refresh(): void {
   invalidate(keys.providers);
@@ -78,8 +82,8 @@ export function ModelsPage(): React.JSX.Element {
               </Button>
             }
           >
-            Agents cannot run until a provider has at least one model. Any OpenAI-compatible
-            endpoint works.
+            Agents cannot run until a provider has at least one model. OpenAI-style, Anthropic and
+            Gemini endpoints work.
           </EmptyState>
         ) : (
           <div className='stack'>
@@ -197,7 +201,7 @@ function ProviderCard({
               {hostOf(provider.baseUrl)}
             </span>
             <span className='faint'>·</span>
-            <span className='mono'>{provider.kind}</span>
+            <span>{providerKindLabel(provider.kind)}</span>
           </div>
         </div>
         <div className='row'>
@@ -299,12 +303,11 @@ function ProviderModal({
   const [name, setName] = useState(provider?.name ?? '');
   const [baseUrl, setBaseUrl] = useState(provider?.baseUrl ?? '');
   const [apiKey, setApiKey] = useState('');
-  const [kind, setKind] = useState(provider?.kind ?? DEFAULT_KIND);
+  const [kind, setKind] = useState(provider?.kind ?? DEFAULT_PROVIDER_KIND);
   const [error, setError] = useState<string>();
 
   const submit = async (): Promise<void> => {
-    if (!name.trim() || !baseUrl.trim() || !kind.trim())
-      return setError('Name, base URL and compatibility are required.');
+    if (!name.trim() || !baseUrl.trim()) return setError('Name and base URL are required.');
     if (!provider && !apiKey.trim()) return setError('An API key is required for a new provider.');
     setError(undefined);
     const saved = await run(
@@ -312,7 +315,7 @@ function ProviderModal({
         api.saveProvider({
           id: provider?.id ?? providerIdFor(name, existingIds),
           name: name.trim(),
-          kind: kind.trim(),
+          kind,
           baseUrl: baseUrl.trim(),
           ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
         }),
@@ -327,7 +330,7 @@ function ProviderModal({
   return (
     <Modal
       title={provider ? `Edit ${provider.name}` : 'Add a provider'}
-      description='Any endpoint that speaks the OpenAI chat-completions protocol. Its models share this key.'
+      description='An endpoint and the key its models share.'
       onClose={onClose}
       locked={pending}
       onSubmit={(event) => {
@@ -373,10 +376,22 @@ function ProviderModal({
         />
       </Field>
       <Field
-        label='Compatibility'
-        hint='Keep openai-completions unless the gateway needs vendor-specific handling (for example moonshotai or openrouter). It changes how requests are built.'
+        label='Protocol'
+        hint={
+          PROVIDER_KINDS.find((entry) => entry.value === kind)?.hint ??
+          'This provider uses a protocol the console does not know; pick one to change it.'
+        }
       >
-        <Input value={kind} onChange={(e) => setKind(e.target.value)} mono />
+        <Select value={kind} onChange={(e) => setKind(e.target.value)}>
+          {PROVIDER_KINDS.some((entry) => entry.value === kind) ? null : (
+            <option value={kind}>{kind}</option>
+          )}
+          {PROVIDER_KINDS.map((entry) => (
+            <option key={entry.value} value={entry.value}>
+              {entry.label}
+            </option>
+          ))}
+        </Select>
       </Field>
       {error ? (
         <div className='field-error' role='alert'>

@@ -50,14 +50,14 @@ W 编号保留用于关联[设计讨论](20260928-meepo-v2-design-brainstorm.md)
 | 中文记忆读写检索           | 通过 命中“重试”                                                                |
 | Console 修改 → ticket 读取 | 通过；ticket 读取 revision 2，并验证幂等键/回执/轨迹                                |
 | 忙时三条消息               | 合并到 run，另外两条 run 为 merged                                                  |
-| 图像                       | 消息 `om_xxxxxxxx`，正确识别红方块和蓝圆                                                           |
+| 图像                       | 消息 `om_xxxxxxxx`，正确识别红方块和蓝圆                                                                                   |
 | Mailbox                    | 原窗口收到测试回复                                                                                                         |
-| 冷恢复                     | 消息 `om_xxxxxxxx`，恢复图像、工具历史及当前记忆                                                   |
+| 冷恢复                     | 消息 `om_xxxxxxxx`，恢复图像、工具历史及当前记忆                                                                           |
 | 定时唤醒                   | schedule 完成                                                                       |
 | Webhook                    | 成员鉴权 ticket；bearer ticket 见 MCP 行                                            |
 | 长卡片                     | 脚本生成超过 30,000 字符内容，产生两张卡片，序列单调，无 API 错误                                                          |
 | 执行中 server SIGKILL      | run 的 worker 保持任务，重连后继续；随后 `/new` 中断                                |
-| `/new`                     | 消息 `om_xxxxxxxx`，旧会话关闭、日程取消、新 main 与确认 outbox 正常                               |
+| `/new`                     | 消息 `om_xxxxxxxx`，旧会话关闭、日程取消、新 main 与确认 outbox 正常                                                       |
 | MCP                        | session 和 ticket 真实调用 stdio `mcp__qa__echo`；bearer ticket 同时调用 MemoryRead |
 | 双 worker 换绑与绑回       | main 两次中断并迁移输入；thread 保持原 worker 并完成。两 worker 不等于两 bot                                               |
 | Console 修订冲突           | revision 2 草稿与服务器 revision 3 冲突时保存被拒，保留草稿；Reload 后显示 revision 3                                      |

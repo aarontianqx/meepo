@@ -1,0 +1,46 @@
+[package]
+name = "meepo-worker"
+description = "The Meepo execution plane: connects to the server and runs dispatched agent turns"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "meepo_worker"
+path = "src/lib.rs"
+
+[[bin]]
+name = "meepo-worker"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+meepo-agent.workspace = true
+meepo-core.workspace = true
+meepo-mcp.workspace = true
+meepo-model-genai.workspace = true
+meepo-protocol.workspace = true
+meepo-rpc.workspace = true
+meepo-tools.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

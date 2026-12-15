@@ -1,0 +1,447 @@
+//! The model registry port, and the resolution of a space's model into a dispatchable config.
+
+use async_trait::async_trait;
+use meepo_core::{DomainError, Space};
+use meepo_protocol::dispatch::{ModelConfig, ModelKind};
+use meepo_protocol::reasoning::ReasoningEffort;
+use meepo_server_domain::{
+    Capabilities, ModelChoice, ModelInput, ModelOption, ProviderInput, ProviderView, RegistryStore,
+    merge_capabilities, validate_model_ids, validate_provider,
+};
+use rusqlite::types::Type;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::error::StoreError;
+use crate::rows::load_space;
+use crate::secret::SecretKey;
+use crate::store::SqliteStore;
+
+const DEFAULT_MODEL: &str = "default_model_id";
+
+const OPTION_COLUMNS: &str = "e.id, e.provider_id, p.name, e.model, e.image_input, \
+     e.context_window, e.max_tokens, e.reasoning_efforts, e.default_effort, \
+     e.id = COALESCE((SELECT value FROM settings WHERE key = 'default_model_id'), '')";
+
+#[async_trait]
+impl RegistryStore for SqliteStore {
+    async fn list_providers(&self) -> Result<Vec<ProviderView>, DomainError> {
+        self.read(|conn| {
+            let mut statement = conn.prepare(&format!("{PROVIDER_SELECT} ORDER BY p.name"))?;
+            let rows = statement.query_map([], provider_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+    }
+
+    async fn upsert_provider(
+        &self,
+        input: ProviderInput,
+        now: i64,
+    ) -> Result<ProviderView, DomainError> {
+        validate_provider(&input)?;
+        let secrets = self.secrets.clone();
+        self.write(move |tx| {
+            let taken = tx
+                .query_row(
+                    "SELECT 1 FROM providers WHERE name = ?1 AND id <> ?2",
+                    params![input.name, input.id],
+                    |_| Ok(()),
+                )
+                .optional()?;
+            if taken.is_some() {
+                return Err(DomainError::Conflict(format!(
+                    "a provider named {} already exists",
+                    input.name
+                ))
+                .into());
+            }
+            let exists = exists(tx, "providers", &input.id)?;
+            let key = input
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty());
+            let sealed = key.map(|key| secrets.seal(&input.id, key)).transpose()?;
+            let kind = to_text(&input.kind)?;
+            match (exists, sealed) {
+                (true, Some(sealed)) => {
+                    tx.execute(
+                        "UPDATE providers SET name = ?2, kind = ?3, base_url = ?4, api_key = ?5, \
+                         updated_at = ?6 WHERE id = ?1",
+                        params![input.id, input.name, kind, input.base_url, sealed, now],
+                    )?;
+                }
+                (true, None) => {
+                    tx.execute(
+                        "UPDATE providers SET name = ?2, kind = ?3, base_url = ?4, updated_at = ?5 \
+                         WHERE id = ?1",
+                        params![input.id, input.name, kind, input.base_url, now],
+                    )?;
+                }
+                (false, Some(sealed)) => {
+                    tx.execute(
+                        "INSERT INTO providers (id, name, kind, base_url, api_key, created_at, updated_at) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                        params![input.id, input.name, kind, input.base_url, sealed, now],
+                    )?;
+                }
+                (false, None) => {
+                    return Err(DomainError::Validation(
+                        "apiKey is required when a provider is created".to_owned(),
+                    )
+                    .into());
+                }
+            }
+            load_provider(tx, &input.id)
+        })
+        .await
+    }
+
+    async fn delete_provider(&self, provider_id: &str) -> Result<(), DomainError> {
+        let provider_id = provider_id.to_owned();
+        self.write(move |tx| {
+            if !exists(tx, "providers", &provider_id)? {
+                return Err(DomainError::NotFound(format!("provider {provider_id}")).into());
+            }
+            let models: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM model_entries WHERE provider_id = ?1",
+                [&provider_id],
+                |row| row.get(0),
+            )?;
+            if models > 0 {
+                return Err(DomainError::Conflict(format!(
+                    "provider {provider_id} still has {models} model(s)"
+                ))
+                .into());
+            }
+            tx.execute("DELETE FROM providers WHERE id = ?1", [&provider_id])?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn list_models(&self) -> Result<Vec<ModelOption>, DomainError> {
+        self.read(|conn| {
+            let sql = format!(
+                "SELECT {OPTION_COLUMNS} FROM model_entries e JOIN providers p ON p.id = e.provider_id \
+                 ORDER BY p.name, e.id"
+            );
+            let mut statement = conn.prepare(&sql)?;
+            let rows = statement.query_map([], option_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+    }
+
+    async fn upsert_model(&self, input: ModelInput, now: i64) -> Result<ModelOption, DomainError> {
+        validate_model_ids(&input)?;
+        self.write(move |tx| {
+            if !exists(tx, "providers", &input.provider_id)? {
+                return Err(DomainError::Validation(format!(
+                    "unknown providerId {}",
+                    input.provider_id
+                ))
+                .into());
+            }
+            let stored = stored_capabilities(tx, &input.id)?;
+            let capabilities = merge_capabilities(stored, &input)?;
+            tx.execute(
+                "INSERT INTO model_entries (id, provider_id, model, image_input, context_window, \
+                     max_tokens, reasoning_efforts, default_effort, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9) \
+                 ON CONFLICT(id) DO UPDATE SET provider_id = ?2, model = ?3, image_input = ?4, \
+                     context_window = ?5, max_tokens = ?6, reasoning_efforts = ?7, \
+                     default_effort = ?8, updated_at = ?9",
+                params![
+                    input.id,
+                    input.provider_id,
+                    input.model,
+                    capabilities.image_input,
+                    capabilities.context_window,
+                    capabilities.max_tokens,
+                    serde_json::to_string(&capabilities.reasoning_efforts)?,
+                    capabilities
+                        .default_effort
+                        .map(|effort| to_text(&effort))
+                        .transpose()?,
+                    now
+                ],
+            )?;
+            if input.is_default == Some(true) || default_model(tx)?.is_none() {
+                set_default(tx, &input.id)?;
+            }
+            load_option(tx, &input.id)
+        })
+        .await
+    }
+
+    async fn delete_model(&self, model_id: &str) -> Result<(), DomainError> {
+        let model_id = model_id.to_owned();
+        self.write(move |tx| {
+            if !exists(tx, "model_entries", &model_id)? {
+                return Err(DomainError::NotFound(format!("model {model_id}")).into());
+            }
+            let default = default_model(tx)?;
+            let is_default = default.as_deref() == Some(&model_id);
+            let total: i64 =
+                tx.query_row("SELECT COUNT(*) FROM model_entries", [], |row| row.get(0))?;
+            if is_default && total > 1 {
+                return Err(DomainError::Conflict(format!(
+                    "model {model_id} is the default; make another model the default first"
+                ))
+                .into());
+            }
+            let selected = tx
+                .query_row(
+                    "SELECT 1 FROM spaces WHERE model_id = ?1 LIMIT 1",
+                    [&model_id],
+                    |_| Ok(()),
+                )
+                .optional()?;
+            if selected.is_some() {
+                return Err(
+                    DomainError::Conflict(format!("a space selects model {model_id}")).into(),
+                );
+            }
+            tx.execute("DELETE FROM model_entries WHERE id = ?1", [&model_id])?;
+            if is_default {
+                tx.execute("DELETE FROM settings WHERE key = ?1", [DEFAULT_MODEL])?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn set_space_model(
+        &self,
+        space_id: &str,
+        choice: Option<ModelChoice>,
+    ) -> Result<Space, DomainError> {
+        if choice
+            .as_ref()
+            .is_some_and(|c| c.model_id.is_none() && c.thinking_level.is_none())
+        {
+            return Err(DomainError::Validation(
+                "name a modelId, a thinkingLevel or both".to_owned(),
+            ));
+        }
+        let space_id = space_id.to_owned();
+        self.write(move |tx| {
+            load_space(tx, &space_id)?;
+            let (model_id, level) = match choice {
+                Some(choice) => (choice.model_id, choice.thinking_level),
+                None => (None, None),
+            };
+            if let Some(model_id) = &model_id
+                && !exists(tx, "model_entries", model_id)?
+            {
+                return Err(DomainError::Validation(format!("unknown modelId {model_id}")).into());
+            }
+            tx.execute(
+                "UPDATE spaces SET model_id = ?2, thinking_level = ?3 WHERE id = ?1",
+                params![
+                    space_id,
+                    model_id,
+                    level.map(|level| to_text(&level)).transpose()?
+                ],
+            )?;
+            load_space(tx, &space_id)
+        })
+        .await
+    }
+}
+
+/// What `claim_runs` hands the worker for a space: its model, else the registry default, with
+/// the provider's key decrypted. `None` when no model applies.
+pub(crate) fn space_model(
+    conn: &Connection,
+    secrets: &SecretKey,
+    space_id: &str,
+) -> Result<Option<ModelConfig>, StoreError> {
+    let found = conn
+        .query_row(
+            "SELECT e.model, e.image_input, e.context_window, e.max_tokens, e.reasoning_efforts, \
+                    e.default_effort, p.id, p.kind, p.base_url, p.api_key, s.thinking_level \
+             FROM spaces s \
+             JOIN model_entries e ON e.id = COALESCE(s.model_id, \
+                  (SELECT value FROM settings WHERE key = 'default_model_id')) \
+             JOIN providers p ON p.id = e.provider_id \
+             WHERE s.id = ?1",
+            [space_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, u32>(2)?,
+                    row.get::<_, u32>(3)?,
+                    json_column::<Vec<ReasoningEffort>>(row, 4)?,
+                    optional_text_column::<ReasoningEffort>(row, 5)?,
+                    row.get::<_, String>(6)?,
+                    text_column::<ModelKind>(row, 7)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, Vec<u8>>(9)?,
+                    optional_text_column::<ReasoningEffort>(row, 10)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((
+        model,
+        image_input,
+        context_window,
+        max_tokens,
+        reasoning_efforts,
+        default_effort,
+        provider_id,
+        kind,
+        base_url,
+        sealed,
+        level,
+    )) = found
+    else {
+        return Ok(None);
+    };
+    Ok(Some(ModelConfig {
+        kind,
+        base_url,
+        api_key: secrets.open(&provider_id, &sealed)?,
+        model,
+        context_window,
+        max_tokens,
+        // The level applies only where the model supports it.
+        thinking_level: level.filter(|level| reasoning_efforts.contains(level)),
+        reasoning_efforts,
+        default_effort,
+        image_input,
+    }))
+}
+
+const PROVIDER_SELECT: &str = "SELECT p.id, p.name, p.kind, p.base_url, \
+     (SELECT COUNT(*) FROM model_entries e WHERE e.provider_id = p.id) FROM providers p";
+
+fn provider_from_row(row: &Row) -> rusqlite::Result<ProviderView> {
+    Ok(ProviderView {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        kind: text_column(row, 2)?,
+        base_url: row.get(3)?,
+        has_api_key: true,
+        model_count: row.get(4)?,
+    })
+}
+
+fn load_provider(conn: &Connection, id: &str) -> Result<ProviderView, StoreError> {
+    Ok(conn.query_row(
+        &format!("{PROVIDER_SELECT} WHERE p.id = ?1"),
+        [id],
+        provider_from_row,
+    )?)
+}
+
+fn option_from_row(row: &Row) -> rusqlite::Result<ModelOption> {
+    Ok(ModelOption {
+        id: row.get(0)?,
+        provider_id: row.get(1)?,
+        provider_name: row.get(2)?,
+        model: row.get(3)?,
+        image_input: row.get(4)?,
+        context_window: row.get(5)?,
+        max_tokens: row.get(6)?,
+        reasoning_efforts: json_column(row, 7)?,
+        default_effort: optional_text_column(row, 8)?,
+        is_default: row.get(9)?,
+    })
+}
+
+fn load_option(conn: &Connection, id: &str) -> Result<ModelOption, StoreError> {
+    let sql = format!(
+        "SELECT {OPTION_COLUMNS} FROM model_entries e JOIN providers p ON p.id = e.provider_id \
+         WHERE e.id = ?1"
+    );
+    Ok(conn.query_row(&sql, [id], option_from_row)?)
+}
+
+fn stored_capabilities(conn: &Connection, id: &str) -> Result<Option<Capabilities>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT image_input, context_window, max_tokens, reasoning_efforts, default_effort \
+             FROM model_entries WHERE id = ?1",
+            [id],
+            |row| {
+                Ok(Capabilities {
+                    image_input: row.get(0)?,
+                    context_window: row.get(1)?,
+                    max_tokens: row.get(2)?,
+                    reasoning_efforts: json_column(row, 3)?,
+                    default_effort: optional_text_column(row, 4)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn default_model(conn: &Connection) -> Result<Option<String>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [DEFAULT_MODEL],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn set_default(conn: &Connection, model_id: &str) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+         ON CONFLICT(key) DO UPDATE SET value = ?2",
+        params![DEFAULT_MODEL, model_id],
+    )?;
+    Ok(())
+}
+
+/// `table` is one of this module's own constants, never caller input.
+fn exists(conn: &Connection, table: &str, id: &str) -> Result<bool, StoreError> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT 1 FROM {table} WHERE id = ?1"),
+            [id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// The stored spelling of an enum: its serde string.
+fn to_text<T: Serialize>(value: &T) -> Result<String, StoreError> {
+    match serde_json::to_value(value)? {
+        serde_json::Value::String(text) => Ok(text),
+        other => Ok(other.to_string()),
+    }
+}
+
+fn conversion_error(index: usize, error: serde_json::Error) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(index, Type::Text, Box::new(error))
+}
+
+fn json_column<T: DeserializeOwned>(row: &Row, index: usize) -> rusqlite::Result<T> {
+    let text: String = row.get(index)?;
+    serde_json::from_str(&text).map_err(|error| conversion_error(index, error))
+}
+
+fn text_column<T: DeserializeOwned>(row: &Row, index: usize) -> rusqlite::Result<T> {
+    let text: String = row.get(index)?;
+    serde_json::from_value(serde_json::Value::String(text))
+        .map_err(|error| conversion_error(index, error))
+}
+
+fn optional_text_column<T: DeserializeOwned>(
+    row: &Row,
+    index: usize,
+) -> rusqlite::Result<Option<T>> {
+    let text: Option<String> = row.get(index)?;
+    text.map(|text| serde_json::from_value(serde_json::Value::String(text)))
+        .transpose()
+        .map_err(|error| conversion_error(index, error))
+}

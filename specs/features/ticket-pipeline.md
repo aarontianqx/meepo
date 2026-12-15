@@ -10,12 +10,12 @@ Interactive sessions optimize for stateful human dialogue pinned to one machine.
 Agent tool / Console / HTTP / Webhook / Schedule
         │
         ▼
-  pending Ticket ──claimed──► Attempt N (Run in fresh <ticketsDir>/<id>/attempt-N) ──► Outcome + Origin Receipt
+  pending Ticket ──claimed──► Attempt N (Run in fresh <dataDir>/tickets/<id>/attempt-N) ──► Outcome + Origin Receipt
 ```
 
-- **No session affinity**: Any online, enrolled worker matching `space.requiredTags ∪ ticket.requiredTags` with a free slot may claim a pending ticket, preferring the lowest `activeSlots / maxSlots` ratio.
+- **No session affinity**: Any online, enrolled worker matching `space.requiredTags ∪ ticket.requiredTags` with a free slot may claim a pending ticket; pending tickets are claimed oldest first, so the first eligible worker that asks for work gets it.
 - **Clean context**: Tickets never inherit raw conversational chat logs; they receive only `{ title, objective, contextSummary? }` plus space memory tools (`MemoryList`/`Search`/`Read`/`Write`/`Delete`) and workspace/MCP tools. Orchestration tools (`Cron*`, `TicketCreate`) are withheld so tickets cannot spawn unbounded background work.
-- **Fresh workspace per attempt**: Every dispatch increments `attempt` (`1..3`) and creates a brand-new `<ticketsDir>/<ticketId>/attempt-<attempt>` directory; prior attempt directories remain on disk untouched (no automatic cleanup).
+- **Fresh workspace per attempt**: Every dispatch increments `attempt` (`1..3`) and creates a brand-new `<dataDir>/tickets/<ticketId>/attempt-<attempt>` directory; prior attempt directories remain on disk untouched (no automatic cleanup).
 
 ## 2. Ticket State Machine
 
@@ -44,7 +44,7 @@ When a worker's execution lease expires mid-attempt (`TxExpire`), Meepo never bl
 
 1. **Never started (`run.startedAt === undefined`)**: Safe to auto-retry (`pending`).
 2. **Explicitly idempotent (`ticket.idempotent === true`)**: Safe to auto-retry (`pending`).
-3. **Proven read-only tool trace**: Safe to auto-retry if every persisted `tool_call` event in that run's `RunEvent` journal belongs to the local read-only allowlist (`read`, `grep`, `ls`, `glob`). Any invocation of `bash`, `write`, `edit`, memory tools, or MCP tools is treated as potentially side-effectful.
+3. **Proven read-only tool trace**: Safe to auto-retry if every persisted `tool_call` event in that run's `RunEvent` journal belongs to the local read-only allowlist (`read`, `grep`, `find`, `ls`, `glob`). Any invocation of `bash`, `write`, `edit`, memory tools, or MCP tools is treated as potentially side-effectful.
 4. **Otherwise**: If `attempt < 3`, the ticket parks in **`manual_review`** so a human operator can inspect the recorded attempt trace in the Console and choose either **Retry** (`requeue`) or **Abandon**. If `attempt >= 3`, the ticket terminates as `failed(max_attempts)`.
 
 ### `pendingSince` Expiration Clock
@@ -80,3 +80,10 @@ _Rationale: Distinguishes per-attempt execution keys (`<ticketId>-<attempt>`) fr
 | `Schedule` (`action.kind = 'create_ticket'`)    | Stored schedule creator        | Preserved from schedule  | Omitted by design (`false`)                                   |
 
 Webhook `Idempotency-Key` headers deduplicate **HTTP ticket creation requests** for 30 days (`409` on payload hash mismatch); they do not mark the created `Ticket` itself as `idempotent: true`.
+
+## 6. Current Implementation Notes
+
+- **Claim order**: A free worker takes pending tickets oldest-`pendingSince` first; the load-ratio preference among eligible workers is not implemented, so the worker whose dispatch tick comes first wins.
+- **Models**: A ticket whose space has no model (or whose provider credential cannot be read) stays `pending` instead of failing, so configuring the model later lets it run; the 24-hour `unclaimed` clock still applies.
+- **Receipts**: The origin-session receipt is written in the same database transaction as the ticket transition (a queued `system_note` turn, or a transcript-only note for a closed session), deduplicated per `(ticket, attempt, status)`; there is no separate receipt queue to recover.
+- **MCP**: The idempotency key reaches the prompt, `bash` and every MCP `callTool` request (`_meta.meepoIdempotencyKey`).

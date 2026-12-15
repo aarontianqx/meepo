@@ -5,52 +5,66 @@ import { keys } from '../../api/keys';
 import { invalidate, useQuery } from '../../api/query';
 import type { Channel } from '../../api/types';
 import { useMe, useSpace } from '../../app/context';
-import { navigate } from '../../app/router';
 import { Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
 import { Field, TagInput } from '../../ui/Form';
 import { EmptyState, ErrorState, ListSkeleton } from '../../ui/Misc';
 import { useAction } from '../../ui/useAction';
+import { ChannelModal } from '../admin/ChannelModal';
 
 /** IM groups the bot answers in; private chats work without binding. */
 export function ChatSettings(): React.JSX.Element {
   const space = useSpace();
   const me = useMe();
   const channels = useQuery(keys.spaceChannels(space.id), () => api.spaceChannels(space.id));
+  const [connecting, setConnecting] = useState(false);
 
   if (channels.error && !channels.data)
     return <ErrorState message={channels.error} onRetry={() => void channels.refresh()} />;
   if (!channels.data) return <ListSkeleton rows={2} />;
+
+  const connect = (
+    <Button variant='primary' icon='plus' onClick={() => setConnecting(true)}>
+      Connect a Feishu bot
+    </Button>
+  );
+  const dialog = connecting ? (
+    <ChannelModal space={space} onClose={() => setConnecting(false)} />
+  ) : null;
+
   if (channels.data.length === 0)
     return (
       <div className='card'>
         <EmptyState
           icon='plug'
           title='No bot is connected to this space'
-          action={
-            me.isAdmin ? (
-              <Button variant='primary' onClick={() => navigate('#/channels')}>
-                Open channels
-              </Button>
-            ) : undefined
-          }
+          action={me.isAdmin ? connect : undefined}
         >
           {me.isAdmin
-            ? 'Create a Feishu channel and point it at this space, then bind your group chats here.'
+            ? 'Connect a Feishu app so people can talk to this space from chat.'
             : 'A platform admin connects a Feishu bot to this space. Once done, you can bind group chats here.'}
         </EmptyState>
+        {dialog}
       </div>
     );
 
   return (
     <>
-      <p className='muted'>
-        Everyone allowed on the bot can message it privately. To use it in a group, add the bot to
-        the group and list the group’s chat id here.
-      </p>
+      <div className='row'>
+        <p className='muted' style={{ flex: 1, margin: 0 }}>
+          Everyone allowed on the bot can message it privately. To use it in a group, add the bot to
+          the group and list the group’s chat id here.
+        </p>
+        {me.isAdmin ? (
+          <Button icon='plus' onClick={() => setConnecting(true)}>
+            Connect another bot
+          </Button>
+        ) : null}
+      </div>
       {channels.data.map((channel) => (
         <ChannelCard key={channel.id} channel={channel} />
       ))}
+      {dialog}
     </>
   );
 }

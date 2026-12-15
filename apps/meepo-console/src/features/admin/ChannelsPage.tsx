@@ -8,11 +8,11 @@ import { invalidate, useQuery } from '../../api/query';
 import type { Channel } from '../../api/types';
 import { Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
-import { Field, Input, TagInput } from '../../ui/Form';
 import { Icon } from '../../ui/Icon';
 import { EmptyState, ErrorState, ListSkeleton, Page, PageHeader } from '../../ui/Misc';
-import { Modal, useConfirm } from '../../ui/Modal';
+import { useConfirm } from '../../ui/Modal';
 import { useAction } from '../../ui/useAction';
+import { ChannelModal } from './ChannelModal';
 
 export function ChannelsPage(): React.JSX.Element {
   const channels = useQuery(keys.channels, api.listChannels);
@@ -128,137 +128,5 @@ export function ChannelsPage(): React.JSX.Element {
         />
       ) : null}
     </div>
-  );
-}
-
-function ChannelModal({
-  channel,
-  onClose,
-}: {
-  channel: Channel | undefined;
-  onClose: () => void;
-}): React.JSX.Element {
-  const { run, pending } = useAction();
-  const [name, setName] = useState(channel?.name ?? '');
-  const [appId, setAppId] = useState(channel?.appId ?? '');
-  const [appSecret, setAppSecret] = useState('');
-  const [spaceId, setSpaceId] = useState(channel?.spaceId ?? '');
-  const [allowed, setAllowed] = useState(channel?.allowedOpenIds ?? []);
-  const [chats, setChats] = useState(channel?.boundChatIds ?? []);
-  const [error, setError] = useState<string>();
-
-  const submit = async (): Promise<void> => {
-    if (!name.trim() || !appId.trim() || !spaceId.trim())
-      return setError('Name, app id and space id are required.');
-    if (!channel && !appSecret.trim())
-      return setError('The app secret is required for a new channel.');
-    setError(undefined);
-    const base = {
-      type: 'feishu' as const,
-      name: name.trim(),
-      appId: appId.trim(),
-      spaceId: spaceId.trim(),
-      allowedOpenIds: allowed,
-      boundChatIds: chats,
-      ...(appSecret.trim() ? { appSecret: appSecret.trim() } : {}),
-    };
-    const saved = await run(
-      () => (channel ? api.updateChannel(channel.id, base) : api.createChannel(base)),
-      {
-        success: channel ? 'Channel updated' : 'Channel added',
-      }
-    );
-    if (saved) {
-      invalidate(keys.channels);
-      invalidate(keys.spaceChannels(base.spaceId));
-      invalidate(keys.spaces);
-      onClose();
-    }
-  };
-
-  return (
-    <Modal
-      title={channel ? `Edit ${channel.name}` : 'Add a Feishu channel'}
-      onClose={onClose}
-      locked={pending}
-      wide
-      onSubmit={(event) => {
-        event.preventDefault();
-        void submit();
-      }}
-      footer={
-        <>
-          <Button onClick={onClose} disabled={pending}>
-            Cancel
-          </Button>
-          <Button type='submit' variant='primary' loading={pending}>
-            {channel ? 'Save' : 'Add channel'}
-          </Button>
-        </>
-      }
-    >
-      <Field label='Name' hint='How people on the platform recognize this bot.'>
-        <Input value={name} onChange={(e) => setName(e.target.value)} data-autofocus />
-      </Field>
-      <div className='grid-2'>
-        <Field label='App id'>
-          <Input
-            mono
-            value={appId}
-            onChange={(e) => setAppId(e.target.value)}
-            placeholder='cli_…'
-          />
-        </Field>
-        <Field
-          label='App secret'
-          hint={channel ? 'Leave blank to keep the stored secret.' : undefined}
-        >
-          <Input
-            type='password'
-            value={appSecret}
-            onChange={(e) => setAppSecret(e.target.value)}
-            autoComplete='new-password'
-            placeholder={channel ? '••••••••' : undefined}
-          />
-        </Field>
-      </div>
-      <Field
-        label='Space id'
-        hint='The space this bot talks to. Copy it from the space’s Settings, General tab.'
-      >
-        <Input mono value={spaceId} onChange={(e) => setSpaceId(e.target.value)} />
-      </Field>
-      <Field
-        label='Allowed users'
-        optional
-        hint='Feishu open ids (ou_…). Leave empty to let everyone message the bot.'
-      >
-        <TagInput
-          value={allowed}
-          onChange={setAllowed}
-          mono
-          placeholder='ou_…'
-          validate={(t) => (/^ou_[A-Za-z0-9]+$/.test(t) ? undefined : 'Open ids start with ou_')}
-        />
-      </Field>
-      <Field
-        label='Group chats'
-        optional
-        hint='Chat ids (oc_…). Space members can also manage these from the space settings.'
-      >
-        <TagInput
-          value={chats}
-          onChange={setChats}
-          mono
-          placeholder='oc_…'
-          validate={(t) => (/^oc_[A-Za-z0-9]+$/.test(t) ? undefined : 'Chat ids start with oc_')}
-        />
-      </Field>
-      {error ? (
-        <div className='field-error' role='alert'>
-          {error}
-        </div>
-      ) : null}
-    </Modal>
   );
 }

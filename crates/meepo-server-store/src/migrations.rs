@@ -1,0 +1,44 @@
+//! Schema migrations, applied in order and never edited once released.
+
+use meepo_core::DomainError;
+use rusqlite::{OptionalExtension, Transaction};
+
+use crate::error::StoreError;
+
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_prompt.sql"),
+    include_str!("../migrations/0003_registry.sql"),
+    include_str!("../migrations/0004_console.sql"),
+    include_str!("../migrations/0005_memory.sql"),
+    include_str!("../migrations/0006_tickets_and_schedules.sql"),
+    include_str!("../migrations/0007_im.sql"),
+    include_str!("../migrations/0008_chat_context.sql"),
+    include_str!("../migrations/0009_merged_runs.sql"),
+    include_str!("../migrations/0010_inbound_inbox.sql"),
+    include_str!("../migrations/0011_session_compactions.sql"),
+    include_str!("../migrations/0012_compaction_markers.sql"),
+];
+
+/// Applies every migration the database has not seen, tracked in `PRAGMA user_version`, and
+/// fails if they leave a dangling foreign key. Runs with enforcement off (`Db::write_unchecked`),
+/// so migrations may rebuild tables.
+pub fn migrate(tx: &Transaction) -> Result<(), StoreError> {
+    let applied: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    for (index, sql) in MIGRATIONS.iter().enumerate().skip(applied as usize) {
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", index as i64 + 1)?;
+    }
+    let dangling: Option<(String, String)> = tx
+        .query_row("PRAGMA foreign_key_check", [], |row| {
+            Ok((row.get(0)?, row.get(2)?))
+        })
+        .optional()?;
+    match dangling {
+        None => Ok(()),
+        Some((table, parent)) => Err(DomainError::Internal(format!(
+            "the migration left a dangling reference from {table} to {parent}"
+        ))
+        .into()),
+    }
+}

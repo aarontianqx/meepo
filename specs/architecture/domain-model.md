@@ -83,12 +83,12 @@ Each **Channel** represents one IM bot credential bound to a single Space:
 
 ### ModelRegistry, Provider & ModelEntry
 
-Global catalog of OpenAI-completions-compatible upstream services and the models they host. It is persisted as one encrypted document.
+Global catalog of upstream model services and the models they host. Providers and model entries are stored as rows; each provider's key is encrypted on its own and authenticated against the provider id, so a ciphertext copied into another row does not open.
 
-- `ModelRegistry`: `{ providers: Provider[], entries: ModelEntry[], defaultModelId?: string }`. Three deletions are rejected with conflict: the active `defaultModelId` entry while other models exist (until another default is selected; the last remaining model may be deleted and leaves no default), any model a Space explicitly selects through `Space.model.modelId`, and any provider that still has models. Deleting an unknown model is not found. A Space without an explicit model follows `defaultModelId`.
+- `ModelRegistry`: `{ providers: Provider[], entries: ModelEntry[], defaultModelId?: string }`. Three deletions are rejected with conflict: the active `defaultModelId` entry while other models exist (until another default is selected; the last remaining model may be deleted and leaves no default), any model a Space explicitly selects through `Space.model.modelId`, and any provider that still has models. Deleting an unknown model is not found. A Space without an explicit model follows `defaultModelId`. The first model ever registered becomes the default (and so does the next one after the last was deleted); afterwards only `isDefault: true` on a write moves it.
 - `Provider`:
   - `id` (`string`, primary key), `name` (`string`, unique, display only), `baseUrl` (`http:` or `https:` URL).
-  - `kind` (`string`, e.g. `'openai-completions'`): The client-compatibility identifier sent to workers as the model's provider. It is not a label: the model client enables vendor-specific request handling for some values, so changing it can change request behavior.
+  - `kind` (`'openai' | 'openai_resp' | 'anthropic' | 'gemini'`): The wire-protocol family of the endpoint (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Gemini), sent to workers with every dispatch. It is not a label: it selects the request and streaming format and how reasoning state is replayed, so changing it changes request behavior.
   - `apiKey` (`string`): Encrypted at rest (AES-256-GCM); never returned in HTTP responses (`GET /api/providers` returns `hasApiKey: true`; model lists omit `baseUrl` and `apiKey` entirely). Injected transiently into worker dispatch envelopes.
 - `ModelEntry`:
   - `id` (`string`, primary key): The stable reference used by `Space.model.modelId`.
@@ -104,17 +104,17 @@ _Rationale: Credentials change with the upstream service and models change with 
 
 ### WorkerNode
 
-| Field             | Type                              | Constraints & Semantics                                                                  |
-| ----------------- | --------------------------------- | ---------------------------------------------------------------------------------------- |
-| `id`              | `string`                          | Worker-generated UUID persisted locally on first boot.                                   |
-| `spaceIds`        | `string[]`                        | Authorized spaces derived solely from the worker's active enrollment token.              |
-| `hostname`        | `string`                          | Host label reported at registration.                                                     |
-| `tags`            | `string[]`                        | Capability/environment labels (e.g. `['linux', 'gpu']`) matched against `requiredTags`.  |
-| `maxSlots`        | `integer`                         | Maximum concurrent runs (`1–128`).                                                       |
-| `activeSlots`     | `integer`                         | Currently occupied slots (`0..maxSlots`), updated by heartbeats and ticket reservations. |
-| `status`          | `'online' \| 'busy' \| 'offline'` | `'busy'` when online with `activeSlots >= maxSlots`; `'offline'` on disconnect/timeout.  |
-| `lastHeartbeatAt` | `integer`                         | Server timestamp of most recent registration or heartbeat.                               |
-| `version`         | `string`                          | Worker software version string.                                                          |
+| Field             | Type                              | Constraints & Semantics                                                                                                |
+| ----------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `id`              | `string`                          | Worker-generated UUID persisted locally on first boot.                                                                 |
+| `spaceIds`        | `string[]`                        | Authorized spaces derived solely from the worker's active enrollment token.                                            |
+| `hostname`        | `string`                          | Host label reported at registration.                                                                                   |
+| `tags`            | `string[]`                        | Capability/environment labels (e.g. `['linux', 'gpu']`) matched against `requiredTags`.                                |
+| `maxSlots`        | `integer`                         | Maximum concurrent runs (`1–128`).                                                                                     |
+| `activeSlots`     | `integer`                         | Runs the worker holds (`0..maxSlots`), reported by its heartbeats.                                                     |
+| `status`          | `'online' \| 'busy' \| 'offline'` | `'busy'` when online with `activeSlots >= maxSlots`; `'offline'` when nothing was heard for three heartbeat intervals. |
+| `lastHeartbeatAt` | `integer`                         | Server timestamp of most recent registration or heartbeat.                                                             |
+| `version`         | `string`                          | Worker software version string.                                                                                        |
 
 ### WorkerEnrollmentToken
 
@@ -154,7 +154,7 @@ _Rationale: Credentials change with the upstream service and models change with 
   - `type`: `'user_message'` (legacy `'message'` accepted on read) | `'assistant_text'` | `'tool_call'` | `'tool_result'` | `'system_note'` | `'prompt_identity'` | `'prompt_snapshot'`. Streaming deltas (`text_delta`, `thinking_delta`, `tool_execution_update`) are never stored here.
   - `payload`: Structured JSON bounded to `64 KiB` for tool arguments/results. Image inputs store `ImageReference { messageId, fileKey, mimeType?, sizeBytes? }` — never raw image bytes.
   - `timestamp`: Event commit time (`integer`).
-  - `runId?`, `clientSeq?`: Unique index on `(runId, clientSeq)` where `runId IS NOT NULL` enforces idempotent worker event ingestion.
+  - `runId?`, `seq?`: Unique index on `(runId, seq)` where `runId IS NOT NULL` enforces idempotent worker event ingestion.
 - **CompactionCache** (`primary key (sessionId, coversThroughSeq)`):
   - `{ sessionId, coversThroughSeq, summary (≤ 32 KiB), degraded: boolean, createdAt }`.
   - Disposable prefix summary cache accelerating cold recovery from the transcript (a worker that resumes from its own journal does not read it); raw `CanonicalEvent` rows are never mutated or deleted, and `degraded = true` caches are excluded from snapshot reuse so future cold starts retry from raw events.
@@ -235,21 +235,22 @@ At most one question per session is `open`: opening a question supersedes the pr
 - **Run**:
   - `id`, `work` (`{ kind: 'ticket', ticketId }` | `{ kind: 'turn', turnRef: { sessionId, sourceId } }`), `attempt` (`1` for turns, `1..3` for tickets), `workerId?`.
   - `status`: `'queued' | 'dispatched' | 'running' | 'completed' | 'failed' | 'merged' | 'dropped'`.
-  - `leaseExpiresAt?`, `terminalReason?` (`'worker_lost' | 'lease_lost' | 'interrupted' | 'cancelled' | 'error' | 'timeout' | ...`), `lastClientSeq` (monotonic ACK watermark, starts at `0`).
+  - `dispatchEpoch` (`0` while queued; raised by one every time the run is handed to a worker, so a stale holder is fenced), `leaseExpiresAt?`, `terminalReason?` (`'worker_lost' | 'lease_lost' | 'dispatch_rejected' | 'no_model_configured' | 'interrupted' | 'cancelled' | 'error' | 'timeout' | ...`), `ackedSeq` (monotonic ACK watermark of durable events, starts at `0`).
   - `initiatorIds` (`string[]`, all user `open_id`/`userId`s credited with initiating a single or merged turn; empty for machine turns), `mergedSourceIds` (`string[]`), `mergedIntoRunId?`.
   - `usage?`: `{ inputTokens: integer, outputTokens: integer, costUsd?: number }` (present only when reported by the model provider).
   - `createdAt`, `startedAt?`, `completedAt?`.
-- **RunEvent** (`primary key (runId, clientSeq)`): Non-delta worker events (`run_started`, `tool_execution_start`, `tool_execution_end`, `assistant_text`, `context_note`, terminal events) persisted for ticket execution replay and lease-expiry tool inspection.
+- **ToolReceipt** (`primary key (runId, idempotencyKey)`): The first result of a write-effect server tool call; a repeated key returns it instead of running the tool again. Kept with the run.
+- **RunEvent** (`primary key (runId, seq)`): Non-delta worker events (`run_started`, `tool_call`, `tool_result`, `assistant_text`, `context_note`, terminal events) persisted for ticket execution replay and lease-expiry tool inspection.
 
 ### Reliability Inboxes, Queues, and Retention Summary
 
 | Store / Artifact                                 | Purpose                                                            | Retention Policy                                                             |
 | ------------------------------------------------ | ------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
 | `CanonicalEvent` / `Run` / `Ticket` / `Question` | Authoritative audit and execution history                          | Permanent (no automatic server expiry)                                       |
-| `DispatchQueue`                                  | Server-side turn envelopes awaiting online worker (no raw secrets) | Deleted upon terminal settlement or merge                                    |
-| `InboundInbox`                                   | Raw normalized IM events persisted before domain processing        | Deleted immediately upon `TxEnqueueTurn`                                     |
+| `Run` in `queued`                                | The queue of session turns awaiting a worker (no secrets)          | Leaves `queued` when claimed, merged or fenced                               |
+| `InboundInbox`                                   | Raw normalized IM events persisted before domain processing        | Deleted once the message is handled; events older than **24 hours** dropped  |
 | `ProcessedMessages`                              | `(channelId, messageId)` durable IM deduplication ledger           | Swept after **7 days**                                                       |
 | `WebhookRequests`                                | `(spaceId, key)` idempotency ledger                                | Swept after **30 days**                                                      |
-| `CardOutbox` / `MessageOutbox`                   | Crash-resilient outbound IM card and text reply projections        | Marked complete once delivered and settled                                   |
-| Worker task directories                          | `<sessionsDir>/<id>`, `<ticketsDir>/<id>/attempt-N`                | Never reclaimed automatically; session directory deleted on `session.closed` |
-| Worker media cache                               | `<sessionsDir>/.media/<sha256>` original downloaded images         | Retained when the session directory is deleted                               |
+| `RunCard`                                        | Crash-resilient outbound IM card projection of one run             | Marked complete once delivered and settled                                   |
+| Worker task directories                          | `<dataDir>/sessions/<id>`, `<dataDir>/tickets/<id>/attempt-N`      | Never reclaimed automatically; session directory deleted on `session.closed` |
+| Worker media cache                               | `<sessionDir>/attachments/<messageId>-<fileKey>` downloaded images | Deleted with the session directory                                           |

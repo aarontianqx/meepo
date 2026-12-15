@@ -1,0 +1,355 @@
+//! Shows runs as streaming cards: follows the runs of the channel's sessions, folds their
+//! events into a card state and keeps the Feishu card in step with it.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::future::join_all;
+use meepo_core::{Clock, Session, SessionKind};
+use meepo_server_domain::{CardRecord, Channel, LiveBus, LiveKind, LiveRun, Store};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use tokio::sync::{broadcast, watch};
+use tokio::time::{MissedTickBehavior, interval};
+use tokio_util::sync::CancellationToken;
+
+use crate::api::{ApiError, CardMatch, FeishuApi, ReplyQuery};
+use crate::card::{CardState, Phase, fixed_bytes, no_output_text, page_of, render};
+
+const TICK: Duration = Duration::from_millis(500);
+const FLUSH_EVERY: Duration = Duration::from_millis(500);
+const RETRY_AFTER: Duration = Duration::from_secs(2);
+/// The platform code for a card past its limits (size, or syntax tokens of highlighted code).
+const CARD_TOO_COMPLEX: i64 = 200_860;
+const LOOKBACK_MS: i64 = 24 * 3600 * 1000;
+
+/// Cards for the runs of one channel.
+pub struct Streamer {
+    pub channel: watch::Receiver<Channel>,
+    pub api: Arc<FeishuApi>,
+    pub store: Arc<dyn Store>,
+    pub clock: Arc<dyn Clock>,
+    pub live: LiveBus,
+}
+
+struct Tracked {
+    card: CardState,
+    session: Session,
+    flushed_at: Instant,
+    retry_after: Option<Instant>,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum FlushError {
+    #[error(transparent)]
+    Api(#[from] ApiError),
+    #[error(transparent)]
+    Domain(#[from] meepo_core::DomainError),
+}
+
+impl Streamer {
+    /// Follows runs until `shutdown` fires.
+    pub async fn run(self, shutdown: CancellationToken) {
+        let mut tracked: HashMap<String, Tracked> = HashMap::new();
+        let mut deltas = self.live.subscribe();
+        let mut ticks = interval(TICK);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                delta = deltas.recv() => match delta {
+                    Ok(delta) => {
+                        if let Some(run) = tracked.get_mut(&delta.run_id) {
+                            match delta.kind {
+                                LiveKind::Text => run.card.push_live_text(&delta.text),
+                                LiveKind::Thinking => run.card.push_live_thinking(&delta.text),
+                            }
+                        }
+                    }
+                    // A lagging reader misses deltas; the durable events repair the card.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return,
+                },
+                _ = ticks.tick() => {
+                    if let Err(error) = self.cycle(&mut tracked).await {
+                        tracing::warn!(%error, "feishu card cycle failed");
+                    }
+                }
+            }
+        }
+    }
+
+    async fn cycle(&self, tracked: &mut HashMap<String, Tracked>) -> Result<(), FlushError> {
+        let channel_id = self.channel.borrow().id.clone();
+        let since = self.clock.now_ms() - LOOKBACK_MS;
+        let live = self.store.live_runs(&channel_id, since).await?;
+        let alive: Vec<String> = live.iter().map(|item| item.run.id.clone()).collect();
+        tracked.retain(|run_id, _| alive.contains(run_id));
+        for LiveRun { run, session } in live {
+            if !tracked.contains_key(&run.id) {
+                let card = match self.store.load_card(&run.id).await? {
+                    Some(record) => serde_json::from_value(record.state)
+                        .unwrap_or_else(|_| CardState::new(&run.id)),
+                    None => CardState::new(&run.id),
+                };
+                tracked.insert(
+                    run.id.clone(),
+                    Tracked {
+                        card,
+                        session: session.clone(),
+                        flushed_at: Instant::now() - FLUSH_EVERY,
+                        retry_after: None,
+                    },
+                );
+            }
+            let Some(entry) = tracked.get_mut(&run.id) else {
+                continue;
+            };
+            entry.session = session;
+            for stored in self
+                .store
+                .run_events_after(&run.id, entry.card.last_seq)
+                .await?
+            {
+                entry.card.apply(stored.seq, &stored.event);
+            }
+        }
+        let now = Instant::now();
+        let due: Vec<String> = tracked
+            .iter()
+            .filter(|(_, entry)| {
+                entry.card.dirty
+                    && entry.retry_after.is_none_or(|at| at <= now)
+                    && (entry.card.phase != Phase::Streaming
+                        || now.duration_since(entry.flushed_at) >= FLUSH_EVERY)
+            })
+            .map(|(run_id, _)| run_id.clone())
+            .collect();
+        let flushes = due.iter().filter_map(|run_id| {
+            let entry = tracked.get(run_id)?;
+            Some(self.flush(&channel_id, entry.card.clone(), entry.session.clone()))
+        });
+        for (run_id, card, outcome) in join_all(flushes).await {
+            let Some(entry) = tracked.get_mut(&run_id) else {
+                continue;
+            };
+            entry.card = card;
+            entry.flushed_at = Instant::now();
+            entry.retry_after = None;
+            if let Err(error) = outcome {
+                tracing::warn!(%error, %run_id, "feishu card flush failed");
+                entry.retry_after = Some(Instant::now() + RETRY_AFTER);
+            }
+        }
+        Ok(())
+    }
+
+    /// Brings the Feishu card of one run up to date. Whatever was done stays recorded in the
+    /// returned state, so a retry continues instead of repeating.
+    async fn flush(
+        &self,
+        channel_id: &str,
+        mut card: CardState,
+        session: Session,
+    ) -> (String, CardState, Result<(), FlushError>) {
+        let run_id = card.run_id.clone();
+        let outcome = self.flush_inner(channel_id, &mut card, &session).await;
+        (run_id, card, outcome)
+    }
+
+    async fn flush_inner(
+        &self,
+        channel_id: &str,
+        card: &mut CardState,
+        session: &Session,
+    ) -> Result<(), FlushError> {
+        let ending = card.phase != Phase::Streaming;
+        let Some(anchor) = session.anchor_message_id.as_deref() else {
+            return self.finish(channel_id, card, ending).await;
+        };
+        // A run that ends without output still settles the card that spawned its thread.
+        let settles_prewarm =
+            ending && card.card_id.is_none() && card.part == 0 && session.prewarm_card_id.is_some();
+        if card.phase == Phase::Silent || (card.is_blank() && !settles_prewarm) {
+            return self.finish(channel_id, card, ending).await;
+        }
+        if card.card_id.is_none() && card.part == 0 {
+            // The thread-spawning card is the first reply: stream into it instead.
+            if let Some(prewarm) = self.store.claim_prewarm_card(&session.id).await? {
+                card.card_id = Some(prewarm);
+                card.replied = true;
+                self.persist(channel_id, card, false).await?;
+            }
+        }
+        let shown = match card.shown_text() {
+            // Tool pills (and the stop button of a running card) are content on their own.
+            text if text.is_empty() && (!ending || !card.tools.is_empty()) => text,
+            text if text.is_empty() => no_output_text().to_owned(),
+            text => text,
+        };
+        let mut offset = card.offset.min(shown.len());
+        while !shown.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        loop {
+            let page = page_of(&shown, offset, fixed_bytes(card));
+            let page_phase = if page.continues {
+                Phase::Completed
+            } else {
+                card.phase
+            };
+            let json = render(card, &page, page_phase);
+            let card_id = match card.card_id.clone() {
+                Some(id) => id,
+                None => {
+                    let created = self.api.create_card(&json).await;
+                    if self.retry_plain(channel_id, card, &created).await? {
+                        continue;
+                    }
+                    let id = created?;
+                    card.card_id = Some(id.clone());
+                    self.persist(channel_id, card, false).await?;
+                    id
+                }
+            };
+            if !card.replied {
+                self.send_card(channel_id, card, session, anchor, &card_id)
+                    .await?;
+            }
+            // The reserved sequence is recorded before sending: a retry uses a larger one.
+            card.sequence += 1;
+            self.persist(channel_id, card, false).await?;
+            let updated = self
+                .api
+                .update_card(
+                    &card_id,
+                    &json,
+                    card.sequence,
+                    &format!("{card_id}_{}", card.sequence),
+                )
+                .await;
+            if self.retry_plain(channel_id, card, &updated).await? {
+                continue;
+            }
+            updated?;
+            if page_phase != Phase::Streaming {
+                card.sequence += 1;
+                self.persist(channel_id, card, false).await?;
+                let settings = json!({ "config": { "streaming_mode": false } }).to_string();
+                self.api
+                    .update_card_settings(&card_id, &settings, card.sequence)
+                    .await?;
+            }
+            if !page.continues {
+                break;
+            }
+            offset = page.end;
+            card.offset = page.end;
+            card.part += 1;
+            card.card_id = None;
+            card.replied = false;
+            card.send_started_at = None;
+            card.sequence = 0;
+            self.persist(channel_id, card, false).await?;
+        }
+        self.finish(channel_id, card, ending).await
+    }
+
+    /// Whether a refused page is worth another try without highlighted code: the platform caps
+    /// the syntax tokens of a card, which no page size avoids. Remembered for the run's cards.
+    async fn retry_plain<T>(
+        &self,
+        channel_id: &str,
+        card: &mut CardState,
+        outcome: &Result<T, ApiError>,
+    ) -> Result<bool, FlushError> {
+        let refused = outcome
+            .as_ref()
+            .err()
+            .and_then(ApiError::code)
+            .is_some_and(|code| code == CARD_TOO_COMPLEX);
+        if !refused || card.plain_code {
+            return Ok(false);
+        }
+        card.plain_code = true;
+        self.persist(channel_id, card, false).await?;
+        Ok(true)
+    }
+
+    /// Sends the card entity into the chat once; a send of unknown outcome is looked up first.
+    async fn send_card(
+        &self,
+        channel_id: &str,
+        card: &mut CardState,
+        session: &Session,
+        anchor: &str,
+        card_id: &str,
+    ) -> Result<(), FlushError> {
+        let uuid = card_uuid(channel_id, &card.run_id, card.part);
+        let already_sent = match card.send_started_at {
+            Some(since) => self
+                .api
+                .find_card_reply(&ReplyQuery {
+                    chat_id: &session.chat_id,
+                    thread_id: (session.kind == SessionKind::Thread)
+                        .then_some(session.thread_id.as_str()),
+                    parent_id: anchor,
+                    since,
+                    card: CardMatch::Entity(card_id),
+                })
+                .await?
+                .is_some(),
+            None => false,
+        };
+        if !already_sent {
+            card.send_started_at.get_or_insert(self.clock.now_ms());
+            self.persist(channel_id, card, false).await?;
+            let options = crate::api::ReplyOptions {
+                in_thread: session.kind != SessionKind::Main,
+                uuid: Some(uuid),
+            };
+            self.api.reply_card(anchor, card_id, &options).await?;
+        }
+        card.replied = true;
+        self.persist(channel_id, card, false).await?;
+        Ok(())
+    }
+
+    /// Marks everything up to now as shown; a run that ended is settled for good.
+    async fn finish(
+        &self,
+        channel_id: &str,
+        card: &mut CardState,
+        settled: bool,
+    ) -> Result<(), FlushError> {
+        card.dirty = false;
+        self.persist(channel_id, card, settled).await
+    }
+
+    async fn persist(
+        &self,
+        channel_id: &str,
+        card: &CardState,
+        settled: bool,
+    ) -> Result<(), FlushError> {
+        let record = CardRecord {
+            run_id: card.run_id.clone(),
+            channel_id: channel_id.to_owned(),
+            settled,
+            state: serde_json::to_value(card).unwrap_or_default(),
+        };
+        self.store.save_card(record, self.clock.now_ms()).await?;
+        Ok(())
+    }
+}
+
+/// The reply uuid of a card page: the same run and page always send once.
+fn card_uuid(channel_id: &str, run_id: &str, part: u32) -> String {
+    let digest = Sha256::digest(format!("{channel_id}:{run_id}:{part}"));
+    digest
+        .iter()
+        .take(20)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}

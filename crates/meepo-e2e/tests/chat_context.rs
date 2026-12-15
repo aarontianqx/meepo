@@ -1,0 +1,338 @@
+//! What the agent learns about its chat besides the message addressed to it: quoted messages,
+//! the history of a thread it joins, the main stream around its trigger, other bots' messages,
+//! messages missed while the server was down, and images.
+#![allow(clippy::unwrap_used, clippy::expect_used)] // test helpers, not #[test] items
+
+mod support;
+
+use std::io::Cursor;
+
+use serde_json::json;
+use support::chat::{Chat, bind, chat, prompt};
+use support::feishu::{APP_ID, BOT_OPEN_ID, DEFAULT_SENT_AT_MS, FakeFeishu, Say, Seed, Sender};
+use support::models::{ScriptedModels, reply, text};
+use support::{Stack, TestWorker, eventually};
+
+const MINUTE_MS: i64 = 60_000;
+const HOUR_MS: i64 = 60 * MINUTE_MS;
+
+fn bot_mention() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![("@_user_1", "Meepo", BOT_OPEN_ID)]
+}
+
+mod quoted_messages {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_quoted_message_travels_with_the_turn() {
+        let chat = chat(&[]).await;
+        chat.feishu.seed(&Seed::user(
+            "om_parent",
+            "oc_dm",
+            "ou_other",
+            "the original question",
+        ));
+        let models = ScriptedModels::new(vec![reply(vec![text("answer")])]);
+        let worker = chat.worker(&models);
+        worker.connected().await;
+
+        let mut say = Say::dm("om_1", "what about this?");
+        say.parent_id = Some("om_parent");
+        chat.feishu.say(&say).await;
+        chat.settled_cards(1).await;
+
+        let seen = prompt(&models, 0);
+        assert!(seen.contains("quoted_message"), "{seen}");
+        assert!(seen.contains("the original question"), "{seen}");
+        assert!(seen.contains("User ou_other"), "{seen}");
+        assert!(seen.contains("what about this?"), "{seen}");
+        worker.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_quote_from_another_chat_is_left_out() {
+        let chat = chat(&[]).await;
+        chat.feishu.seed(&Seed::user(
+            "om_parent",
+            "oc_elsewhere",
+            "ou_other",
+            "private words",
+        ));
+        let models = ScriptedModels::new(vec![reply(vec![text("answer")])]);
+        let worker = chat.worker(&models);
+        worker.connected().await;
+
+        let mut say = Say::dm("om_1", "hello");
+        say.parent_id = Some("om_parent");
+        chat.feishu.say(&say).await;
+        chat.settled_cards(1).await;
+
+        let seen = prompt(&models, 0);
+        assert!(!seen.contains("private words"), "{seen}");
+        assert!(seen.contains("hello"), "{seen}");
+        worker.stop().await;
+    }
+}
+
+mod thread_history {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_session_joining_a_thread_reads_what_was_said_there() {
+        let chat = chat(&["oc_group"]).await;
+        let earlier = DEFAULT_SENT_AT_MS - 10 * MINUTE_MS;
+        for (id, sender, body, at) in [
+            ("om_t1", Sender::User("ou_ann"), "earlier question", earlier),
+            (
+                "om_t2",
+                Sender::App(APP_ID),
+                "earlier answer",
+                earlier + MINUTE_MS,
+            ),
+            (
+                "om_t3",
+                Sender::App("cli_other"),
+                "build finished",
+                earlier + 2 * MINUTE_MS,
+            ),
+        ] {
+            chat.feishu.seed(&Seed {
+                sender,
+                at_ms: at,
+                thread_id: Some("omt_t"),
+                root_id: Some("om_root"),
+                ..Seed::user(id, "oc_group", "", body)
+            });
+        }
+        let models = ScriptedModels::new(vec![reply(vec![text("joined")])]);
+        let worker = chat.worker(&models);
+        worker.connected().await;
+
+        let mut say = Say::mention("om_t4", "oc_group", "and now?");
+        say.thread_id = Some("omt_t");
+        chat.feishu.say(&say).await;
+        chat.settled_cards(1).await;
+
+        let seen = prompt(&models, 0);
+        assert!(seen.contains("earlier question"), "{seen}");
+        assert!(seen.contains("User ou_ann"), "{seen}");
+        // The agent's own words come back as its own.
+        assert!(
+            seen.contains("assistant_message") && seen.contains("earlier answer"),
+            "{seen}"
+        );
+        assert!(
+            seen.contains("build finished") && seen.contains("cli_other (bot)"),
+            "{seen}"
+        );
+        assert!(seen.contains("and now?"), "{seen}");
+        worker.stop().await;
+    }
+}
+
+mod main_stream {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_new_session_reads_the_window_after_the_last_reset() {
+        let chat = chat(&["oc_group"]).await;
+        let now = DEFAULT_SENT_AT_MS;
+        let said = |id, open_id, body, ago_ms: i64| Seed {
+            at_ms: now - ago_ms,
+            ..Seed::user(id, "oc_group", open_id, body)
+        };
+        chat.feishu
+            .seed(&said("om_a", "ou_ann", "ancient history", 3 * HOUR_MS));
+        chat.feishu
+            .seed(&said("om_b", "ou_ann", "before the reset", 30 * MINUTE_MS));
+        chat.feishu.seed(&Seed {
+            mentions: bot_mention(),
+            ..said("om_c", "ou_ann", "@_user_1 /new", 20 * MINUTE_MS)
+        });
+        chat.feishu
+            .seed(&said("om_d", "ou_bob", "the deploy is red", 10 * MINUTE_MS));
+        chat.feishu.seed(&Seed {
+            thread_id: Some("omt_x"),
+            root_id: Some("om_d"),
+            ..said("om_e", "ou_cat", "a side thread remark", 5 * MINUTE_MS)
+        });
+        let models = ScriptedModels::new(vec![reply(vec![text("looking")])]);
+        let worker = chat.worker(&models);
+        worker.connected().await;
+
+        chat.feishu
+            .say(&Say::mention("om_t", "oc_group", "can you check?"))
+            .await;
+        chat.settled_cards(1).await;
+
+        let seen = prompt(&models, 0);
+        assert!(seen.contains("the deploy is red"), "{seen}");
+        assert!(seen.contains("User ou_bob"), "{seen}");
+        for left_out in [
+            "ancient history",
+            "before the reset",
+            "a side thread remark",
+        ] {
+            assert!(!seen.contains(left_out), "{left_out} leaked: {seen}");
+        }
+        assert!(seen.contains("can you check?"), "{seen}");
+        worker.stop().await;
+    }
+}
+
+mod other_bots {
+    use super::*;
+
+    #[tokio::test]
+    async fn what_a_bot_says_in_a_running_thread_reaches_the_next_turn() {
+        let chat = chat(&["oc_group"]).await;
+        let models = ScriptedModels::new(vec![
+            reply(vec![text("first")]),
+            reply(vec![text("second")]),
+        ]);
+        let worker = chat.worker(&models);
+        worker.connected().await;
+        chat.feishu
+            .say(&Say::mention("om_g1", "oc_group", "start"))
+            .await;
+        chat.settled_cards(1).await;
+
+        let mut bot = Say::mention("om_b1", "oc_group", "rollout finished");
+        bot.mention_bot = false;
+        bot.from_bot = true;
+        bot.sender = "ou_other_bot";
+        bot.thread_id = Some("omt_om_g1");
+        chat.feishu.say(&bot).await;
+        // The bot's message alone starts nothing.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(models.seen.lock().unwrap().len(), 1);
+
+        let mut follow_up = Say::mention("om_g2", "oc_group", "what happened?");
+        follow_up.mention_bot = false;
+        follow_up.thread_id = Some("omt_om_g1");
+        chat.feishu.say(&follow_up).await;
+        chat.settled_cards(2).await;
+
+        let seen = prompt(&models, 1);
+        assert!(seen.contains("rollout finished"), "{seen}");
+        assert!(seen.contains("(bot)"), "{seen}");
+        assert!(seen.contains("what happened?"), "{seen}");
+        worker.stop().await;
+    }
+}
+
+mod backfill {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_mention_that_arrived_while_the_server_was_down_gets_an_answer() {
+        let feishu = FakeFeishu::start().await;
+        let stack = Stack::start_with_feishu(feishu.base_url()).await;
+        let space = stack.space().await;
+        // The server's clock reads 1000 s; the message is a little older.
+        feishu.seed(&Seed {
+            at_ms: 990_000,
+            mentions: bot_mention(),
+            ..Seed::user("om_missed", "oc_group", "ou_ann", "@_user_1 missed you")
+        });
+        let models = ScriptedModels::new(vec![reply(vec![text("sorry for the delay")])]);
+        let worker = TestWorker::start(
+            format!("ws://{}", stack.addr()),
+            &space.token,
+            models.provider(),
+        );
+        worker.connected().await;
+
+        bind(&stack, &feishu, &space, &["oc_group"]).await;
+
+        eventually("the missed message to be answered", || async {
+            feishu
+                .cards()
+                .values()
+                .any(|card| card.streaming_off && card.text().contains("sorry for the delay"))
+        })
+        .await;
+        assert!(prompt(&models, 0).contains("missed you"));
+        worker.stop().await;
+    }
+}
+
+mod images {
+    use super::*;
+
+    fn png() -> Vec<u8> {
+        let mut bytes = Cursor::new(Vec::new());
+        image::RgbImage::new(4, 4)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    fn image_message(chat: &Chat, id: &'static str) -> Say<'static> {
+        chat.feishu.add_image("img_1", png(), "image/png");
+        let mut say = Say::dm(id, "");
+        say.message_type = "image";
+        say.content = Some(json!({ "image_key": "img_1" }).to_string());
+        say
+    }
+
+    #[tokio::test]
+    async fn a_picture_reaches_a_model_that_can_see() {
+        let chat = chat(&[]).await;
+        let models = ScriptedModels::new(vec![reply(vec![text("nice picture")])]);
+        let worker = chat.worker(&models);
+        worker.connected().await;
+
+        chat.feishu.say(&image_message(&chat, "om_img")).await;
+        chat.settled_cards(1).await;
+
+        let seen = prompt(&models, 0);
+        assert!(seen.contains("Image {"), "no image part: {seen}");
+        assert!(seen.contains("Image original:"), "{seen}");
+        worker.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_model_without_image_input_is_told_so_instead() {
+        let feishu = FakeFeishu::start().await;
+        let stack = Stack::start_with_feishu(feishu.base_url()).await;
+        let space = stack.space().await;
+        bind(&stack, &feishu, &space, &[]).await;
+        let chat = Chat {
+            stack,
+            feishu,
+            space,
+        };
+        let models = ScriptedModels::new(vec![reply(vec![text("cannot see")])]);
+        let worker = chat.worker(&models);
+        worker.connected().await;
+
+        chat.feishu.say(&image_message(&chat, "om_img")).await;
+        chat.settled_cards(1).await;
+
+        let seen = prompt(&models, 0);
+        assert!(!seen.contains("Image {"), "{seen}");
+        assert!(seen.contains("不支持图像输入"), "{seen}");
+        worker.stop().await;
+    }
+
+    #[tokio::test]
+    async fn the_media_endpoint_refuses_an_unknown_worker() {
+        let chat = chat(&[]).await;
+        let response = reqwest::Client::new()
+            .post(format!("http://{}/worker/media", chat.stack.addr()))
+            .bearer_auth("not-a-token")
+            .json(&json!({
+                "workerId": "w_x", "runId": "run_x", "dispatchEpoch": 1,
+                "image": { "messageId": "om_1", "fileKey": "img_1" },
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            response.status() == 401 || response.status() == 403,
+            "{}",
+            response.status()
+        );
+    }
+}

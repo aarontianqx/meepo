@@ -1,0 +1,3 @@
+id: meepo-worker-rs
+language: rust
+layer: application

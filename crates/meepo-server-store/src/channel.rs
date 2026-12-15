@@ -1,0 +1,214 @@
+//! The channel registry. App secrets are sealed with the channel id.
+
+use async_trait::async_trait;
+use meepo_core::{DomainError, new_id};
+use meepo_server_domain::{
+    Channel, ChannelCredentials, ChannelInput, ChannelKind, ChannelPatch, ChannelStore,
+    normalize_channel, normalize_channel_patch,
+};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use crate::error::StoreError;
+use crate::rows::load_space;
+use crate::store::SqliteStore;
+
+const CHANNEL_COLUMNS: &str =
+    "id, kind, name, app_id, space_id, allowed_open_ids, bound_chat_ids, updated_at";
+
+fn channel_from_row(row: &Row) -> rusqlite::Result<Channel> {
+    let kind: String = row.get(1)?;
+    let (allowed, bound): (String, String) = (row.get(5)?, row.get(6)?);
+    Ok(Channel {
+        id: row.get(0)?,
+        kind: ChannelKind::parse(&kind).unwrap_or(ChannelKind::Feishu),
+        name: row.get(2)?,
+        app_id: row.get(3)?,
+        space_id: row.get(4)?,
+        allowed_open_ids: serde_json::from_str(&allowed).unwrap_or_default(),
+        bound_chat_ids: serde_json::from_str(&bound).unwrap_or_default(),
+        updated_at: row.get(7)?,
+    })
+}
+
+fn load_channel(conn: &Connection, id: &str) -> Result<Channel, StoreError> {
+    conn.query_row(
+        &format!("SELECT {CHANNEL_COLUMNS} FROM channels WHERE id = ?1"),
+        [id],
+        channel_from_row,
+    )
+    .optional()?
+    .ok_or_else(|| DomainError::NotFound(format!("channel {id}")).into())
+}
+
+/// Fails with `Conflict` when another channel already uses `app_id`.
+fn ensure_app_id_free(conn: &Connection, app_id: &str, except: &str) -> Result<(), StoreError> {
+    let taken = conn
+        .query_row(
+            "SELECT 1 FROM channels WHERE app_id = ?1 AND id != ?2",
+            params![app_id, except],
+            |_| Ok(()),
+        )
+        .optional()?;
+    if taken.is_some() {
+        return Err(DomainError::Conflict(format!("app {app_id} is already registered")).into());
+    }
+    Ok(())
+}
+
+#[async_trait]
+impl ChannelStore for SqliteStore {
+    async fn list_channels(&self) -> Result<Vec<Channel>, DomainError> {
+        self.read(|conn| {
+            let mut statement = conn.prepare(&format!(
+                "SELECT {CHANNEL_COLUMNS} FROM channels ORDER BY updated_at DESC, id"
+            ))?;
+            let rows = statement.query_map([], channel_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+    }
+
+    async fn channel_credentials(&self) -> Result<Vec<ChannelCredentials>, DomainError> {
+        let secrets = self.secrets.clone();
+        self.read(move |conn| {
+            let mut statement = conn.prepare(&format!(
+                "SELECT {CHANNEL_COLUMNS}, app_secret FROM channels ORDER BY id"
+            ))?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok((channel_from_row(row)?, row.get::<_, Vec<u8>>(8)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows.into_iter()
+                .map(|(channel, sealed)| {
+                    Ok(ChannelCredentials {
+                        app_secret: secrets.open(&channel.id, &sealed)?,
+                        channel,
+                    })
+                })
+                .collect()
+        })
+        .await
+    }
+
+    async fn create_channel(&self, input: ChannelInput, now: i64) -> Result<Channel, DomainError> {
+        let input = normalize_channel(input)?;
+        let secrets = self.secrets.clone();
+        self.write(move |tx| {
+            load_space(tx, &input.space_id).map_err(|_| {
+                DomainError::Validation(format!("unknown space {}", input.space_id))
+            })?;
+            let id = new_id("chn");
+            ensure_app_id_free(tx, &input.app_id, &id)?;
+            // `normalize_channel` guarantees the secret is present on create.
+            let secret = input.app_secret.as_deref().unwrap_or_default();
+            tx.execute(
+                "INSERT INTO channels (id, kind, name, app_id, app_secret, space_id, \
+                 allowed_open_ids, bound_chat_ids, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    id,
+                    input.kind.as_str(),
+                    input.name,
+                    input.app_id,
+                    secrets.seal(&id, secret)?,
+                    input.space_id,
+                    serde_json::to_string(&input.allowed_open_ids)?,
+                    serde_json::to_string(&input.bound_chat_ids)?,
+                    now
+                ],
+            )?;
+            load_channel(tx, &id)
+        })
+        .await
+    }
+
+    async fn update_channel(
+        &self,
+        channel_id: &str,
+        patch: ChannelPatch,
+        now: i64,
+    ) -> Result<Channel, DomainError> {
+        let patch = normalize_channel_patch(patch)?;
+        let channel_id = channel_id.to_owned();
+        let secrets = self.secrets.clone();
+        self.write(move |tx| {
+            let mut channel = load_channel(tx, &channel_id)?;
+            if let Some(name) = patch.name {
+                channel.name = name;
+            }
+            if let Some(app_id) = patch.app_id {
+                ensure_app_id_free(tx, &app_id, &channel_id)?;
+                channel.app_id = app_id;
+            }
+            if let Some(space_id) = patch.space_id {
+                load_space(tx, &space_id)
+                    .map_err(|_| DomainError::Validation(format!("unknown space {space_id}")))?;
+                channel.space_id = space_id;
+            }
+            if let Some(open_ids) = patch.allowed_open_ids {
+                channel.allowed_open_ids = open_ids;
+            }
+            if let Some(chat_ids) = patch.bound_chat_ids {
+                channel.bound_chat_ids = chat_ids;
+            }
+            tx.execute(
+                "UPDATE channels SET name = ?2, app_id = ?3, space_id = ?4, allowed_open_ids = ?5, \
+                 bound_chat_ids = ?6, updated_at = ?7 WHERE id = ?1",
+                params![
+                    channel_id,
+                    channel.name,
+                    channel.app_id,
+                    channel.space_id,
+                    serde_json::to_string(&channel.allowed_open_ids)?,
+                    serde_json::to_string(&channel.bound_chat_ids)?,
+                    now
+                ],
+            )?;
+            if let Some(secret) = patch.app_secret {
+                tx.execute(
+                    "UPDATE channels SET app_secret = ?2 WHERE id = ?1",
+                    params![channel_id, secrets.seal(&channel_id, &secret)?],
+                )?;
+            }
+            channel.updated_at = now;
+            Ok(channel)
+        })
+        .await
+    }
+
+    async fn delete_channel(&self, channel_id: &str) -> Result<(), DomainError> {
+        let channel_id = channel_id.to_owned();
+        self.write(move |tx| {
+            load_channel(tx, &channel_id)?;
+            tx.execute(
+                "UPDATE sessions SET channel_id = NULL WHERE channel_id = ?1",
+                [&channel_id],
+            )?;
+            tx.execute("DELETE FROM channels WHERE id = ?1", [&channel_id])?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn bind_chats(
+        &self,
+        space_id: &str,
+        channel_id: &str,
+        chat_ids: Vec<String>,
+        now: i64,
+    ) -> Result<(), DomainError> {
+        let (space_id, channel_id) = (space_id.to_owned(), channel_id.to_owned());
+        self.write(move |tx| {
+            let channel = load_channel(tx, &channel_id)?;
+            if channel.space_id != space_id {
+                return Err(DomainError::NotFound(format!("channel {channel_id}")).into());
+            }
+            tx.execute(
+                "UPDATE channels SET bound_chat_ids = ?2, updated_at = ?3 WHERE id = ?1",
+                params![channel_id, serde_json::to_string(&chat_ids)?, now],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+}

@@ -1,0 +1,387 @@
+//! Context compaction: trigger, safe tail boundary and journal replay.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::sync::{Arc, Mutex};
+
+use meepo_agent::{
+    Agent, AgentEvent, CarryOver, Journal, Message, ModelError, ModelEvent, Outcome, Part, Stop,
+    Usage,
+};
+use serde_json::json;
+use support::{Scripted, assistant, call, no_cancellations, settings, text, tools};
+use tokio_util::sync::CancellationToken;
+
+mod trigger_and_boundary {
+    use super::*;
+
+    #[tokio::test]
+    async fn compaction_keeps_a_safe_tail_and_replays_to_the_live_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let big = "x".repeat(400);
+        let mut script = vec![];
+        for i in 0..4 {
+            script.push(vec![(
+                0,
+                assistant(vec![call(&format!("t{i}"), "echo", json!({"v": big}))]),
+            )]);
+            script.push(vec![(
+                0,
+                assistant(vec![text(&format!("answer {i} {big}"))]),
+            )]);
+        }
+        script.push(vec![(0, assistant(vec![text("SUMMARY")]))]); // the compaction request
+        script.push(vec![(0, assistant(vec![text("final")]))]);
+        let model = Scripted::new(script);
+        let (mut agent, _steer) =
+            Agent::resume(model, tools(no_cancellations()), &path, 1_200, settings()).unwrap();
+
+        let mut compacted = None;
+        for i in 0..4 {
+            agent
+                .run_turn(&format!("q{i} {big}"), CancellationToken::new(), |event| {
+                    if let AgentEvent::Compacted { kept, .. } = event {
+                        compacted = Some(kept);
+                    }
+                })
+                .await;
+        }
+        let outcome = agent
+            .run_turn("last", CancellationToken::new(), |event| {
+                if let AgentEvent::Compacted { kept, .. } = event {
+                    compacted = Some(kept);
+                }
+            })
+            .await;
+
+        assert_eq!(outcome, Outcome::Completed);
+        assert!(compacted.is_some(), "compaction should have triggered");
+        assert!(matches!(
+            &agent.messages()[0],
+            Message::User { parts } if matches!(&parts[0], Part::Text { text } if text.contains("SUMMARY"))
+        ));
+        assert!(
+            !matches!(agent.messages()[1], Message::ToolResult { .. }),
+            "the tail never starts on a tool result"
+        );
+        let live = agent.messages().to_vec();
+        drop(agent);
+        let (_, replayed) = Journal::open(&path).unwrap();
+        assert_eq!(replayed, live, "journal replay equals the live context");
+    }
+}
+
+mod cancellation {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelling_during_the_summary_request_keeps_the_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let big = "x".repeat(400);
+        let mut script = vec![];
+        for i in 0..4 {
+            script.push(vec![(
+                0,
+                assistant(vec![text(&format!("answer {i} {big}"))]),
+            )]);
+        }
+        script.push(vec![(5_000, assistant(vec![text("SUMMARY")]))]); // a slow compaction request
+        let model = Scripted::new(script);
+        let (mut agent, _steer) =
+            Agent::resume(model, tools(no_cancellations()), &path, 1_200, settings()).unwrap();
+        for i in 0..4 {
+            agent
+                .run_turn(&format!("q{i} {big}"), CancellationToken::new(), |_| {})
+                .await;
+        }
+        let before = agent.messages().len();
+
+        let cancel = CancellationToken::new();
+        let trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            trigger.cancel();
+        });
+        let started = std::time::Instant::now();
+        let outcome = agent.run_turn("last", cancel, |_| {}).await;
+
+        assert_eq!(outcome, Outcome::Cancelled);
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        assert_eq!(
+            agent.messages().len(),
+            before + 1,
+            "no compaction, only the new input"
+        );
+    }
+}
+
+/// Four turns of 400-character exchanges: about 800 of the 1,000 tokens of the window.
+async fn filled_agent(
+    path: &std::path::Path,
+    next: Vec<Vec<(u64, ModelEvent)>>,
+) -> (Agent, Arc<Scripted>) {
+    let big = "x".repeat(400);
+    let mut script: Vec<Vec<(u64, ModelEvent)>> = (0..4)
+        .map(|i| vec![(0, assistant(vec![text(&format!("answer {i} {big}"))]))])
+        .collect();
+    script.extend(next);
+    let model = Scripted::new(script);
+    let (mut agent, _steer) = Agent::resume(
+        model.clone(),
+        tools(no_cancellations()),
+        path,
+        1_000,
+        settings(),
+    )
+    .unwrap();
+    for i in 0..4 {
+        agent
+            .run_turn(&format!("q{i} {big}"), CancellationToken::new(), |_| {})
+            .await;
+    }
+    (agent, model)
+}
+
+fn note_text(agent: &Agent) -> String {
+    match &agent.messages()[0] {
+        Message::User { parts } => match &parts[0] {
+            Part::Text { text } => text.clone(),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+mod summary_request {
+    use super::*;
+
+    #[tokio::test]
+    async fn it_is_one_plain_request_without_tools_or_output_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut agent, model) = filled_agent(
+            &dir.path().join("s.jsonl"),
+            vec![
+                vec![(0, assistant(vec![text("SUMMARY")]))],
+                vec![(0, assistant(vec![text("final")]))],
+            ],
+        )
+        .await;
+        let mut seen = vec![];
+        agent
+            .run_turn("last", CancellationToken::new(), |event| seen.push(event))
+            .await;
+
+        let requests = model.requests.lock().unwrap();
+        let summary = &requests[4];
+        assert!(summary.system.contains("summarization assistant"));
+        assert!(summary.tools.is_empty());
+        assert_eq!(summary.max_output, None);
+        assert_eq!(summary.messages.len(), 1);
+        let Message::User { parts } = &summary.messages[0] else {
+            panic!()
+        };
+        let Part::Text { text } = &parts[0] else {
+            panic!()
+        };
+        assert!(text.starts_with("<conversation>\n[User]: q0 "));
+        assert!(text.contains("[Assistant]: answer 0 "));
+        assert!(text.contains("## Critical context"));
+        // The streamed summary is not shown to anyone.
+        assert!(
+            !seen
+                .iter()
+                .any(|event| matches!(event, AgentEvent::TextDelta(_))),
+            "{seen:?}"
+        );
+        assert!(note_text(&agent).starts_with("<system_note>[Summary of earlier events]\nSUMMARY"));
+        assert_eq!(requests[5].max_output, Some(4096), "turns keep the setting");
+    }
+}
+
+mod failed_summary {
+    use super::*;
+
+    async fn compacted_after(failure: Vec<(u64, ModelEvent)>) -> (Agent, Vec<AgentEvent>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let (mut agent, _) = filled_agent(
+            &path,
+            vec![failure, vec![(0, assistant(vec![text("final")]))]],
+        )
+        .await;
+        let mut seen = vec![];
+        let outcome = agent
+            .run_turn("last", CancellationToken::new(), |event| seen.push(event))
+            .await;
+        assert_eq!(outcome, Outcome::Completed, "the turn goes on");
+        let live = agent.messages().to_vec();
+        let (_, replayed) = Journal::open(&path).unwrap();
+        assert_eq!(replayed, live, "journal replay equals the live context");
+        (agent, seen)
+    }
+
+    fn assert_dropped(agent: &Agent, seen: &[AgentEvent]) {
+        let note = note_text(agent);
+        assert!(note.contains("could not be summarized"), "{note}");
+        assert!(
+            seen.iter()
+                .any(|event| matches!(event, AgentEvent::Compacted { .. })),
+            "the console is told"
+        );
+        assert!(
+            agent.messages().len() < 10,
+            "older messages are gone: {}",
+            agent.messages().len()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_provider_error_drops_the_old_messages_and_keeps_the_tail() {
+        let (agent, seen) = compacted_after(vec![(
+            0,
+            ModelEvent::Failed(ModelError::Fatal("boom".into())),
+        )])
+        .await;
+        assert_dropped(&agent, &seen);
+        assert!(!note_text(&agent).contains("excerpt"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_summary_counts_as_a_failure() {
+        let (agent, seen) = compacted_after(vec![(0, assistant(vec![text("  ")]))]).await;
+        assert_dropped(&agent, &seen);
+    }
+
+    #[tokio::test]
+    async fn a_summary_cut_at_the_token_cap_is_never_kept() {
+        let cut = ModelEvent::Done {
+            message: Message::Assistant {
+                parts: vec![text("half a summ")],
+                origin: "p".to_owned(),
+            },
+            usage: Usage::default(),
+            stop: Stop::MaxTokens,
+        };
+        let (agent, seen) = compacted_after(vec![(0, cut)]).await;
+        assert_dropped(&agent, &seen);
+        assert!(!note_text(&agent).contains("half a summ"));
+    }
+
+    #[tokio::test]
+    async fn a_tail_over_the_budget_becomes_an_excerpt_of_the_latest_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        // A 4,000-character last answer alone is 1,000 tokens, over the 200-token tail budget.
+        let huge = format!("{}END", "h".repeat(4_000));
+        let model = Scripted::new(vec![
+            vec![(0, assistant(vec![text(&huge)]))],
+            vec![(0, ModelEvent::Failed(ModelError::Fatal("boom".into())))],
+            vec![(0, assistant(vec![text("final")]))],
+        ]);
+        let (mut agent, _) =
+            Agent::resume(model, tools(no_cancellations()), &path, 1_000, settings()).unwrap();
+        agent.run_turn("q0", CancellationToken::new(), |_| {}).await;
+        let outcome = agent.run_turn("q1", CancellationToken::new(), |_| {}).await;
+        assert_eq!(outcome, Outcome::Completed);
+        let note = note_text(&agent);
+        assert!(
+            note.contains("[Incomplete recent-history excerpt]"),
+            "{note}"
+        );
+        assert!(note.contains("hhhEND"));
+    }
+}
+
+mod reported_usage {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_large_reported_context_triggers_compaction_that_the_text_alone_would_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let big = "x".repeat(400);
+        // The provider says 900 tokens (system prompt and tools included) after one small turn.
+        let heavy = ModelEvent::Done {
+            message: Message::Assistant {
+                parts: vec![text(&format!("answer {big}"))],
+                origin: "p".to_owned(),
+            },
+            usage: Usage {
+                input: 880,
+                output: 20,
+                ..Usage::default()
+            },
+            stop: Stop::End,
+        };
+        let model = Scripted::new(vec![
+            vec![(0, heavy)],
+            vec![(0, assistant(vec![text("SUMMARY")]))],
+            vec![(0, assistant(vec![text("final")]))],
+        ]);
+        let (mut agent, _) =
+            Agent::resume(model, tools(no_cancellations()), &path, 1_000, settings()).unwrap();
+        agent
+            .run_turn(&format!("q0 {big}"), CancellationToken::new(), |_| {})
+            .await;
+        // One exchange is about 200 tokens by its text: far below the 800 threshold.
+        let mut compacted = false;
+        agent
+            .run_turn("last", CancellationToken::new(), |event| {
+                compacted |= matches!(event, AgentEvent::Compacted { .. });
+            })
+            .await;
+        assert!(compacted);
+        assert!(note_text(&agent).contains("SUMMARY"));
+    }
+}
+
+mod carry_over {
+    use super::*;
+
+    struct Carrier {
+        retained: Mutex<Vec<usize>>,
+    }
+
+    impl CarryOver for Carrier {
+        fn carry_over(&self, retained: &[Message]) -> Option<String> {
+            self.retained.lock().unwrap().push(retained.len());
+            Some("[Project instructions carried over]\nrules".to_owned())
+        }
+    }
+
+    #[tokio::test]
+    async fn carried_text_joins_the_note_inside_the_system_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut agent, _) = filled_agent(
+            &dir.path().join("s.jsonl"),
+            vec![
+                vec![(0, assistant(vec![text("SUMMARY")]))],
+                vec![(0, assistant(vec![text("final")]))],
+            ],
+        )
+        .await;
+        let carrier = Arc::new(Carrier {
+            retained: Mutex::default(),
+        });
+        agent.set_carry_over(carrier.clone());
+        let mut kept = None;
+        agent
+            .run_turn("last", CancellationToken::new(), |event| {
+                if let AgentEvent::Compacted { kept: k, .. } = event {
+                    kept = Some(k);
+                }
+            })
+            .await;
+
+        let note = note_text(&agent);
+        assert!(note.ends_with("\n\n[Project instructions carried over]\nrules</system_note>"));
+        assert!(note.contains("SUMMARY"));
+        assert_eq!(*carrier.retained.lock().unwrap(), [kept.unwrap()]);
+        // `kept` counts the messages that stay verbatim behind the note: the note, those, and
+        // the turn that followed (its input and its answer).
+        assert_eq!(agent.messages().len(), 1 + kept.unwrap() + 2);
+    }
+}

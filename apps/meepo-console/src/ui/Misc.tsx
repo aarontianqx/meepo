@@ -1,8 +1,10 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 
+import { copyToClipboard } from '../lib/clipboard';
 import { absoluteTime, relativeTime } from '../lib/format';
 import { Button } from './Button';
 import { Icon, type IconName } from './Icon';
+import { useToast } from './Toast';
 
 export function EmptyState({
   icon = 'inbox',
@@ -120,6 +122,7 @@ export function CopyButton({
   size?: 'sm' | 'md';
   variant?: 'default' | 'ghost';
 }): React.JSX.Element {
+  const toast = useToast();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return undefined;
@@ -133,10 +136,11 @@ export function CopyButton({
       icon={copied ? 'check' : 'copy'}
       aria-label={copied ? 'Copied' : label}
       onClick={() => {
-        void navigator.clipboard.writeText(text).then(
-          () => setCopied(true),
-          () => undefined
-        );
+        void copyToClipboard(text).then((ok) => {
+          if (ok) setCopied(true);
+          else
+            toast.info('Copying is blocked by the browser. Select the text and copy it by hand.');
+        });
       }}
     >
       {label ? (copied ? 'Copied' : label) : undefined}

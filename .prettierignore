@@ -2,3 +2,5 @@ pnpm-lock.yaml
 **/dist/**
 **/node_modules/**
 .moon/cache/
+target/
+apps/meepo-console/src/api/contract-fixtures.generated.ts

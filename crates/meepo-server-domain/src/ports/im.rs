@@ -1,0 +1,200 @@
+//! IM windows: sessions addressed by chat, processed-message bookkeeping and the cards that
+//! show runs. The platform adapters build on this; nothing here knows Feishu.
+
+use async_trait::async_trait;
+use meepo_core::{DomainError, Run, Session, SessionEvent, SessionKind, StoredEvent};
+use meepo_protocol::dispatch::ImageReference;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::space::Fallout;
+
+/// The window a session is addressed by: `{channel}:{chat}:{thread}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenWindow {
+    pub space_id: String,
+    pub channel_id: String,
+    pub chat_id: String,
+    pub thread_id: String,
+    pub kind: SessionKind,
+    pub anchor_message_id: Option<String>,
+    pub prewarm_card_id: Option<String>,
+}
+
+/// One chat message that becomes a turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessage {
+    /// The platform's id: the dedup key and the turn's external id.
+    pub message_id: String,
+    pub text: String,
+    pub author_id: String,
+    pub author_name: String,
+    /// The chat's display name, or `私聊` for a private chat; absent when the message did not
+    /// come from a chat window (a question's answer).
+    pub chat_label: Option<String>,
+    /// The platform's creation time of the message.
+    pub sent_at: Option<i64>,
+    pub images: Vec<ImageReference>,
+}
+
+/// A run the card streamer should follow, with the session it belongs to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveRun {
+    pub run: Run,
+    pub session: Session,
+}
+
+/// Where a session stands, for importing what happened in the chat since its last turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnCursor {
+    /// The session ran a turn.
+    pub started: bool,
+    /// The platform time of the message behind the latest turn; absent when that turn did not
+    /// come from a chat message.
+    pub last_sent_at: Option<i64>,
+}
+
+/// What the streamer remembers about the card of one run, opaque to the domain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardRecord {
+    pub run_id: String,
+    pub channel_id: String,
+    /// Nothing more will be sent for the run.
+    pub settled: bool,
+    pub state: Value,
+}
+
+/// A transcript entry added without a turn: imported history, another bot's message, an
+/// outbound post. `external_id` makes a repeated import a no-op. The model reads it in the
+/// prompt of the session's next turn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryEntry {
+    pub external_id: String,
+    pub kind: String,
+    pub payload: Value,
+}
+
+#[async_trait]
+pub trait ImStore: Send + Sync {
+    /// Whether the channel already turned `message_id` into work or answered it.
+    async fn message_processed(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+    ) -> Result<bool, DomainError>;
+
+    /// Records a message as handled without a turn (a command, a notice).
+    async fn mark_processed(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+        now: i64,
+    ) -> Result<(), DomainError>;
+
+    /// Keeps a chat event until it is handled; a repeated id keeps the first copy.
+    async fn inbox_put(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+        event: &Value,
+        now: i64,
+    ) -> Result<(), DomainError>;
+
+    /// The events kept for the channel, oldest first, as `(message id, event)`. Events received
+    /// before `not_before` are dropped instead.
+    async fn inbox_pending(
+        &self,
+        channel_id: &str,
+        not_before: i64,
+    ) -> Result<Vec<(String, Value)>, DomainError>;
+
+    /// Forgets a handled event.
+    async fn inbox_done(&self, channel_id: &str, message_id: &str) -> Result<(), DomainError>;
+
+    /// The open session of the window, if any.
+    async fn find_window(
+        &self,
+        space_id: &str,
+        channel_id: &str,
+        chat_id: &str,
+        thread_id: &str,
+    ) -> Result<Option<Session>, DomainError>;
+
+    /// The open session of the window; opened on first touch. A session without an anchor gets
+    /// the given one.
+    async fn open_window(&self, window: OpenWindow, now: i64) -> Result<Session, DomainError>;
+
+    /// Hands the card that spawned a thread to the first run that streams into it, once.
+    async fn claim_prewarm_card(&self, session_id: &str) -> Result<Option<String>, DomainError>;
+
+    /// Records the message as processed, appends it to the transcript and queues its run, in
+    /// one transaction. `None` when the message was handled before.
+    async fn post_chat_turn(
+        &self,
+        channel_id: &str,
+        session_id: &str,
+        message: ChatMessage,
+        now: i64,
+    ) -> Result<Option<Run>, DomainError>;
+
+    /// `/new`: closes the window's session and opens a fresh one anchored at the message. `None`
+    /// when the message already did this.
+    async fn reset_window(
+        &self,
+        channel_id: &str,
+        session_id: &str,
+        message_id: &str,
+        now: i64,
+    ) -> Result<Option<(Session, Fallout)>, DomainError>;
+
+    /// The users who started the run's turn; only they may stop it from a chat card.
+    async fn run_initiators(&self, run_id: &str) -> Result<Vec<String>, DomainError>;
+
+    /// The workers that could run the session's next turn.
+    async fn eligible_workers(
+        &self,
+        session_id: &str,
+        now: i64,
+    ) -> Result<Vec<String>, DomainError>;
+
+    /// Records a machine turn (a question's timeout) in the transcript and queues its run, once
+    /// per `key`. `None` when the key was handled before.
+    async fn post_system_turn(
+        &self,
+        channel_id: &str,
+        session_id: &str,
+        key: &str,
+        text: &str,
+        now: i64,
+    ) -> Result<Option<Run>, DomainError>;
+
+    /// Where the session stands with its turns.
+    async fn turn_cursor(&self, session_id: &str) -> Result<TurnCursor, DomainError>;
+
+    /// Adds history entries to the transcript; those whose external id is already there are
+    /// skipped. Returns the entries actually added.
+    async fn append_history(
+        &self,
+        session_id: &str,
+        entries: Vec<HistoryEntry>,
+        now: i64,
+    ) -> Result<Vec<SessionEvent>, DomainError>;
+
+    /// Forgets processed-message records older than `before`.
+    async fn forget_processed_before(&self, before: i64) -> Result<u64, DomainError>;
+
+    /// The runs of the channel's sessions a card may still have to show: unfinished ones and
+    /// finished ones whose card is not settled, created since `since`.
+    async fn live_runs(&self, channel_id: &str, since: i64) -> Result<Vec<LiveRun>, DomainError>;
+
+    /// A run's events with `seq > after_seq`, oldest first.
+    async fn run_events_after(
+        &self,
+        run_id: &str,
+        after_seq: u64,
+    ) -> Result<Vec<StoredEvent>, DomainError>;
+
+    async fn load_card(&self, run_id: &str) -> Result<Option<CardRecord>, DomainError>;
+    async fn save_card(&self, record: CardRecord, now: i64) -> Result<(), DomainError>;
+}

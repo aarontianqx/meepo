@@ -1,0 +1,59 @@
+//! The `meepo-server` binary: reads its configuration from the environment and runs until
+//! interrupted.
+
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use meepo_server::{Config, SecretKey, start};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
+    let config = Config {
+        db_path: env("MEEPO_DB")
+            .unwrap_or_else(|_| "meepo.db".to_owned())
+            .into(),
+        listen: env("MEEPO_LISTEN")
+            .unwrap_or_else(|_| "127.0.0.1:8080".to_owned())
+            .parse()
+            .context("MEEPO_LISTEN must be host:port")?,
+        admin_token: env("MEEPO_ADMIN_TOKEN").ok().filter(|t| !t.is_empty()),
+        allow_header_identity: flag("MEEPO_ALLOW_INSECURE_HEADER_AUTH"),
+        admin_user_ids: env("MEEPO_ADMIN_USER_IDS")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        console_dist: env("MEEPO_CONSOLE_DIST").ok().map(Into::into),
+        secret_key: SecretKey::parse(&env("MEEPO_SECRET_KEY").context(
+            "MEEPO_SECRET_KEY is required (64 hex characters, e.g. `openssl rand -hex 32`)",
+        )?)
+        .context("MEEPO_SECRET_KEY")?,
+        echo_tool: false,
+        heartbeat_sec: 15,
+        feishu_rescan: Duration::from_secs(10),
+        feishu_base_url: env("MEEPO_FEISHU_BASE_URL")
+            .ok()
+            .filter(|url| !url.is_empty()),
+    };
+    let server = start(config).await?;
+    tracing::info!(addr = %server.addr, "meepo-server listening");
+    tokio::signal::ctrl_c()
+        .await
+        .context("waiting for ctrl-c")?;
+    server.stop().await;
+    Ok(())
+}
+
+/// A boolean switch: `1` or `true`.
+fn flag(name: &str) -> bool {
+    matches!(env(name).as_deref(), Ok("1" | "true"))
+}
+
+fn env(name: &str) -> Result<String, std::env::VarError> {
+    std::env::var(name)
+}

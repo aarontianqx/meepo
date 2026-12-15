@@ -1,0 +1,548 @@
+//! IM windows: sessions addressed by chat, processed messages, history entries and run cards.
+
+use async_trait::async_trait;
+use meepo_core::{DomainError, Run, Session, SessionEvent, SessionKind, StoredEvent, new_id};
+use meepo_server_domain::{
+    CardRecord, ChatMessage, ChatTurn, Fallout, HistoryEntry, ImStore, LiveRun, OpenWindow, Turn,
+    TurnCursor, validate_message_text,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
+
+use crate::error::StoreError;
+use crate::rows::{
+    RUN_COLUMNS, SESSION_COLUMNS, append_session_event, int, load_session, load_space, queue_turn,
+    run_from_row, session_from_row, uint,
+};
+use crate::session::close_session_tx;
+use crate::store::SqliteStore;
+
+#[async_trait]
+impl ImStore for SqliteStore {
+    async fn message_processed(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+    ) -> Result<bool, DomainError> {
+        let (channel_id, message_id) = (channel_id.to_owned(), message_id.to_owned());
+        self.read(move |conn| is_processed(conn, &channel_id, &message_id))
+            .await
+    }
+
+    async fn mark_processed(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+        now: i64,
+    ) -> Result<(), DomainError> {
+        let (channel_id, message_id) = (channel_id.to_owned(), message_id.to_owned());
+        self.write(move |tx| {
+            record_processed(tx, &channel_id, &message_id, now)?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn inbox_put(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+        event: &Value,
+        now: i64,
+    ) -> Result<(), DomainError> {
+        let (channel_id, message_id) = (channel_id.to_owned(), message_id.to_owned());
+        let event = event.to_string();
+        self.write(move |tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO inbound_inbox (channel_id, message_id, event, received_at) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![channel_id, message_id, event, now],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn inbox_pending(
+        &self,
+        channel_id: &str,
+        not_before: i64,
+    ) -> Result<Vec<(String, Value)>, DomainError> {
+        let channel_id = channel_id.to_owned();
+        self.write(move |tx| {
+            tx.execute(
+                "DELETE FROM inbound_inbox WHERE channel_id = ?1 AND received_at < ?2",
+                params![channel_id, not_before],
+            )?;
+            let mut statement = tx.prepare(
+                "SELECT message_id, event FROM inbound_inbox WHERE channel_id = ?1 \
+                 ORDER BY received_at, message_id",
+            )?;
+            let rows = statement
+                .query_map(params![channel_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows.into_iter()
+                .map(|(id, event)| Ok((id, serde_json::from_str(&event)?)))
+                .collect()
+        })
+        .await
+    }
+
+    async fn inbox_done(&self, channel_id: &str, message_id: &str) -> Result<(), DomainError> {
+        let (channel_id, message_id) = (channel_id.to_owned(), message_id.to_owned());
+        self.write(move |tx| {
+            tx.execute(
+                "DELETE FROM inbound_inbox WHERE channel_id = ?1 AND message_id = ?2",
+                params![channel_id, message_id],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn find_window(
+        &self,
+        space_id: &str,
+        channel_id: &str,
+        chat_id: &str,
+        thread_id: &str,
+    ) -> Result<Option<Session>, DomainError> {
+        let key = [space_id, channel_id, chat_id, thread_id].map(str::to_owned);
+        self.read(move |conn| open_window_session(conn, &key)).await
+    }
+
+    async fn open_window(&self, window: OpenWindow, now: i64) -> Result<Session, DomainError> {
+        self.write(move |tx| {
+            load_space(tx, &window.space_id).map_err(|_| {
+                DomainError::Validation(format!("unknown space {}", window.space_id))
+            })?;
+            let key = [
+                window.space_id.as_str(),
+                window.channel_id.as_str(),
+                window.chat_id.as_str(),
+                window.thread_id.as_str(),
+            ]
+            .map(str::to_owned);
+            if let Some(existing) = open_window_session(tx, &key)? {
+                if existing.anchor_message_id.is_none() && window.anchor_message_id.is_some() {
+                    tx.execute(
+                        "UPDATE sessions SET anchor_message_id = ?2 WHERE id = ?1",
+                        params![existing.id, window.anchor_message_id],
+                    )?;
+                    return load_session(tx, &existing.id);
+                }
+                return Ok(existing);
+            }
+            let id = new_id("ses");
+            tx.execute(
+                "INSERT INTO sessions (id, space_id, kind, channel_id, chat_id, thread_id, \
+                 anchor_message_id, prewarm_card_id, created_at, last_active_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+                params![
+                    id,
+                    window.space_id,
+                    window.kind.as_str(),
+                    window.channel_id,
+                    window.chat_id,
+                    window.thread_id,
+                    window.anchor_message_id,
+                    window.prewarm_card_id,
+                    now
+                ],
+            )?;
+            load_session(tx, &id)
+        })
+        .await
+    }
+
+    async fn claim_prewarm_card(&self, session_id: &str) -> Result<Option<String>, DomainError> {
+        let session_id = session_id.to_owned();
+        self.write(move |tx| {
+            let card = load_session(tx, &session_id)?.prewarm_card_id;
+            if card.is_some() {
+                tx.execute(
+                    "UPDATE sessions SET prewarm_card_id = NULL WHERE id = ?1",
+                    [&session_id],
+                )?;
+            }
+            Ok(card)
+        })
+        .await
+    }
+
+    async fn post_chat_turn(
+        &self,
+        channel_id: &str,
+        session_id: &str,
+        message: ChatMessage,
+        now: i64,
+    ) -> Result<Option<Run>, DomainError> {
+        validate_message_text(&message.text)?;
+        let (channel_id, session_id) = (channel_id.to_owned(), session_id.to_owned());
+        self.write(move |tx| {
+            if !record_processed(tx, &channel_id, &message.message_id, now)? {
+                return Ok(None);
+            }
+            let session = load_session(tx, &session_id)?;
+            if session.status == meepo_core::SessionStatus::Closed {
+                return Err(DomainError::Conflict("the session is closed".to_owned()).into());
+            }
+            let turn = Turn::Chat(ChatTurn {
+                message_id: message.message_id,
+                text: message.text,
+                author_id: message.author_id,
+                author_name: message.author_name,
+                chat_label: message.chat_label,
+                sent_at: message.sent_at,
+                images: message.images,
+            });
+            let (_, run) = queue_turn(tx, &session, &turn, now)?;
+            Ok(Some(run))
+        })
+        .await
+    }
+
+    async fn reset_window(
+        &self,
+        channel_id: &str,
+        session_id: &str,
+        message_id: &str,
+        now: i64,
+    ) -> Result<Option<(Session, Fallout)>, DomainError> {
+        let (channel_id, session_id, message_id) = (
+            channel_id.to_owned(),
+            session_id.to_owned(),
+            message_id.to_owned(),
+        );
+        self.write(move |tx| {
+            if !record_processed(tx, &channel_id, &message_id, now)? {
+                return Ok(None);
+            }
+            let (old, fallout) = close_session_tx(tx, &session_id, now)?;
+            let id = new_id("ses");
+            tx.execute(
+                "INSERT INTO sessions (id, space_id, kind, channel_id, chat_id, thread_id, \
+                 anchor_message_id, created_at, last_active_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                params![
+                    id,
+                    old.space_id,
+                    old.kind.as_str(),
+                    old.channel_id,
+                    old.chat_id,
+                    old.thread_id,
+                    message_id,
+                    now
+                ],
+            )?;
+            Ok(Some((load_session(tx, &id)?, fallout)))
+        })
+        .await
+    }
+
+    async fn run_initiators(&self, run_id: &str) -> Result<Vec<String>, DomainError> {
+        let run_id = run_id.to_owned();
+        self.read(move |conn| {
+            let mut statement = conn.prepare(
+                "SELECT DISTINCT json_extract(payload, '$.authorOpenId') FROM session_events \
+                 WHERE type = 'user_message' AND (run_id = ?1 OR run_id IN \
+                   (SELECT id FROM runs WHERE merged_into_run_id = ?1))",
+            )?;
+            let rows = statement.query_map([run_id], |row| row.get::<_, Option<String>>(0))?;
+            Ok(rows
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .flatten()
+                .collect())
+        })
+        .await
+    }
+
+    async fn eligible_workers(
+        &self,
+        session_id: &str,
+        now: i64,
+    ) -> Result<Vec<String>, DomainError> {
+        let session_id = session_id.to_owned();
+        self.read(move |conn| {
+            let session = load_session(conn, &session_id)?;
+            let space = load_space(conn, &session.space_id)?;
+            let mut statement = conn.prepare(
+                "SELECT w.id, w.tags FROM workers w WHERE EXISTS (\
+                   SELECT 1 FROM enrollments e JOIN enrollment_spaces es ON es.enrollment_id = e.id \
+                   WHERE e.worker_id = w.id AND es.space_id = ?1 AND e.revoked_at IS NULL \
+                     AND (e.expires_at IS NULL OR e.expires_at > ?2))",
+            )?;
+            let workers = statement
+                .query_map(params![session.space_id, now], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let pinned = match session.kind {
+                SessionKind::Main => space.bound_worker_id.clone(),
+                SessionKind::Thread => session.bound_worker_id.clone(),
+            };
+            Ok(workers
+                .into_iter()
+                .filter(|(id, tags)| match &pinned {
+                    Some(pinned) => pinned == id,
+                    None if session.kind == SessionKind::Main => true,
+                    None => {
+                        let tags: Vec<String> = serde_json::from_str(tags).unwrap_or_default();
+                        space.required_tags.iter().all(|tag| tags.contains(tag))
+                    }
+                })
+                .map(|(id, _)| id)
+                .collect())
+        })
+        .await
+    }
+
+    async fn post_system_turn(
+        &self,
+        channel_id: &str,
+        session_id: &str,
+        key: &str,
+        text: &str,
+        now: i64,
+    ) -> Result<Option<Run>, DomainError> {
+        let (channel_id, session_id, key, text) = (
+            channel_id.to_owned(),
+            session_id.to_owned(),
+            key.to_owned(),
+            text.to_owned(),
+        );
+        self.write(move |tx| {
+            if !record_processed(tx, &channel_id, &key, now)? {
+                return Ok(None);
+            }
+            let session = load_session(tx, &session_id)?;
+            if session.status == meepo_core::SessionStatus::Closed {
+                return Err(DomainError::Conflict("the session is closed".to_owned()).into());
+            }
+            let (_, run) = queue_turn(tx, &session, &Turn::System { text }, now)?;
+            Ok(Some(run))
+        })
+        .await
+    }
+
+    async fn turn_cursor(&self, session_id: &str) -> Result<TurnCursor, DomainError> {
+        let session_id = session_id.to_owned();
+        self.read(move |conn| {
+            // The latest turn is the latest `user_message`; imported messages are not.
+            let latest: Option<Option<i64>> = conn
+                .query_row(
+                    "SELECT json_extract(payload, '$.sentAt') FROM session_events \
+                     WHERE session_id = ?1 AND type = 'user_message' ORDER BY seq DESC LIMIT 1",
+                    [&session_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(TurnCursor {
+                started: latest.is_some(),
+                last_sent_at: latest.flatten(),
+            })
+        })
+        .await
+    }
+
+    async fn append_history(
+        &self,
+        session_id: &str,
+        entries: Vec<HistoryEntry>,
+        now: i64,
+    ) -> Result<Vec<SessionEvent>, DomainError> {
+        let session_id = session_id.to_owned();
+        self.write(move |tx| {
+            load_session(tx, &session_id)?;
+            let mut added = Vec::new();
+            for entry in entries {
+                let known: Option<i64> = tx
+                    .query_row(
+                        "SELECT 1 FROM session_events WHERE session_id = ?1 AND external_id = ?2",
+                        params![session_id, entry.external_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if known.is_some() {
+                    continue;
+                }
+                let event =
+                    append_session_event(tx, &session_id, &entry.kind, &entry.payload, None, now)?;
+                tx.execute(
+                    "UPDATE session_events SET external_id = ?3, history_only = 1 \
+                     WHERE session_id = ?1 AND seq = ?2",
+                    params![session_id, int(event.seq), entry.external_id],
+                )?;
+                added.push(event);
+            }
+            Ok(added)
+        })
+        .await
+    }
+
+    async fn forget_processed_before(&self, before: i64) -> Result<u64, DomainError> {
+        self.write(move |tx| {
+            let removed = tx.execute(
+                "DELETE FROM processed_messages WHERE created_at < ?1",
+                [before],
+            )?;
+            Ok(removed as u64)
+        })
+        .await
+    }
+
+    async fn live_runs(&self, channel_id: &str, since: i64) -> Result<Vec<LiveRun>, DomainError> {
+        let channel_id = channel_id.to_owned();
+        self.read(move |conn| {
+            let mut statement = conn.prepare(&format!(
+                "SELECT {RUN_COLUMNS} FROM runs \
+                 WHERE session_id IN (SELECT id FROM sessions WHERE channel_id = ?1) \
+                   AND created_at >= ?2 \
+                   AND (status IN ('queued', 'dispatched', 'running') \
+                        OR NOT EXISTS (SELECT 1 FROM run_cards c \
+                                       WHERE c.run_id = runs.id AND c.settled = 1)) \
+                 ORDER BY rowid"
+            ))?;
+            let runs = statement
+                .query_map(params![channel_id, since], run_from_row)?
+                .collect::<rusqlite::Result<Vec<Run>>>()?;
+            runs.into_iter()
+                .map(|run| {
+                    let session_id = run.session_id.clone().unwrap_or_default();
+                    Ok(LiveRun {
+                        session: load_session(conn, &session_id)?,
+                        run,
+                    })
+                })
+                .collect()
+        })
+        .await
+    }
+
+    async fn run_events_after(
+        &self,
+        run_id: &str,
+        after_seq: u64,
+    ) -> Result<Vec<StoredEvent>, DomainError> {
+        let run_id = run_id.to_owned();
+        self.read(move |conn| {
+            let mut statement = conn.prepare(
+                "SELECT seq, event, created_at FROM run_events \
+                 WHERE run_id = ?1 AND seq > ?2 ORDER BY seq",
+            )?;
+            let rows = statement
+                .query_map(params![run_id, int(after_seq)], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows.into_iter()
+                .map(|(seq, event, created_at)| {
+                    Ok(StoredEvent {
+                        run_id: run_id.clone(),
+                        seq: uint(seq),
+                        event: serde_json::from_str(&event)?,
+                        created_at,
+                    })
+                })
+                .collect()
+        })
+        .await
+    }
+
+    async fn load_card(&self, run_id: &str) -> Result<Option<CardRecord>, DomainError> {
+        let run_id = run_id.to_owned();
+        self.read(move |conn| {
+            let row = conn
+                .query_row(
+                    "SELECT channel_id, settled, state FROM run_cards WHERE run_id = ?1",
+                    [&run_id],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, bool>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            row.map(|(channel_id, settled, state)| {
+                Ok(CardRecord {
+                    run_id: run_id.clone(),
+                    channel_id,
+                    settled,
+                    state: serde_json::from_str::<Value>(&state)?,
+                })
+            })
+            .transpose()
+        })
+        .await
+    }
+
+    async fn save_card(&self, record: CardRecord, now: i64) -> Result<(), DomainError> {
+        self.write(move |tx| {
+            tx.execute(
+                "INSERT INTO run_cards (run_id, channel_id, settled, state, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(run_id) DO UPDATE SET settled = ?3, state = ?4, updated_at = ?5",
+                params![
+                    record.run_id,
+                    record.channel_id,
+                    record.settled,
+                    record.state.to_string(),
+                    now
+                ],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+}
+
+fn is_processed(conn: &Connection, channel_id: &str, message_id: &str) -> Result<bool, StoreError> {
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM processed_messages WHERE channel_id = ?1 AND message_id = ?2",
+            params![channel_id, message_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
+/// Marks the message processed; false when it already was.
+fn record_processed(
+    conn: &Connection,
+    channel_id: &str,
+    message_id: &str,
+    now: i64,
+) -> Result<bool, StoreError> {
+    let inserted = conn.execute(
+        "INSERT OR IGNORE INTO processed_messages (channel_id, message_id, created_at) \
+         VALUES (?1, ?2, ?3)",
+        params![channel_id, message_id, now],
+    )?;
+    Ok(inserted == 1)
+}
+
+fn open_window_session(
+    conn: &Connection,
+    key: &[String; 4],
+) -> Result<Option<Session>, StoreError> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {SESSION_COLUMNS} FROM sessions WHERE space_id = ?1 AND channel_id = ?2 \
+                 AND chat_id = ?3 AND thread_id = ?4 AND closed_at IS NULL"
+            ),
+            params![key[0], key[1], key[2], key[3]],
+            session_from_row,
+        )
+        .optional()?)
+}

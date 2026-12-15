@@ -5,7 +5,8 @@
   "description": "Multi-worker Execution Engine for Project-isolated Orchestration",
   "scripts": {
     "prepare": "simple-git-hooks",
-    "check": "moon run :lint :typecheck :test && node scripts/check-specs.mjs",
+    "check": "moon run :lint :typecheck :test && node scripts/check-specs.mjs && node scripts/gen-types.mjs --check",
+    "gen:types": "node scripts/gen-types.mjs",
     "check:specs": "node scripts/check-specs.mjs",
     "build": "moon run :build",
     "format": "moon run :format && prettier --write AGENTS.md README.md \"specs/**/*.md\" \"scripts/**/*.mjs\"",
@@ -18,6 +19,7 @@
     "@moonrepo/cli": "^2.2.0",
     "eslint": "^9.31.0",
     "git-conventional-commits": "^2.8.0",
+    "json-schema-to-typescript": "^16.0.0",
     "prettier": "^3.5.3",
     "simple-git-hooks": "^2.13.0",
     "typescript": "^5.9.3",

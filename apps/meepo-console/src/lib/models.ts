@@ -2,6 +2,30 @@
 
 import type { ReasoningEffort } from '@meepo/protocol';
 
+/** The wire protocols a provider can speak; the values are what the server stores and accepts. */
+export const PROVIDER_KINDS = [
+  {
+    value: 'openai',
+    label: 'OpenAI Chat Completions',
+    hint: 'OpenAI and the many services that copy its chat API (gateways, Moonshot, DeepSeek, vLLM, …).',
+  },
+  {
+    value: 'openai_resp',
+    label: 'OpenAI Responses',
+    hint: 'OpenAI’s Responses API, for models that are served only there.',
+  },
+  { value: 'anthropic', label: 'Anthropic Messages', hint: 'Claude models over the native API.' },
+  { value: 'gemini', label: 'Google Gemini', hint: 'Gemini models over the native API.' },
+] as const;
+
+/** The default protocol for a new provider. */
+export const DEFAULT_PROVIDER_KIND = 'openai';
+
+/** A provider kind as admins read it; an unknown stored value is shown as it is. */
+export function providerKindLabel(kind: string): string {
+  return PROVIDER_KINDS.find((entry) => entry.value === kind)?.label ?? kind;
+}
+
 /** A thinking-effort choice in a Space: an explicit strength or the model's own default. */
 export type Level = ReasoningEffort | 'default';
 

@@ -1,0 +1,661 @@
+//! The streaming card of one run: what it has shown so far, how run events change it, and how it
+//! renders as CardKit JSON.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// A card's JSON stays under this many bytes (the platform refuses cards past 30 KB); longer
+/// answers continue on a new card.
+const CARD_BYTES: usize = 26_000;
+/// A page always holds at least this much text, however much the thinking panel takes.
+const MIN_PAGE_BYTES: usize = 4_000;
+const THINKING_CHARS: usize = 6_000;
+const VISIBLE_TOOLS: usize = 10;
+
+const NO_OUTPUT_TEXT: &str = "本次运行没有可显示的内容。";
+const PROCESSING_TEXT: &str = "正在处理，请稍候…";
+const MODEL_FAILED: &str = "模型调用失败，请稍后再试。";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Streaming,
+    Completed,
+    Failed,
+    /// Merged into another run or dropped: this run shows nothing.
+    Silent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolState {
+    Running,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pill {
+    pub call_id: String,
+    pub name: String,
+    pub state: ToolState,
+}
+
+/// Everything the streamer remembers about one run's card; stored so a restart resumes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardState {
+    pub run_id: String,
+    /// Highest run event folded in.
+    pub last_seq: u64,
+    /// The durable text, assistant messages joined by a blank line.
+    pub text: String,
+    pub thinking: String,
+    pub tools: Vec<Pill>,
+    pub phase: Phase,
+    /// The card entity of the current page.
+    pub card_id: Option<String>,
+    /// The card entity has been sent into the chat.
+    pub replied: bool,
+    pub send_started_at: Option<i64>,
+    /// Counts up with every update of the card entity.
+    pub sequence: u32,
+    /// The page being shown, from 0.
+    pub part: u32,
+    /// Byte offset in the text where the current page starts.
+    pub offset: usize,
+    /// The platform refused a page for its highlighted code; fences render without a language.
+    #[serde(default)]
+    pub plain_code: bool,
+    /// Something changed since the last flush.
+    pub dirty: bool,
+    /// Streamed text not yet covered by a durable event; lost on restart by design.
+    #[serde(skip)]
+    pub tail: String,
+}
+
+impl CardState {
+    pub fn new(run_id: &str) -> CardState {
+        CardState {
+            run_id: run_id.to_owned(),
+            last_seq: 0,
+            text: String::new(),
+            thinking: String::new(),
+            tools: Vec::new(),
+            phase: Phase::Streaming,
+            card_id: None,
+            replied: false,
+            send_started_at: None,
+            sequence: 0,
+            part: 0,
+            offset: 0,
+            plain_code: false,
+            dirty: false,
+            tail: String::new(),
+        }
+    }
+
+    /// The text the card shows: the durable text plus what streams after it.
+    pub fn shown_text(&self) -> String {
+        match (self.text.is_empty(), self.tail.is_empty()) {
+            (_, true) => self.text.clone(),
+            (true, false) => self.tail.clone(),
+            (false, false) => format!("{}\n\n{}", self.text, self.tail),
+        }
+    }
+
+    /// Whether the run has nothing to show (yet).
+    pub fn is_blank(&self) -> bool {
+        self.text.is_empty()
+            && self.tail.is_empty()
+            && self.thinking.is_empty()
+            && self.tools.is_empty()
+    }
+
+    /// Streamed text arrives before its durable event.
+    pub fn push_live_text(&mut self, text: &str) {
+        if self.phase == Phase::Streaming {
+            self.tail.push_str(text);
+            self.dirty = true;
+        }
+    }
+
+    pub fn push_live_thinking(&mut self, text: &str) {
+        if self.phase == Phase::Streaming {
+            self.thinking.push_str(text);
+            trim_to_last_chars(&mut self.thinking, THINKING_CHARS);
+            self.dirty = true;
+        }
+    }
+
+    /// Folds one stored run event in. Events at or below `last_seq` are already folded.
+    pub fn apply(&mut self, seq: u64, event: &Value) {
+        if seq <= self.last_seq {
+            return;
+        }
+        self.last_seq = seq;
+        if self.phase != Phase::Streaming {
+            return;
+        }
+        let field = |name: &str| event.get(name).and_then(Value::as_str);
+        match field("type").unwrap_or_default() {
+            "assistant_text" => {
+                self.tail.clear();
+                if !self.text.is_empty() {
+                    self.text.push_str("\n\n");
+                }
+                self.text.push_str(field("content").unwrap_or_default());
+            }
+            "tool_call" => self.tools.push(Pill {
+                call_id: field("toolCallId").unwrap_or_default().to_owned(),
+                name: field("toolName").unwrap_or_default().to_owned(),
+                state: ToolState::Running,
+            }),
+            "tool_result" => {
+                let failed = event.get("isError").and_then(Value::as_bool) == Some(true);
+                let call_id = field("toolCallId").unwrap_or_default();
+                if let Some(pill) = self.tools.iter_mut().find(|pill| pill.call_id == call_id) {
+                    pill.state = if failed {
+                        ToolState::Failed
+                    } else {
+                        ToolState::Completed
+                    };
+                }
+            }
+            "run_completed" => {
+                self.settle_tail();
+                if self.text.is_empty()
+                    && let Some(summary) = field("resultSummary")
+                {
+                    self.text = summary.to_owned();
+                }
+                self.phase = Phase::Completed;
+            }
+            "run_failed" => {
+                self.settle_tail();
+                let notice = failure_notice(field("code"), field("error").unwrap_or_default());
+                // A cut-off answer may end inside a code fence, which would swallow the notice.
+                if inside_fence(&self.text, self.text.len()) {
+                    self.text.push_str("\n```");
+                }
+                if !self.text.is_empty() {
+                    self.text.push_str("\n\n");
+                }
+                self.text.push_str(&notice);
+                // Nothing runs after a failure; a leftover spinner would claim otherwise.
+                for pill in &mut self.tools {
+                    if pill.state == ToolState::Running {
+                        pill.state = ToolState::Failed;
+                    }
+                }
+                self.phase = Phase::Failed;
+            }
+            "run_merged" | "run_dropped" => {
+                self.tail.clear();
+                self.phase = Phase::Silent;
+            }
+            _ => return,
+        }
+        self.dirty = true;
+    }
+
+    /// Streamed text that never got its durable event still belongs to the card at the end.
+    fn settle_tail(&mut self) {
+        if self.tail.is_empty() {
+            return;
+        }
+        if !self.text.is_empty() {
+            self.text.push_str("\n\n");
+        }
+        self.text.push_str(&self.tail);
+        self.tail.clear();
+    }
+}
+
+/// The blockquote line a failed run ends with.
+fn failure_notice(code: Option<&str>, error: &str) -> String {
+    match code {
+        Some("aborted") => "> ⏹ 已停止".to_owned(),
+        Some("session_changed") => "> ⚠️ 任务失败：会话已被重置或换绑，本次执行已中断。".to_owned(),
+        Some("worker_lost") => "> ⚠️ 任务失败：Worker 连接中断，本次执行无法继续。".to_owned(),
+        Some("lease_lost") => {
+            "> ⚠️ 任务失败：Worker 连接中断，本次执行已终止。已发生的外部操作可能仍需核实。"
+                .to_owned()
+        }
+        Some("interrupted") => "> ⚠️ 任务失败：本次执行已中断。".to_owned(),
+        Some("cancelled") => "> ⚠️ 任务失败：任务已取消。".to_owned(),
+        Some("error") => format!("> ⚠️ 任务失败：{}", model_failure_text(error)),
+        _ => format!("> ⚠️ 任务失败：{error}"),
+    }
+}
+
+/// What the card shows for a model error: summarized, never echoed raw.
+fn model_failure_text(error: &str) -> &'static str {
+    let lower = error.to_lowercase();
+    if has_status(error, |status| status == 401 || status == 403)
+        || lower.contains("unauthorized")
+        || lower.contains("unauthorised")
+        || lower.contains("invalid api key")
+        || lower.contains("invalid_api_key")
+    {
+        "模型调用被拒绝（认证失败），请联系管理员检查模型配置。"
+    } else if has_status(error, |status| status == 429)
+        || lower.contains("rate limit")
+        || lower.contains("rate-limit")
+        || lower.contains("ratelimit")
+        || lower.contains("quota")
+    {
+        "模型请求过于频繁或额度不足，请稍后再试。"
+    } else if has_status(error, |status| (500..600).contains(&status)) {
+        "模型服务暂时不可用，请稍后再试。"
+    } else {
+        MODEL_FAILED
+    }
+}
+
+/// Whether the text holds a standalone three-digit number the predicate accepts.
+fn has_status(text: &str, accepts: impl Fn(u32) -> bool) -> bool {
+    text.split(|c: char| !c.is_ascii_digit())
+        .any(|run| run.len() == 3 && run.parse().is_ok_and(&accepts))
+}
+
+fn trim_to_last_chars(text: &mut String, keep: usize) {
+    let count = text.chars().count();
+    if count > keep {
+        let cut = text
+            .char_indices()
+            .nth(count - keep)
+            .map_or(0, |(index, _)| index);
+        text.drain(..cut);
+    }
+}
+
+/// The card that spawns a thread: shown until the first run streams into it.
+pub fn processing_card() -> String {
+    json!({
+        "schema": "2.0",
+        "config": { "streaming_mode": true, "update_multi": true },
+        "body": { "elements": [
+            { "tag": "markdown", "element_id": "md", "content": PROCESSING_TEXT }
+        ]},
+    })
+    .to_string()
+}
+
+/// The page of `text` that starts at `offset`, where it ends, and whether more pages follow.
+pub struct Page {
+    pub content: String,
+    pub end: usize,
+    pub continues: bool,
+}
+
+/// Cuts the page at `offset`: as much text as fits next to the `fixed` bytes of the rest of the
+/// card, ending at a line break when one is near. A code fence cut by the boundary is closed
+/// here and reopened on the next page.
+pub fn page_of(text: &str, offset: usize, fixed: usize) -> Page {
+    let end = page_end(
+        text,
+        offset,
+        CARD_BYTES.saturating_sub(fixed).max(MIN_PAGE_BYTES),
+    );
+    let reopen = if inside_fence(text, offset) {
+        "```\n"
+    } else {
+        ""
+    };
+    let continues = end < text.len();
+    let close = if continues && inside_fence(text, end) {
+        "\n```"
+    } else {
+        ""
+    };
+    Page {
+        content: format!("{reopen}{}{close}", &text[offset..end]),
+        end,
+        continues,
+    }
+}
+
+/// The bytes of the card around its page text, measured with the largest page furniture.
+pub fn fixed_bytes(state: &CardState) -> usize {
+    let empty = Page {
+        content: String::new(),
+        end: 0,
+        continues: true,
+    };
+    render(state, &empty, Phase::Streaming).len()
+}
+
+/// Where a page starting at `offset` ends: its text takes at most `budget` bytes once escaped
+/// into the card's JSON.
+fn page_end(text: &str, offset: usize, budget: usize) -> usize {
+    let mut used = 0;
+    let mut limit = text.len();
+    for (index, c) in text[offset..].char_indices() {
+        used += escaped_len(c);
+        if used > budget {
+            limit = offset + index;
+            break;
+        }
+    }
+    if limit == text.len() {
+        return limit;
+    }
+    match text[..limit].rfind('\n') {
+        Some(line_break) if line_break > offset + (limit - offset) / 2 => line_break + 1,
+        _ => limit,
+    }
+}
+
+fn escaped_len(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' => 2,
+        c if c.is_control() => 6,
+        c => c.len_utf8(),
+    }
+}
+
+/// The text with every opening code fence stripped of its language. The platform caps the
+/// syntax tokens of highlighted code (about 550 lines of ordinary code) whatever the byte size;
+/// an unhighlighted block is only bound by the size of the card.
+fn strip_fence_languages(text: &str) -> String {
+    let mut inside = false;
+    let mut out = String::with_capacity(text.len());
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        if line.trim_start().starts_with("```") {
+            if !inside {
+                let indent = &line[..line.len() - line.trim_start().len()];
+                out.push_str(indent);
+                out.push_str("```");
+            } else {
+                out.push_str(line);
+            }
+            inside = !inside;
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+fn inside_fence(text: &str, position: usize) -> bool {
+    text[..position]
+        .lines()
+        .filter(|line| line.trim_start().starts_with("```"))
+        .count()
+        % 2
+        == 1
+}
+
+/// The CardKit JSON of one page. Only the first page carries the thinking panel and tool pills.
+pub fn render(state: &CardState, page: &Page, phase: Phase) -> String {
+    let streaming = phase == Phase::Streaming;
+    let mut elements: Vec<Value> = Vec::new();
+    if !state.thinking.is_empty() && state.part == 0 {
+        elements.push(json!({
+            "tag": "collapsible_panel",
+            "expanded": false,
+            "header": { "title": {
+                "tag": "plain_text",
+                "content": if streaming { "💭 思考中" } else { "思考过程" },
+            }},
+            "border": { "color": "grey" },
+            "elements": [{ "tag": "markdown", "content": state.thinking }],
+        }));
+    }
+    if state.part == 0 && !state.tools.is_empty() {
+        let shown = &state.tools[state.tools.len().saturating_sub(VISIBLE_TOOLS)..];
+        let pills: Vec<String> = shown
+            .iter()
+            .map(|pill| {
+                let mark = match pill.state {
+                    ToolState::Running => "⏳",
+                    ToolState::Failed => "⚠️",
+                    ToolState::Completed => "✓",
+                };
+                format!("{mark} `{}`", pill.name)
+            })
+            .collect();
+        elements.push(json!({ "tag": "markdown", "content": pills.join(" · ") }));
+    }
+    if !page.content.is_empty() {
+        let content = if state.plain_code {
+            strip_fence_languages(&page.content)
+        } else {
+            page.content.clone()
+        };
+        elements.push(json!({ "tag": "markdown", "element_id": "md", "content": content }));
+    }
+    if page.continues {
+        elements.push(json!({ "tag": "markdown", "content": "↓ 内容较长，后续见下一张卡片" }));
+    }
+    if streaming {
+        elements.push(json!({
+            "tag": "button",
+            "name": "abort_run",
+            "text": { "tag": "lark_md", "content": "停止" },
+            "type": "danger",
+            "value": { "action": "abort_run", "runId": state.run_id },
+        }));
+    }
+    json!({
+        "schema": "2.0",
+        "config": {
+            "streaming_mode": streaming,
+            "streaming_config": { "print_strategy": "fast" },
+            "update_multi": true,
+        },
+        "body": { "elements": elements },
+    })
+    .to_string()
+}
+
+/// The text a run with nothing to show settles its card with.
+pub fn no_output_text() -> &'static str {
+    NO_OUTPUT_TEXT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assistant_messages_join_with_a_blank_line_and_replace_streamed_text() {
+        let mut state = CardState::new("r1");
+        state.push_live_text("par");
+        assert_eq!(state.shown_text(), "par");
+        state.apply(1, &json!({ "type": "assistant_text", "content": "first" }));
+        assert_eq!(state.shown_text(), "first");
+        state.push_live_text("sec");
+        assert_eq!(state.shown_text(), "first\n\nsec");
+        state.apply(2, &json!({ "type": "assistant_text", "content": "second" }));
+        assert_eq!(state.shown_text(), "first\n\nsecond");
+    }
+
+    #[test]
+    fn folded_events_are_not_applied_twice() {
+        let mut state = CardState::new("r1");
+        let event = json!({ "type": "assistant_text", "content": "x" });
+        state.apply(1, &event);
+        state.apply(1, &event);
+        assert_eq!(state.text, "x");
+    }
+
+    #[test]
+    fn tools_follow_their_calls_and_a_failure_ends_running_ones() {
+        let mut state = CardState::new("r1");
+        state.apply(
+            1,
+            &json!({ "type": "tool_call", "toolCallId": "a", "toolName": "bash" }),
+        );
+        state.apply(
+            2,
+            &json!({ "type": "tool_call", "toolCallId": "b", "toolName": "read" }),
+        );
+        state.apply(
+            3,
+            &json!({ "type": "tool_result", "toolCallId": "a", "isError": false }),
+        );
+        assert_eq!(state.tools[0].state, ToolState::Completed);
+        state.apply(
+            4,
+            &json!({ "type": "run_failed", "error": "boom", "code": "worker_lost" }),
+        );
+        assert_eq!(state.tools[1].state, ToolState::Failed);
+        assert_eq!(state.phase, Phase::Failed);
+        assert!(state.text.starts_with("> ⚠️ 任务失败：Worker 连接中断"));
+    }
+
+    #[test]
+    fn a_failure_notice_closes_a_fence_the_answer_was_cut_in() {
+        let mut state = CardState::new("r1");
+        state.apply(
+            1,
+            &json!({ "type": "assistant_text", "content": "```py\nx = 1" }),
+        );
+        state.apply(2, &json!({ "type": "run_failed", "code": "aborted" }));
+        assert_eq!(state.text, "```py\nx = 1\n```\n\n> ⏹ 已停止");
+    }
+
+    #[test]
+    fn an_aborted_run_keeps_its_text_and_says_so() {
+        let mut state = CardState::new("r1");
+        state.push_live_text("half an ans");
+        state.apply(
+            1,
+            &json!({ "type": "run_failed", "error": "x", "code": "aborted" }),
+        );
+        assert_eq!(state.text, "half an ans\n\n> ⏹ 已停止");
+        assert!(state.tail.is_empty());
+    }
+
+    #[test]
+    fn model_errors_are_summarized_not_echoed() {
+        let mut state = CardState::new("r1");
+        state.apply(
+            1,
+            &json!({ "type": "run_failed", "code": "error", "error": "HTTP 429 secret-detail" }),
+        );
+        assert!(state.text.contains("频繁或额度不足"));
+        assert!(!state.text.contains("secret-detail"));
+    }
+
+    #[test]
+    fn a_completed_run_without_text_shows_its_summary() {
+        let mut state = CardState::new("r1");
+        state.apply(
+            1,
+            &json!({ "type": "run_completed", "resultSummary": "done" }),
+        );
+        assert_eq!(state.text, "done");
+        assert_eq!(state.phase, Phase::Completed);
+    }
+
+    #[test]
+    fn a_merged_run_is_silent() {
+        let mut state = CardState::new("r1");
+        state.apply(1, &json!({ "type": "run_merged", "mergedIntoRunId": "r2" }));
+        assert_eq!(state.phase, Phase::Silent);
+    }
+
+    #[test]
+    fn long_text_pages_at_line_breaks_and_keeps_fences_balanced() {
+        let line = "x".repeat(99);
+        let body: String = (0..400).map(|_| format!("{line}\n")).collect();
+        let text = format!("```rust\n{body}```\n");
+        let first = page_of(&text, 0, 0);
+        assert!(first.continues);
+        assert!(first.content.ends_with("\n```"));
+        assert!(first.end <= CARD_BYTES);
+        let second = page_of(&text, first.end, 0);
+        assert!(second.content.starts_with("```\n"));
+        assert!(!second.continues);
+        assert_eq!(second.end, text.len());
+    }
+
+    #[test]
+    fn plain_code_drops_fence_languages_and_keeps_the_rest() {
+        assert_eq!(
+            strip_fence_languages("a\n```python\nx = 1\n```\nb\n  ```rust\ny\n  ```"),
+            "a\n```\nx = 1\n```\nb\n  ```\ny\n  ```"
+        );
+    }
+
+    #[test]
+    fn paging_never_cuts_inside_a_character() {
+        let text = "汉".repeat(20_000);
+        let first = page_of(&text, 0, 0);
+        assert!(text.is_char_boundary(first.end));
+        assert!(first.continues);
+    }
+
+    #[test]
+    fn a_rendered_page_stays_under_the_platform_limit() {
+        // Escapes (newlines, quotes) and a full thinking panel both eat into the card's bytes.
+        let mut state = CardState::new("r1");
+        state.thinking = "思".repeat(THINKING_CHARS);
+        let text: String = (0..3000)
+            .map(|n| format!("line {n}: \"quoted\"\n"))
+            .collect();
+        let mut offset = 0;
+        let mut pages = 0;
+        loop {
+            let page = page_of(&text, offset, fixed_bytes(&state));
+            assert!(render(&state, &page, Phase::Completed).len() < 30_000);
+            pages += 1;
+            if !page.continues {
+                break;
+            }
+            offset = page.end;
+            state.part += 1;
+        }
+        assert!(pages > 2);
+    }
+
+    #[test]
+    fn a_run_with_only_a_tool_in_flight_is_not_blank() {
+        let mut state = CardState::new("r1");
+        assert!(state.is_blank());
+        state.apply(
+            1,
+            &json!({ "type": "tool_call", "toolCallId": "a", "toolName": "bash" }),
+        );
+        assert!(!state.is_blank());
+    }
+
+    #[test]
+    fn a_streaming_card_has_the_stop_button_and_a_settled_one_does_not() {
+        let mut state = CardState::new("r1");
+        state.text = "hi".into();
+        let page = page_of(&state.text, 0, 0);
+        let streaming: Value =
+            serde_json::from_str(&render(&state, &page, Phase::Streaming)).expect("json");
+        let last = streaming["body"]["elements"]
+            .as_array()
+            .and_then(|e| e.last())
+            .expect("el");
+        assert_eq!(last["value"]["runId"], "r1");
+        assert_eq!(streaming["config"]["streaming_mode"], true);
+        let done: Value =
+            serde_json::from_str(&render(&state, &page, Phase::Completed)).expect("json");
+        assert!(
+            done["body"]["elements"]
+                .as_array()
+                .expect("els")
+                .iter()
+                .all(|e| e["tag"] != "button")
+        );
+        assert_eq!(done["config"]["streaming_mode"], false);
+    }
+
+    #[test]
+    fn thinking_keeps_only_its_last_characters() {
+        let mut state = CardState::new("r1");
+        state.push_live_thinking(&"思".repeat(THINKING_CHARS + 10));
+        assert_eq!(state.thinking.chars().count(), THINKING_CHARS);
+    }
+}

@@ -1,0 +1,319 @@
+//! The Feishu channel against a fake platform: messages in, turns, streaming cards out.
+#![allow(clippy::unwrap_used, clippy::expect_used)] // test helpers, not #[test] items
+
+mod support;
+
+use std::sync::Arc;
+
+use serde_json::json;
+use support::feishu::{APP_ID, FakeFeishu, Say};
+use support::models::{ScriptedModels, gated, reply, text};
+use support::{Stack, TestWorker, eventually};
+use tokio::sync::Notify;
+
+/// A server with one space and a Feishu channel bound to `chats`; the long connection is up.
+async fn channel_stack(chats: &[&str]) -> (Stack, FakeFeishu, support::Space, String) {
+    let feishu = FakeFeishu::start().await;
+    let stack = Stack::start_with_feishu(feishu.base_url()).await;
+    let space = stack.space().await;
+    let channel = stack
+        .console
+        .post(
+            "/api/channels",
+            json!({"type": "feishu", "name": "bot", "appId": APP_ID, "appSecret": "shh",
+                "spaceId": space.id, "allowedOpenIds": [], "boundChatIds": chats}),
+        )
+        .await;
+    feishu.connected().await;
+    let channel_id = channel["id"].as_str().unwrap().to_owned();
+    (stack, feishu, space, channel_id)
+}
+
+mod private_chat {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_message_becomes_a_turn_and_its_answer_streams_into_a_card() {
+        let (stack, feishu, space, _) = channel_stack(&[]).await;
+        let models = ScriptedModels::new(vec![reply(vec![text("hello feishu")])]);
+        let worker = TestWorker::start(
+            format!("ws://{}", stack.addr()),
+            &space.token,
+            models.provider(),
+        );
+        worker.connected().await;
+
+        feishu.say(&Say::dm("om_1", "hi there")).await;
+
+        eventually("the answer card to settle", || async {
+            feishu
+                .cards()
+                .values()
+                .any(|card| card.streaming_off && card.text().contains("hello feishu"))
+        })
+        .await;
+        let replies = feishu.card_replies();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].1, "om_1");
+        assert_eq!(replies[0].2["reply_in_thread"], false);
+        let card = &feishu.cards()[&replies[0].0];
+        assert!(!card.has_stop_button());
+        assert!(card.sequences.windows(2).all(|pair| pair[0] < pair[1]));
+        // The prompt carries who said it and where.
+        let prompt = format!("{:?}", models.seen.lock().unwrap()[0]);
+        assert!(prompt.contains("User ou_user"), "{prompt}");
+        assert!(prompt.contains("hi there"), "{prompt}");
+        worker.stop().await;
+    }
+
+    #[tokio::test]
+    async fn the_same_message_delivered_twice_runs_once() {
+        let (stack, feishu, space, _) = channel_stack(&[]).await;
+        let models = ScriptedModels::new(vec![]);
+        let worker = TestWorker::start(
+            format!("ws://{}", stack.addr()),
+            &space.token,
+            models.provider(),
+        );
+        worker.connected().await;
+
+        feishu.say(&Say::dm("om_1", "once")).await;
+        feishu.say(&Say::dm("om_1", "once")).await;
+        eventually("the card to settle", || async {
+            feishu.cards().values().any(|card| card.streaming_off)
+        })
+        .await;
+
+        assert_eq!(models.seen.lock().unwrap().len(), 1);
+        assert_eq!(feishu.card_replies().len(), 1);
+        worker.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_message_with_no_worker_online_is_queued_and_the_chat_is_told() {
+        let (stack, feishu, space, _) = channel_stack(&[]).await;
+
+        feishu.say(&Say::dm("om_1", "anyone?")).await;
+        eventually("the notice", || async {
+            feishu
+                .reply_texts()
+                .iter()
+                .any(|text| text.contains("没有在线的 worker"))
+        })
+        .await;
+
+        let models = ScriptedModels::new(vec![reply(vec![text("late answer")])]);
+        let worker = TestWorker::start(
+            format!("ws://{}", stack.addr()),
+            &space.token,
+            models.provider(),
+        );
+        eventually("the queued message to be answered", || async {
+            feishu
+                .cards()
+                .values()
+                .any(|card| card.streaming_off && card.text().contains("late answer"))
+        })
+        .await;
+        worker.stop().await;
+    }
+
+    #[tokio::test]
+    async fn new_ends_the_context_and_the_next_message_starts_clean() {
+        let (stack, feishu, space, _) = channel_stack(&[]).await;
+        let models = ScriptedModels::new(vec![]);
+        let worker = TestWorker::start(
+            format!("ws://{}", stack.addr()),
+            &space.token,
+            models.provider(),
+        );
+        worker.connected().await;
+
+        feishu.say(&Say::dm("om_1", "remember the number 42")).await;
+        eventually("the first answer", || async {
+            feishu.cards().values().any(|card| card.streaming_off)
+        })
+        .await;
+        feishu.say(&Say::dm("om_2", "/new")).await;
+        eventually("the confirmation", || async {
+            feishu
+                .reply_texts()
+                .iter()
+                .any(|text| text.contains("已关闭当前会话"))
+        })
+        .await;
+        feishu.say(&Say::dm("om_3", "what number?")).await;
+        eventually("the second answer", || async {
+            feishu.card_replies().len() == 2
+        })
+        .await;
+
+        let second = format!("{:?}", models.seen.lock().unwrap()[1]);
+        assert!(
+            !second.contains("42"),
+            "the new session still sees the old one: {second}"
+        );
+        worker.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_type_nobody_can_read_gets_a_notice_instead_of_a_turn() {
+        let (_stack, feishu, _space, _) = channel_stack(&[]).await;
+        let mut sticker = Say::dm("om_1", "");
+        sticker.message_type = "sticker";
+        sticker.content = Some("{}".to_owned());
+        feishu.say(&sticker).await;
+        eventually("the notice", || async {
+            feishu
+                .reply_texts()
+                .iter()
+                .any(|text| text.contains("暂不支持「sticker」"))
+        })
+        .await;
+    }
+}
+
+mod group_chat {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_mention_opens_a_thread_whose_first_card_is_the_answer() {
+        let (stack, feishu, space, _) = channel_stack(&["oc_group"]).await;
+        let models = ScriptedModels::new(vec![reply(vec![text("thread answer")])]);
+        let worker = TestWorker::start(
+            format!("ws://{}", stack.addr()),
+            &space.token,
+            models.provider(),
+        );
+        worker.connected().await;
+
+        feishu
+            .say(&Say::mention("om_g1", "oc_group", "summarize"))
+            .await;
+
+        eventually("the thread card to carry the answer", || async {
+            feishu
+                .cards()
+                .values()
+                .any(|card| card.streaming_off && card.text().contains("thread answer"))
+        })
+        .await;
+        // One card in the chat: the "processing" card that opened the thread became the answer.
+        let replies = feishu.card_replies();
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0].1, "om_g1");
+        assert_eq!(replies[0].2["reply_in_thread"], true);
+        // The mention itself is not in the prompt.
+        let prompt = format!("{:?}", models.seen.lock().unwrap()[0]);
+        assert!(
+            prompt.contains("summarize") && !prompt.contains("@Meepo"),
+            "{prompt}"
+        );
+        worker.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_group_that_is_not_bound_is_ignored() {
+        let (_stack, feishu, _space, _) = channel_stack(&["oc_other"]).await;
+        feishu
+            .say(&Say::mention("om_g1", "oc_group", "hello"))
+            .await;
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        assert!(feishu.replies().is_empty());
+        assert!(feishu.cards().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_in_the_thread_needs_no_mention() {
+        let (stack, feishu, space, _) = channel_stack(&["oc_group"]).await;
+        let models = ScriptedModels::new(vec![
+            reply(vec![text("first")]),
+            reply(vec![text("second")]),
+        ]);
+        let worker = TestWorker::start(
+            format!("ws://{}", stack.addr()),
+            &space.token,
+            models.provider(),
+        );
+        worker.connected().await;
+
+        feishu
+            .say(&Say::mention("om_g1", "oc_group", "start"))
+            .await;
+        eventually("the first answer", || async {
+            feishu.cards().values().any(|card| card.streaming_off)
+        })
+        .await;
+        let mut follow_up = Say::mention("om_g2", "oc_group", "and then");
+        follow_up.mention_bot = false;
+        follow_up.thread_id = Some("omt_om_g1");
+        feishu.say(&follow_up).await;
+
+        eventually("the follow-up answer", || async {
+            feishu
+                .cards()
+                .values()
+                .any(|card| card.streaming_off && card.text().contains("second"))
+        })
+        .await;
+        worker.stop().await;
+    }
+}
+
+mod stop_button {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_person_who_asked_can_stop_the_run_and_others_cannot() {
+        let (stack, feishu, space, _) = channel_stack(&[]).await;
+        let gate = Arc::new(Notify::new());
+        let models = ScriptedModels::new(vec![gated(&gate, vec![text("never shown")])]);
+        let worker = TestWorker::start(
+            format!("ws://{}", stack.addr()),
+            &space.token,
+            models.provider(),
+        );
+        worker.connected().await;
+
+        feishu.say(&Say::dm("om_1", "long task")).await;
+        eventually("the run to start", || async {
+            models.seen.lock().unwrap().len() == 1
+        })
+        .await;
+        let sessions = stack
+            .console
+            .get(&format!("/api/sessions?spaceId={}", space.id))
+            .await;
+        let run_id = {
+            let session = sessions
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|session| session["channelId"].is_string())
+                .unwrap();
+            let transcript = stack
+                .console
+                .transcript(session["id"].as_str().unwrap())
+                .await;
+            transcript
+                .iter()
+                .find_map(|event| event["runId"].as_str().map(str::to_owned))
+                .unwrap()
+        };
+
+        feishu.press_stop(&run_id, "ou_stranger").await;
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert_eq!(stack.console.status(&run_id).await, "running");
+
+        feishu.press_stop(&run_id, "ou_user").await;
+        stack.console.wait_for_status(&run_id, "failed").await;
+        eventually("the card to say it stopped", || async {
+            feishu
+                .cards()
+                .values()
+                .any(|card| card.streaming_off && card.text().contains("已停止"))
+        })
+        .await;
+        worker.stop().await;
+    }
+}

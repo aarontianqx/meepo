@@ -1,0 +1,171 @@
+//! The `bash` tool: one shell command in the task directory, its output cut to the tail.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use meepo_agent::{Tool, ToolOutput, ToolSpec};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use crate::call::{Outcome, into_output, parse_args};
+use crate::output_tail::{OutputTail, Snapshot};
+use crate::shell_process::{Finished, Invocation, run};
+use crate::truncate::{Limit, MAX_BYTES, MAX_LINES, format_size};
+use crate::workspace::Workspace;
+
+/// Longest timeout a timer can hold, in milliseconds.
+const MAX_TIMEOUT_MS: f64 = 2_147_483_647.0;
+
+/// Runs shell commands.
+pub struct BashTool {
+    workspace: Workspace,
+    env: Vec<(String, String)>,
+}
+
+impl BashTool {
+    /// `env` is set on top of the worker's environment, which loses its `MEEPO_*` variables.
+    pub fn new(workspace: Workspace, env: Vec<(String, String)>) -> Self {
+        Self { workspace, env }
+    }
+}
+
+#[derive(Deserialize)]
+struct Args {
+    command: String,
+    timeout: Option<f64>,
+}
+
+#[async_trait]
+impl Tool for BashTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "bash".to_owned(),
+            description: format!(
+                "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last {MAX_LINES} lines or {}KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+                MAX_BYTES / 1024
+            ),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "Shell command to execute"},
+                    "timeout": {"type": "number", "description": "Timeout in seconds (optional, no default timeout)"},
+                },
+                "required": ["command"],
+            }),
+        }
+    }
+
+    async fn call(&self, _call_id: &str, args: Value, cancel: CancellationToken) -> ToolOutput {
+        into_output(self.execute(args, cancel).await)
+    }
+}
+
+impl BashTool {
+    async fn execute(&self, args: Value, cancel: CancellationToken) -> Outcome {
+        let Args { command, timeout } = parse_args(args)?;
+        let limit = timeout.map(timeout_of).transpose()?;
+        if cancel.is_cancelled() {
+            return Err("aborted".to_owned());
+        }
+        let mut output = OutputTail::new(self.workspace.root());
+        let finished = run(
+            Invocation {
+                command: &command,
+                cwd: self.workspace.root(),
+                env: &self.env,
+                timeout: limit,
+            },
+            &cancel,
+            |data| output.append(data),
+        )
+        .await?;
+        let snapshot = output.snapshot();
+        match finished {
+            Finished::Exited(code) => {
+                let text = display(&snapshot, "(no output)");
+                if code == 0 {
+                    Ok(text)
+                } else {
+                    Err(with_status(
+                        &text,
+                        &format!("Command exited with code {code}"),
+                    ))
+                }
+            }
+            Finished::Aborted => Err(with_status(&display(&snapshot, ""), "Command aborted")),
+            Finished::TimedOut { shell_exit } => {
+                let seconds = timeout.unwrap_or_default();
+                let mut status = format!("Command timed out after {seconds} seconds");
+                if let Some(exit) = shell_exit {
+                    status.push_str(&format!(
+                        ". The shell exited with code {} after {} seconds, but background processes it started kept writing output until the timeout.",
+                        exit.code, exit.after_seconds
+                    ));
+                }
+                Err(with_status(&display(&snapshot, ""), &status))
+            }
+        }
+    }
+}
+
+fn timeout_of(seconds: f64) -> Result<Duration, String> {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return Err("Invalid timeout: must be a finite number of seconds".to_owned());
+    }
+    if seconds * 1000.0 > MAX_TIMEOUT_MS {
+        return Err(format!(
+            "Invalid timeout: maximum is {} seconds",
+            MAX_TIMEOUT_MS / 1000.0
+        ));
+    }
+    Ok(Duration::from_secs_f64(seconds))
+}
+
+/// The output as the model sees it, with a notice when only its tail is shown.
+fn display(snapshot: &Snapshot, when_empty: &str) -> String {
+    let truncation = &snapshot.truncation;
+    let mut text = if truncation.content.is_empty() {
+        when_empty.to_owned()
+    } else {
+        truncation.content.clone()
+    };
+    let Some(limit) = truncation.truncated_by else {
+        return text;
+    };
+    let full = snapshot.full_output.as_ref().map_or_else(
+        || "unavailable".to_owned(),
+        |path| path.display().to_string(),
+    );
+    let first = truncation.total_lines - truncation.output_lines + 1;
+    let last = truncation.total_lines;
+    let notice = if truncation.last_line_partial {
+        format!(
+            "[Showing last {} of line {last} (line is {}). Full output: {full}]",
+            format_size(truncation.output_bytes),
+            format_size(snapshot.last_line_bytes),
+        )
+    } else if limit == Limit::Lines {
+        format!(
+            "[Showing lines {first}-{last} of {}. Full output: {full}]",
+            truncation.total_lines
+        )
+    } else {
+        format!(
+            "[Showing lines {first}-{last} of {} ({} limit). Full output: {full}]",
+            truncation.total_lines,
+            format_size(MAX_BYTES)
+        )
+    };
+    text.push_str("\n\n");
+    text.push_str(&notice);
+    text
+}
+
+fn with_status(text: &str, status: &str) -> String {
+    if text.is_empty() {
+        status.to_owned()
+    } else {
+        format!("{text}\n\n{status}")
+    }
+}

@@ -1,0 +1,93 @@
+//! The console REST API and its live stream. Each concern has its own file; this one assembles
+//! the routes and resolves who is calling.
+
+mod admin;
+mod memory;
+mod people;
+mod sessions;
+mod spaces;
+pub(crate) mod stream;
+mod tickets;
+
+use std::sync::Arc;
+
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, header};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use axum::routing::{any, get};
+use axum::{Json, Router};
+use meepo_core::DomainError;
+use meepo_server_domain::Credentials;
+use serde_json::{Value, json};
+
+use crate::error::ApiError;
+use crate::state::AppState;
+
+pub fn routes(state: Arc<AppState>) -> Router {
+    let api = Router::new()
+        .route("/api/me", get(me))
+        .merge(spaces::routes())
+        .merge(people::routes())
+        .merge(sessions::routes())
+        .merge(memory::routes())
+        .merge(admin::routes())
+        .merge(tickets::routes())
+        .route("/api/{*rest}", any(unknown_route))
+        .layer(middleware::from_fn_with_state(state.clone(), identify));
+    Router::new()
+        .route("/healthz", get(healthz))
+        .merge(tickets::ingress())
+        .merge(api)
+        .merge(stream::routes())
+        .with_state(state)
+}
+
+/// Resolves the caller once; handlers read the identity from the request extensions.
+async fn identify(
+    State(state): State<Arc<AppState>>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let credentials = credentials_of(request.headers());
+    let identity = state.authenticator.authenticate(&credentials).await?;
+    request.extensions_mut().insert(identity);
+    Ok(next.run(request).await)
+}
+
+pub(super) fn credentials_of(headers: &HeaderMap) -> Credentials {
+    let text = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    Credentials {
+        bearer: text(header::AUTHORIZATION.as_str())
+            .and_then(|value| value.strip_prefix("Bearer ").map(|t| t.trim().to_owned())),
+        user_id: text("x-meepo-user-id"),
+        user_name: text("x-meepo-user-name"),
+    }
+}
+
+async fn healthz(State(state): State<Arc<AppState>>) -> Json<Value> {
+    json!({
+        "status": "ok",
+        "uptimeSeconds": state.started.elapsed().as_secs(),
+        "timestamp": state.clock.now_ms(),
+    })
+    .into()
+}
+
+async fn me(
+    State(state): State<Arc<AppState>>,
+    axum::Extension(who): axum::Extension<meepo_server_domain::Identity>,
+) -> Json<meepo_server_domain::Me> {
+    Json(state.console.me(&who))
+}
+
+async fn unknown_route() -> ApiError {
+    ApiError(DomainError::NotFound("route".to_owned()))
+}

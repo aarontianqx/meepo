@@ -234,6 +234,10 @@ export interface Run {
     | { kind: 'ticket'; ticketId: string }
     | { kind: 'turn'; turnRef: { sessionId: string; sourceId: string } };
   attempt: number;
+  /** Raised each time the run is handed out again before it started; sent by the Rust server. */
+  dispatchEpoch?: number;
+  /** Highest durable event sequence of the run; sent by the Rust server. */
+  ackedSeq?: number;
   leaseExpiresAt?: number;
   terminalReason?: string;
   lastClientSeq?: number;

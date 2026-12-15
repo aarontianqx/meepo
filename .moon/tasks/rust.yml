@@ -1,0 +1,50 @@
+# Shared tasks for all Rust crates. The compiler comes from rust-toolchain.toml via rustup, so
+# Moon does not manage a Rust toolchain itself.
+# https://moonrepo.dev/docs/config/tasks
+
+inheritedBy:
+  languages: ['rust']
+
+tasks:
+  build:
+    command: 'cargo build --manifest-path $projectRoot/Cargo.toml'
+    toolchains: ['system']
+    inputs:
+      - 'src/**/*'
+      - 'Cargo.toml'
+      - '/Cargo.lock'
+      - '/Cargo.toml'
+
+  format-check:
+    command: 'cargo fmt --manifest-path $projectRoot/Cargo.toml --check'
+    toolchains: ['system']
+    inputs:
+      - '**/*.rs'
+      - '/rustfmt.toml'
+
+  format:
+    command: 'cargo fmt --manifest-path $projectRoot/Cargo.toml'
+    toolchains: ['system']
+    inputs:
+      - '**/*.rs'
+      - '/rustfmt.toml'
+
+  lint:
+    script: 'cargo fmt --manifest-path $projectRoot/Cargo.toml --check && cargo clippy --manifest-path $projectRoot/Cargo.toml --all-targets -- -D warnings'
+    toolchains: ['system']
+    inputs:
+      - '**/*'
+      - '/Cargo.lock'
+      - '/Cargo.toml'
+      - '/clippy.toml'
+      - '/rustfmt.toml'
+
+  # No typecheck task: clippy compiles every target, which covers it.
+
+  test:
+    command: 'cargo test --manifest-path $projectRoot/Cargo.toml'
+    toolchains: ['system']
+    inputs:
+      - '**/*'
+      - '/Cargo.lock'
+      - '/Cargo.toml'

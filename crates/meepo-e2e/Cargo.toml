@@ -1,0 +1,42 @@
+[package]
+name = "meepo-e2e"
+description = "End-to-end and fault-injection tests of the server and worker over real sockets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mcp-fixture"
+path = "src/mcp_fixture.rs"
+test = false
+
+[dependencies]
+anyhow.workspace = true
+rmcp = { workspace = true, features = ["server", "transport-io"] }
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+futures.workspace = true
+image.workspace = true
+meepo-agent.workspace = true
+meepo-core.workspace = true
+meepo-feishu.workspace = true
+meepo-protocol.workspace = true
+meepo-server.workspace = true
+meepo-worker.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+
+[lints]
+workspace = true

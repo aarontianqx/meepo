@@ -1,0 +1,4 @@
+# Applied to `cargo test` and `cargo run`. The worker's bash tool must not pass `MEEPO_*` variables
+# on to commands; this one gives its test something to find.
+[env]
+MEEPO_TEST_SECRET = "must-not-reach-commands"

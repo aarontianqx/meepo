@@ -1,0 +1,120 @@
+//! Chat events the server accepted and did not finish handling survive a restart.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::path::Path;
+
+use support::chat::{Chat, chat, prompt};
+use support::feishu::{Say, message_event};
+use support::models::{ScriptedModels, reply, text};
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Stores `event` in the channel's inbox as if the server had died right after acknowledging it.
+fn leave_in_inbox(db: &Path, channel_id: &str, message_id: &str, event: &str, received_at: i64) {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.execute(
+        "INSERT INTO inbound_inbox (channel_id, message_id, event, received_at) \
+         VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![channel_id, message_id, event, received_at],
+    )
+    .unwrap();
+}
+
+fn inbox_rows(db: &Path) -> i64 {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.query_row("SELECT COUNT(*) FROM inbound_inbox", [], |row| row.get(0))
+        .unwrap()
+}
+
+async fn channel_id(chat: &Chat) -> String {
+    let channels = chat.stack.console.get("/api/channels").await;
+    channels[0]["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_left_by_a_crash_is_answered_after_the_restart() {
+    let chat = chat(&[]).await;
+    let channel = channel_id(&chat).await;
+    let Chat {
+        stack,
+        feishu,
+        space,
+    } = chat;
+    let event = message_event(&Say::dm("om_crash", "are you there?")).to_string();
+
+    feishu.forget_connection();
+    let stack = stack
+        .restart_after(|db| leave_in_inbox(db, &channel, "om_crash", &event, 1_000_000))
+        .await;
+    feishu.connected().await;
+
+    let models = ScriptedModels::new(vec![reply(vec![text("yes, still here")])]);
+    let worker = support::TestWorker::start(
+        format!("ws://{}", stack.addr()),
+        &space.token,
+        models.provider(),
+    );
+    support::eventually("the replayed message to be answered", || async {
+        feishu
+            .cards()
+            .values()
+            .any(|card| card.streaming_off && card.text().contains("yes, still here"))
+    })
+    .await;
+    assert!(prompt(&models, 0).contains("are you there?"));
+    worker.stop().await;
+
+    // Handled: nothing is left to replay on the next start.
+    feishu.forget_connection();
+    stack
+        .restart_after(|db| assert_eq!(inbox_rows(db), 0))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_too_old_to_replay_is_dropped() {
+    let chat = chat(&[]).await;
+    let channel = channel_id(&chat).await;
+    let Chat { stack, feishu, .. } = chat;
+    let event = message_event(&Say::dm("om_old", "ancient")).to_string();
+
+    feishu.forget_connection();
+    let stack = stack
+        .restart_after(|db| leave_in_inbox(db, &channel, "om_old", &event, 1_000_000 - 2 * DAY_MS))
+        .await;
+    feishu.connected().await;
+    feishu.forget_connection();
+    stack
+        .restart_after(|db| assert_eq!(inbox_rows(db), 0))
+        .await;
+    assert!(feishu.cards().is_empty(), "nothing was answered");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_handled_live_leaves_nothing_behind() {
+    let Chat {
+        stack,
+        feishu,
+        space,
+    } = chat(&[]).await;
+    let models = ScriptedModels::new(vec![reply(vec![text("hello")])]);
+    let worker = support::TestWorker::start(
+        format!("ws://{}", stack.addr()),
+        &space.token,
+        models.provider(),
+    );
+    worker.connected().await;
+    feishu.say(&Say::dm("om_live", "hi")).await;
+    support::eventually("the answer to settle", || async {
+        feishu.cards().values().any(|card| card.streaming_off)
+    })
+    .await;
+    worker.stop().await;
+
+    feishu.forget_connection();
+    stack
+        .restart_after(|db| assert_eq!(inbox_rows(db), 0))
+        .await;
+}

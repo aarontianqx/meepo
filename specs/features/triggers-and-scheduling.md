@@ -50,18 +50,18 @@ _Rationale: Unifying reminders, cron wakeups, interactive chat turns, and async 
 
 Every dispatch of a Turn or Ticket creates a `Run`:
 
-| From                                | Event / Transition                                       | To           | `terminalReason` & Notes                                                                        |
-| ----------------------------------- | -------------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------------- |
-| `queued`                            | Sent to online worker (`turn.dispatch` / `TxMergeQueue`) | `dispatched` | `leaseExpiresAt` armed (`now + 45s`)                                                            |
-| `queued`                            | Absorbed into earlier queued turn before/during flush    | `merged`     | `mergedIntoRunId` points to surviving `Run`                                                     |
-| `queued`                            | `if_idle` turn arrives while session is busy             | `dropped`    | Reserved delivery mode                                                                          |
-| `dispatched`                        | Worker emits `run_started` (`TxAppend`)                  | `running`    | `startedAt` set                                                                                 |
-| `dispatched`                        | Lease expires or reconcile misses turn before start      | `failed`     | `worker_lost` (tickets may spawn a new `Run` on next attempt)                                   |
-| `running`                           | Worker emits `run_completed`                             | `completed`  | `usage` and `resultSummary` persisted                                                           |
-| `running`                           | Worker emits `run_failed` (model/tool error, timeout)    | `failed`     | `error`, `timeout`, `aborted`, or `interrupted`                                                 |
-| `running`                           | Heartbeat lease expires (`TxExpire`)                     | `failed`     | `lease_lost`                                                                                    |
-| `queued` / `dispatched` / `running` | Session Stop, `/new`, session close, or `main` rebind    | `failed`     | `interrupted` (`TxRebind` migrates never-started queued/dispatched `main` inputs to new worker) |
-| `queued` / `dispatched` / `running` | Ticket cancelled (`POST /api/tickets/:id/cancel`)        | `failed`     | `cancelled`                                                                                     |
+| From                                | Event / Transition                                                | To           | `terminalReason` & Notes                                                                        |
+| ----------------------------------- | ----------------------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------------- |
+| `queued`                            | Claimed by its worker and sent as `run.dispatch` (`TxMergeQueue`) | `dispatched` | `leaseExpiresAt` armed (`now + 45s`)                                                            |
+| `queued`                            | Absorbed into earlier queued turn before/during flush             | `merged`     | `mergedIntoRunId` points to surviving `Run`                                                     |
+| `queued`                            | `if_idle` turn arrives while session is busy                      | `dropped`    | Reserved delivery mode                                                                          |
+| `dispatched`                        | Worker emits `run_started` (`TxAppend`)                           | `running`    | `startedAt` set                                                                                 |
+| `dispatched`                        | Lease expires or reconcile misses turn before start               | `failed`     | `worker_lost` (tickets may spawn a new `Run` on next attempt)                                   |
+| `running`                           | Worker emits `run_completed`                                      | `completed`  | `usage` and `resultSummary` persisted                                                           |
+| `running`                           | Worker emits `run_failed` (model/tool error, timeout)             | `failed`     | `error`, `timeout`, `aborted`, or `interrupted`                                                 |
+| `running`                           | Heartbeat lease expires (`TxExpire`)                              | `failed`     | `lease_lost`                                                                                    |
+| `queued` / `dispatched` / `running` | Session Stop, `/new`, session close, or `main` rebind             | `failed`     | `interrupted` (`TxRebind` migrates never-started queued/dispatched `main` inputs to new worker) |
+| `queued` / `dispatched` / `running` | Ticket cancelled (`POST /api/tickets/:id/cancel`)                 | `failed`     | `cancelled`                                                                                     |
 
 `completed`, `failed`, `merged`, and `dropped` are terminal; late events on terminal runs are rejected.
 
@@ -73,4 +73,4 @@ Interactive sessions expose four server-backed orchestration tools (withheld fro
 - **`TicketCreate`**: Creates an independent `Ticket` immediately (when `timing` is omitted) or registers a `create_ticket` `Schedule` (when `timing` is provided), linking `originSessionId` back to the calling session for completion receipts.
 
 **Decision boundary — Context Continuity, Not Timing**:
-Whether work runs now or on a schedule does _not_ choose the tool; **context dependency** does. If an agent that has never seen the current conversation can execute the task from a self-contained `objective` + `contextSummary` (such as daily health checks, standalone PR tasks, or batch audits), `TicketCreate` is appropriate. If the followup relies on ongoing dialogue history, conversational pronouns, or uncommitted files inside `<sessionsDir>/<sessionId>`, `CronCreate` (`resume_session`) is required.
+Whether work runs now or on a schedule does _not_ choose the tool; **context dependency** does. If an agent that has never seen the current conversation can execute the task from a self-contained `objective` + `contextSummary` (such as daily health checks, standalone PR tasks, or batch audits), `TicketCreate` is appropriate. If the followup relies on ongoing dialogue history, conversational pronouns, or uncommitted files inside `<dataDir>/sessions/<sessionId>`, `CronCreate` (`resume_session`) is required.

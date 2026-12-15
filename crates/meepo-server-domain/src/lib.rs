@@ -1,0 +1,93 @@
+//! Control-plane domain: the rules that decide who may append events to a run and when, the
+//! ports the adapters implement, and the services the transports call.
+//!
+//! This crate depends on neither a web framework nor a database; `Cargo.toml` is the enforcement.
+
+mod auth;
+mod chat_context;
+mod console;
+mod cron;
+mod dispatch;
+mod housekeeping;
+mod im;
+mod im_send;
+mod limits;
+mod link;
+mod media;
+mod memory;
+mod memory_tools;
+mod orchestration;
+mod platform;
+mod ports;
+mod prompt;
+mod questions;
+mod registry;
+mod rules;
+mod schedule_rules;
+mod scheduler;
+mod server_tools;
+mod ticket_rules;
+mod webhook;
+mod worker_api;
+
+pub use auth::{
+    Authenticator, Credentials, Identity, WEBHOOK_TOKEN_PREFIX, generate_token,
+    generate_webhook_token, hash_token,
+};
+pub use chat_context::{
+    ContextKind, HistoryMessage, MAIN_STREAM_MESSAGES, MAIN_STREAM_WINDOW_MS, MESSAGE_CHARS,
+    MainStreamContext, MainStreamMessage, StoredHistory, after_last_reset, bot_author_name,
+    compose_prompt, history_message, history_note, main_stream_note, render_context,
+    select_main_stream_context, shorten,
+};
+pub use console::{ConsoleApi, IssuedEnrollment, Me, PostedTurn, SpaceView};
+pub use housekeeping::Housekeeping;
+pub use im::{
+    ChatType, Decision, Dispatch, GROUP_MAIN_SUB_ID, ImService, InboundMessage, Placement, Routing,
+    ThreadRef, decide,
+};
+pub use im_send::ImSend;
+pub use limits::SlidingLimit;
+pub use link::{LiveBus, LiveDelta, LiveKind, WorkerLink};
+pub use media::{MediaRequest, MediaService};
+pub use memory::{MEMORY_MAX_ENTRIES, MemoryService, MemoryWindow, MemoryWriteInput, ReadWindow};
+pub use orchestration::{Orchestration, orchestration_tools};
+pub use platform::{
+    CardTarget, ChatPlatform, MEDIA_MAX_BYTES, Media, Platforms, PostTarget, PostedCard,
+};
+pub use ports::{
+    AbortOutcome, BotPost, CardRecord, Channel, ChannelCredentials, ChannelInput, ChannelKind,
+    ChannelPatch, ChannelStore, ChatMessage, ChatTurn, ClaimedRun, Effect, EnrollmentStore,
+    ExpiredOutcome, ExpiredRun, Fallout, Fire, Fired, FrozenIdentity, HistoryEntry, ImStore,
+    Interrupted, IssueEnrollment, LiveRun, MemberStore, MemoryStore, MemoryWrite, NewCompaction,
+    NewSchedule, NewSpace, NewTicket, OpenWindow, OutboundStore, PromptOrigin, PromptSource,
+    QuestionEffects, QuestionStore, Reconciled, RegistryStore, Resolution, RunContext,
+    ScheduleStore, SessionItem, SessionRef, SessionStore, SettingsStore, SpaceStore, SpaceUpdate,
+    SpaceUsage, Store, StoredCompaction, TicketAttempt, TicketBrief, TicketStore, TranscriptPage,
+    Turn, TurnBrief, TurnCursor, WebhookKey, WebhookStore, WorkerGrant, WorkerInfo, WorkerStore,
+};
+pub use prompt::{Window, render_base};
+pub use questions::{
+    AnswerInput, AnswerOutcome, AskUserQuestion, MAX_OTHER_CHARS, QuestionService, Rejection,
+    Selection,
+};
+pub use registry::{
+    Capabilities, ModelChoice, ModelInput, ModelOption, ProviderInput, ProviderView,
+    merge_capabilities, suggest_capabilities, validate_model_ids, validate_provider,
+};
+pub use rules::{
+    AppendPlan, check_owner, normalize_channel, normalize_channel_patch, normalize_name,
+    normalize_new_space, normalize_space_update, normalize_tags, plan_append,
+    validate_message_text,
+};
+pub use schedule_rules::{
+    due_fire, next_fire_at, normalize_action, normalize_timing, schedule_fire_text,
+};
+pub use scheduler::{ScheduleService, TickReport};
+pub use server_tools::{ServerTool, ServerTools};
+pub use ticket_rules::{
+    Retry, derived_title, is_reported, normalize_new_ticket, receipt_text, retry_decision,
+    validate_idempotency_key, webhook_fingerprint,
+};
+pub use webhook::{WebhookAuth, WebhookService, WebhookTicket};
+pub use worker_api::WorkerApi;

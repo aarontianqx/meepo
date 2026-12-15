@@ -3,7 +3,15 @@ import path from 'node:path';
 
 const ROOT = process.cwd();
 const EVERGREEN_DIRS = ['specs/architecture', 'specs/features', 'specs/testing'];
-const IGNORED_DIRS = new Set(['.git', 'node_modules', '.moon', 'dist', 'build', 'coverage']);
+const IGNORED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  '.moon',
+  'dist',
+  'build',
+  'coverage',
+  'target',
+]);
 
 function slugify(heading) {
   return heading

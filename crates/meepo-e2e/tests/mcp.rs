@@ -1,0 +1,217 @@
+//! The worker's MCP host over real processes: tools, environment, idempotency keys and reload.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use meepo_worker::{LiveConfig, WorkerFile, settings_of, watch_config};
+use serde_json::{Value, json};
+use support::models::{ScriptedModels, call, reply, text};
+use support::{Stack, TestWorker, eventually};
+use tokio_util::sync::CancellationToken;
+
+const FIXTURE: &str = env!("CARGO_BIN_EXE_mcp-fixture");
+const POLL: Duration = Duration::from_millis(50);
+
+/// A configuration file with the fixture server named `names`, all passing `FIXTURE_FLAG=on`.
+fn config_with(names: &[&str]) -> String {
+    names
+        .iter()
+        .map(|name| {
+            format!(
+                "[mcp.{name}]\ncommand = \"{FIXTURE}\"\n[mcp.{name}.env]\nFIXTURE_FLAG = \"on\"\n"
+            )
+        })
+        .collect()
+}
+
+/// A worker whose live settings come from, and follow, the file at `path`.
+fn start_worker(
+    stack: &Stack,
+    token: &str,
+    models: &Arc<ScriptedModels>,
+    path: &Path,
+) -> (TestWorker, CancellationToken) {
+    let file = WorkerFile::read(path).unwrap();
+    let live = tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(LiveConfig::connect(
+            settings_of(&file, None),
+            Duration::from_secs(3600),
+        ))
+    })
+    .unwrap();
+    let live = Arc::new(live);
+    let stop = CancellationToken::new();
+    tokio::spawn(watch_config(
+        live.clone(),
+        PathBuf::from(path),
+        None,
+        POLL,
+        stop.clone(),
+    ));
+    let worker = TestWorker::start_configured(
+        format!("ws://{}", stack.addr()),
+        token,
+        models.provider(),
+        |config| config.live = live,
+    );
+    (worker, stop)
+}
+
+fn results(events: &[Value]) -> Vec<String> {
+    events
+        .iter()
+        .filter(|event| event["event"]["type"] == "tool_result")
+        .map(|event| event["event"]["result"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_calls_mcp_tools_and_the_server_never_sees_worker_variables() {
+    let stack = Stack::start().await;
+    let space = stack.space().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("worker.toml");
+    std::fs::write(&path, config_with(&["fixture"])).unwrap();
+    let models = ScriptedModels::new(vec![
+        reply(vec![call(
+            "c1",
+            "mcp__fixture__echo",
+            json!({"text": "ping"}),
+        )]),
+        reply(vec![call("c2", "mcp__fixture__env", json!({}))]),
+        reply(vec![text("done")]),
+    ]);
+    let (worker, stop) = start_worker(&stack, &space.token, &models, &path);
+    worker.connected().await;
+
+    let run_id = stack.console.send(&space.session_id, "use the tools").await;
+    stack.console.wait_for_status(&run_id, "completed").await;
+
+    let results = results(&stack.console.events(&run_id).await);
+    assert!(results[0].contains("ping"), "{}", results[0]);
+    assert!(
+        results[1].contains("secret=absent flag=on"),
+        "{}",
+        results[1]
+    );
+    let system = models.systems.lock().unwrap()[0].clone();
+    assert!(system.contains("- mcp__fixture__echo: Returns the `text` argument."));
+    stop.cancel();
+    worker.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ticket_attempt_passes_its_idempotency_key_to_the_server() {
+    let stack = Stack::start().await;
+    let space = stack.space().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("worker.toml");
+    std::fs::write(&path, config_with(&["fixture"])).unwrap();
+    let models = ScriptedModels::new(vec![
+        reply(vec![call("c1", "mcp__fixture__key", json!({}))]),
+        reply(vec![text("all done")]),
+    ]);
+    let (worker, stop) = start_worker(&stack, &space.token, &models, &path);
+    worker.connected().await;
+
+    let created = stack
+        .console
+        .post(
+            "/api/tickets",
+            json!({"spaceId": space.id, "title": "t", "objective": "call the key tool"}),
+        )
+        .await;
+    let id = created["id"].as_str().unwrap().to_owned();
+    eventually("the ticket to complete", || async {
+        stack.console.get(&format!("/api/tickets/{id}")).await["status"] == "completed"
+    })
+    .await;
+
+    let attempts = stack.console.get(&format!("/api/tickets/{id}/runs")).await;
+    let key = attempts[0]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["type"] == "tool_result")
+        .unwrap()["payload"]["result"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(key.contains(&format!("{id}-1")), "{key}");
+    stop.cancel();
+    worker.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edited_file_reaches_new_sessions_while_a_session_in_use_keeps_its_tools() {
+    let stack = Stack::start().await;
+    let space = stack.space().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("worker.toml");
+    std::fs::write(&path, config_with(&["first"])).unwrap();
+    let models = ScriptedModels::new(vec![]);
+    let (worker, stop) = start_worker(&stack, &space.token, &models, &path);
+    worker.connected().await;
+
+    let run = stack.console.send(&space.session_id, "one").await;
+    stack.console.wait_for_status(&run, "completed").await;
+    assert!(models.systems.lock().unwrap()[0].contains("mcp__first__echo"));
+
+    // A file that adds a server that cannot start changes nothing.
+    std::fs::write(
+        &path,
+        format!(
+            "{}[mcp.broken]\ncommand = \"/nonexistent/meepo-test\"\n",
+            config_with(&["first"])
+        ),
+    )
+    .unwrap();
+    tokio::time::sleep(POLL * 8).await;
+
+    std::fs::write(&path, config_with(&["first", "second"])).unwrap();
+    // The reload is complete once a ticket, which always takes the latest, lists the new server.
+    eventually("the second server to be offered", || async {
+        let ticket = stack
+            .console
+            .post(
+                "/api/tickets",
+                json!({"spaceId": space.id, "title": "t", "objective": "look"}),
+            )
+            .await;
+        let id = ticket["id"].as_str().unwrap().to_owned();
+        eventually("the ticket to finish", || async {
+            stack.console.get(&format!("/api/tickets/{id}")).await["status"] == "completed"
+        })
+        .await;
+        models
+            .systems
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains("mcp__second__echo")
+    })
+    .await;
+
+    let warm = stack.console.send(&space.session_id, "two").await;
+    stack.console.wait_for_status(&warm, "completed").await;
+    let cold = stack.console.open_session(&space.id).await;
+    let cold = cold["id"].as_str().unwrap().to_owned();
+    let fresh = stack.console.send(&cold, "three").await;
+    stack.console.wait_for_status(&fresh, "completed").await;
+
+    let systems = models.systems.lock().unwrap().clone();
+    let warm_system = &systems[systems.len() - 2];
+    let cold_system = &systems[systems.len() - 1];
+    assert!(
+        !warm_system.contains("mcp__second__echo"),
+        "the session in use changed tools"
+    );
+    assert!(cold_system.contains("mcp__second__echo"));
+    stop.cancel();
+    worker.stop().await;
+}

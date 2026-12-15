@@ -1,0 +1,27 @@
+[package]
+name = "meepo-server-store"
+description = "SQLite adapter for the control plane: a single writer actor plus a read pool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+async-trait.workspace = true
+meepo-core.workspace = true
+meepo-protocol.workspace = true
+meepo-server-domain.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+tracing.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
