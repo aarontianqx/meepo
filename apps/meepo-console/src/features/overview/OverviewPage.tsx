@@ -1,12 +1,18 @@
 // Space landing page: what needs attention, what is running, and how to get set up.
 
-import type { Space, Ticket, WorkerNode } from '@meepo/core';
+import type {
+  ScheduleItem,
+  SessionItem,
+  SpaceUsage,
+  SpaceView,
+  Ticket,
+  WorkerNode,
+} from '../../api/contract.generated';
 import type { ReactNode } from 'react';
 
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { useQuery } from '../../api/query';
-import type { ScheduleItem, SessionItem, SpaceUsage } from '../../api/types';
 import { useSpace } from '../../app/context';
 import { spaceHref } from '../../app/router';
 import { compactNumber, oneLine } from '../../lib/format';
@@ -119,7 +125,7 @@ function SetupChecklist({
   sessions,
   workers,
 }: {
-  space: Space;
+  space: SpaceView;
   tickets: Ticket[];
   sessions: SessionItem[];
   workers: WorkerNode[];
@@ -204,7 +210,7 @@ function Attention({
   tickets,
   workers,
 }: {
-  space: Space;
+  space: SpaceView;
   tickets: Ticket[];
   workers: WorkerNode[];
 }): React.JSX.Element | null {
@@ -377,7 +383,7 @@ function RecentConversations({
   space,
   sessions,
 }: {
-  space: Space;
+  space: SpaceView;
   sessions: SessionItem[];
 }): React.JSX.Element {
   const recent = [...sessions].sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 5);
@@ -415,7 +421,13 @@ function RecentConversations({
   );
 }
 
-function RecentTickets({ space, tickets }: { space: Space; tickets: Ticket[] }): React.JSX.Element {
+function RecentTickets({
+  space,
+  tickets,
+}: {
+  space: SpaceView;
+  tickets: Ticket[];
+}): React.JSX.Element {
   const recent = [...tickets].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 5);
   return (
     <section className='card'>
@@ -454,7 +466,7 @@ function UpcomingSchedules({
   space,
   schedules,
 }: {
-  space: Space;
+  space: SpaceView;
   schedules: ScheduleItem[] | undefined;
 }): React.JSX.Element | null {
   const active = (schedules ?? [])

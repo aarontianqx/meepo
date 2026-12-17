@@ -1,8 +1,7 @@
-import type { WorkerNode } from '@meepo/core';
+import type { EnrollmentRecord, WorkerNode } from '../api/contract.generated';
 import { describe, expect, it } from 'vitest';
 
-import type { EnrollmentRecord } from '../api/types';
-import { reusableWorkers } from './workers';
+import { reusableWorkers, workerCommand } from './workers';
 
 const NOW = 1_000_000;
 
@@ -63,4 +62,16 @@ describe('reusableWorkers', () => {
       'a-offline',
     ]);
   });
+});
+
+it.each([
+  ['https:', 'wss'],
+  ['http:', 'ws'],
+])('starts the Rust worker from a %s console', (protocol, scheme) => {
+  const command = workerCommand({ protocol, host: 'server.example:8080' }, 'test-token');
+  expect(command.split('\\\n').map((line) => line.trim())).toEqual([
+    `MEEPO_SERVER_URL=${scheme}://server.example:8080`,
+    'MEEPO_WORKER_TOKEN=test-token',
+    'cargo run --release -p meepo-worker',
+  ]);
 });

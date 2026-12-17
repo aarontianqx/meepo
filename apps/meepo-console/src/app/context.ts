@@ -1,7 +1,5 @@
-import type { Space } from '@meepo/core';
+import type { Me, SpaceView } from '../api/contract.generated';
 import { createContext, useContext } from 'react';
-
-import type { Me } from '../api/types';
 
 const MeContext = createContext<Me | undefined>(undefined);
 export const MeProvider = MeContext.Provider;
@@ -13,11 +11,11 @@ export function useMe(): Me {
   return me;
 }
 
-const SpaceContext = createContext<Space | undefined>(undefined);
+const SpaceContext = createContext<SpaceView | undefined>(undefined);
 export const SpaceProvider = SpaceContext.Provider;
 
 /** The space the current route belongs to. */
-export function useSpace(): Space {
+export function useSpace(): SpaceView {
   const space = useContext(SpaceContext);
   if (!space) throw new Error('useSpace requires <SpaceProvider>');
   return space;

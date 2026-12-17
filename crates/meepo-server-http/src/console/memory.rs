@@ -8,7 +8,6 @@ use axum::{Extension, Json, Router};
 use meepo_core::{MemoryMetadata, MemorySearchHit};
 use meepo_server_domain::{Identity, MemoryWindow, MemoryWriteInput, ReadWindow};
 use serde::Deserialize;
-use serde_json::{Value, json};
 
 use crate::error::{ApiError, Body};
 use crate::state::AppState;
@@ -99,7 +98,7 @@ async fn delete(
     Extension(who): Extension<Identity>,
     Path(path): Path<String>,
     Query(p): Query<Params>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<super::response::DeleteMemoryResponse>, ApiError> {
     let expected = p.expected_revision.ok_or_else(|| {
         meepo_core::DomainError::Validation("expected_revision is required".to_owned())
     })?;
@@ -107,5 +106,8 @@ async fn delete(
         .console
         .memory_delete(&who, &p.space_id, &path, expected)
         .await?;
-    Ok(Json(json!({ "deleted": true, "revision": revision })))
+    Ok(Json(super::response::DeleteMemoryResponse {
+        deleted: true,
+        revision,
+    }))
 }

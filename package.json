@@ -8,7 +8,7 @@
     "check": "moon run :lint :typecheck :test && node scripts/check-specs.mjs && node scripts/gen-types.mjs --check",
     "gen:types": "node scripts/gen-types.mjs",
     "check:specs": "node scripts/check-specs.mjs",
-    "build": "moon run :build",
+    "build": "moon run meepo-console:build",
     "format": "moon run :format && prettier --write AGENTS.md README.md \"specs/**/*.md\" \"scripts/**/*.mjs\"",
     "lint": "moon run :lint",
     "typecheck": "moon run :typecheck",

@@ -1,9 +1,9 @@
+import type { Channel } from '../../api/contract.generated';
 import { useEffect, useState } from 'react';
 
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { invalidate, useQuery } from '../../api/query';
-import type { Channel } from '../../api/types';
 import { useMe, useSpace } from '../../app/context';
 import { Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';

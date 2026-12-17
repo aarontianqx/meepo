@@ -12,7 +12,6 @@ use meepo_server_domain::{
     ProviderView,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 use crate::error::{ApiError, Body};
 use crate::state::AppState;
@@ -56,9 +55,9 @@ async fn delete_provider(
     State(state): Shared,
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<super::response::DeleteResponse>, ApiError> {
     state.console.delete_provider(&who, &id).await?;
-    Ok(Json(json!({ "deleted": true })))
+    Ok(Json(super::response::DeleteResponse { deleted: true }))
 }
 
 async fn list_models(
@@ -85,13 +84,13 @@ async fn delete_model(
     State(state): Shared,
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<super::response::DeleteResponse>, ApiError> {
     state.console.delete_model(&who, &id).await?;
-    Ok(Json(json!({ "deleted": true })))
+    Ok(Json(super::response::DeleteResponse { deleted: true }))
 }
 
-#[derive(Serialize, Deserialize)]
-struct Instructions {
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
+pub(super) struct Instructions {
     instructions: String,
 }
 
@@ -144,7 +143,7 @@ async fn delete_channel(
     State(state): Shared,
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<super::response::DeleteResponse>, ApiError> {
     state.console.delete_channel(&who, &id).await?;
-    Ok(Json(json!({ "deleted": true })))
+    Ok(Json(super::response::DeleteResponse { deleted: true }))
 }

@@ -27,7 +27,7 @@ const MAP_DIRECTORIES_MAX: usize = 50;
 const MAP_CHARS_MAX: usize = 950;
 
 /// What a caller sends to create or change an entry; `path` comes from the URL or the tool.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct MemoryWriteInput {
     pub description: String,
     pub content: String,
@@ -39,7 +39,7 @@ pub struct MemoryWriteInput {
 }
 
 /// A slice of an entry's body, cut on character boundaries.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryWindow {
     #[serde(flatten)]

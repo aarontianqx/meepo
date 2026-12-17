@@ -34,9 +34,9 @@ W 编号保留用于关联[设计讨论](20260928-meepo-v2-design-brainstorm.md)
 
 自动化覆盖入口：
 
-- [SQLite 跨模块故障测试](../../apps/meepo-server/src/store/sqlite/__tests__/v2-acceptance.test.ts)：去重/重启、队列合并、租约/副作用、fire 原子性、换绑/reset、记忆/回执、历史恢复、手动与自动重试计时、完成/取消竞争及幂等回执。
-- [HTTP 组合测试](../../apps/meepo-server/src/transport/http/__tests__/authorization.test.ts)：空间/角色边界、webhook token、claimed/running 取消、权限及重复请求、abort 下发及终态拒绝、delivery 只允许 wait。
-- [ticket 存储测试](../../apps/meepo-server/src/store/sqlite/__tests__/ticket-sqlite.test.ts)：迁移与持久化；worker `agent/__tests__` 覆盖工具/slot/取消/模型/媒体/MCP。
+- SQLite 跨模块故障测试（原 TypeScript 实现）：去重/重启、队列合并、租约/副作用、fire 原子性、换绑/reset、记忆/回执、历史恢复、手动与自动重试计时、完成/取消竞争及幂等回执。
+- HTTP 组合测试（原 TypeScript 实现）：空间/角色边界、webhook token、claimed/running 取消、权限及重复请求、abort 下发及终态拒绝、delivery 只允许 wait。
+- ticket 存储测试（原 TypeScript 实现）：迁移与持久化；worker `agent/__tests__` 覆盖工具/slot/取消/模型/媒体/MCP。
 - Feishu transport 测试覆盖路由、回调授权、卡片序列/分页、输入去重与重试。CI 工作流已配置，未声称远端 CI 已运行。
 
 

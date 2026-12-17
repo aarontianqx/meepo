@@ -133,16 +133,6 @@ function Entry({ item }: { item: Exclude<TimelineItem, { kind: 'tool' }> }): Rea
           </div>
         </div>
       );
-    case 'setup':
-      return (
-        <details className='setup-row'>
-          <summary>
-            <Icon name='sparkles' size={13} /> Session started with the space prompt
-            <span className='faint'> · {clockTime(item.at)}</span>
-          </summary>
-          <pre>{item.prompt}</pre>
-        </details>
-      );
     case 'run':
       return (
         <div className={`run-line run-${item.outcome}`}>

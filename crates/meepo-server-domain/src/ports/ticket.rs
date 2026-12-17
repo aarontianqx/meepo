@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::space::Fallout;
 
 /// A request for a new ticket, as the console and the API send it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewTicket {
     pub space_id: String,
@@ -33,7 +33,7 @@ pub struct WebhookKey {
 }
 
 /// One execution attempt of a ticket with its recorded events, as the console reads it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize)]
 pub struct TicketAttempt {
     #[serde(flatten)]
     pub run: RunView,

@@ -1,4 +1,4 @@
-import type { Space } from '@meepo/core';
+import type { SpaceView } from '../api/contract.generated';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
 import { api } from '../api/endpoints';
@@ -17,7 +17,7 @@ export function SpaceSwitcher({
   section,
   onNavigate,
 }: {
-  current: Space | undefined;
+  current: SpaceView | undefined;
   section: SpaceSection;
   onNavigate: () => void;
 }): React.JSX.Element {

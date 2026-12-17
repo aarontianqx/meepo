@@ -1,9 +1,9 @@
 // Space list: entry point for users with several spaces, plus space creation.
 
-import type { Space } from '@meepo/core';
+import type { NewSpace, SpaceView } from '../../api/contract.generated';
 import { useEffect, useState } from 'react';
 
-import { api, type CreateSpaceInput } from '../../api/endpoints';
+import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { setQueryData, useQuery } from '../../api/query';
 import { useMe } from '../../app/context';
@@ -78,7 +78,7 @@ export function SpacesHome(): React.JSX.Element {
   );
 }
 
-function SpaceCard({ space }: { space: Space }): React.JSX.Element {
+function SpaceCard({ space }: { space: SpaceView }): React.JSX.Element {
   const tickets = useQuery(keys.tickets(space.id), () => api.listTickets(space.id), {
     interval: 10_000,
   });
@@ -139,7 +139,7 @@ function CreateSpaceModal({ onClose }: { onClose: () => void }): React.JSX.Eleme
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const submit = async (): Promise<void> => {
-    const input: CreateSpaceInput = {
+    const input: NewSpace = {
       name: name.trim(),
       description: nonEmpty(description),
       promptPreset: preset,
@@ -148,7 +148,7 @@ function CreateSpaceModal({ onClose }: { onClose: () => void }): React.JSX.Eleme
     };
     const created = await run(() => api.createSpace(input), { success: 'Space created' });
     if (!created) return;
-    setQueryData<Space[]>(keys.spaces, (current) => [...(current ?? []), created]);
+    setQueryData<SpaceView[]>(keys.spaces, (current) => [...(current ?? []), created]);
     onClose();
     navigate(spaceHref(created.id));
   };

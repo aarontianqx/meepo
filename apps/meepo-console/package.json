@@ -11,8 +11,6 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "@meepo/core": "workspace:*",
-    "@meepo/protocol": "workspace:*",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

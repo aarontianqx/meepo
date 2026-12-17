@@ -1,4 +1,4 @@
-import type { Space, WorkerNode } from '@meepo/core';
+import type { SpaceView, WorkerNode } from '../../api/contract.generated';
 import type { ReactNode } from 'react';
 
 import { absoluteTime } from '../../lib/format';
@@ -17,15 +17,15 @@ export function WorkerRow({
 }: {
   worker: WorkerNode;
   /** Name given to the join token this worker used; several workers can share a hostname. */
-  label?: string;
+  label?: string | null;
   /** Used to name the spaces this worker serves; unknown ids (other users' spaces) are counted. */
-  spaces: Space[];
+  spaces: SpaceView[];
   badge?: ReactNode;
   actions?: ReactNode;
 }): React.JSX.Element {
   const known = worker.spaceIds
     .map((id) => spaces.find((s) => s.id === id))
-    .filter((s): s is Space => s !== undefined);
+    .filter((s): s is SpaceView => s !== undefined);
   const hidden = worker.spaceIds.length - known.length;
   const offline = worker.status === 'offline';
   const load = worker.maxSlots > 0 ? worker.activeSlots / worker.maxSlots : 0;

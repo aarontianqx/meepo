@@ -1,6 +1,6 @@
 /** Maps domain statuses to a display label and a visual tone. */
 
-import type { Run, Session, Ticket, WorkerNode } from '@meepo/core';
+import type { RunView, Session, Ticket, WorkerNode } from '../api/contract.generated';
 
 export type Tone = 'neutral' | 'info' | 'accent' | 'ok' | 'warn' | 'danger';
 
@@ -21,7 +21,7 @@ const TICKET: Record<Ticket['status'], StatusView> = {
   manual_review: { label: 'Needs review', tone: 'warn' },
 };
 
-const RUN: Record<Run['status'], StatusView> = {
+const RUN: Record<RunView['status'], StatusView> = {
   queued: { label: 'Queued', tone: 'neutral' },
   dispatched: { label: 'Dispatched', tone: 'info', live: true },
   running: { label: 'Running', tone: 'accent', live: true },
@@ -44,7 +44,7 @@ const WORKER: Record<WorkerNode['status'], StatusView> = {
 };
 
 export const ticketStatus = (status: Ticket['status']): StatusView => TICKET[status];
-export const runStatus = (status: Run['status']): StatusView => RUN[status];
+export const runStatus = (status: RunView['status']): StatusView => RUN[status];
 export const sessionStatus = (status: Session['status']): StatusView => SESSION[status];
 export const workerStatus = (status: WorkerNode['status']): StatusView => WORKER[status];
 
@@ -62,10 +62,11 @@ export const ACTIVE_TICKET: ReadonlySet<Ticket['status']> = new Set([
   'running',
 ]);
 
-export const ACTIVE_RUN: ReadonlySet<Run['status']> = new Set(['queued', 'dispatched', 'running']);
-
-/** Spec limit: automatic and manual retries stop after this many attempts. */
-export const MAX_TICKET_ATTEMPTS = 3;
+export const ACTIVE_RUN: ReadonlySet<RunView['status']> = new Set([
+  'queued',
+  'dispatched',
+  'running',
+]);
 
 const REASONS: Record<string, string> = {
   lease_lost: 'Worker connection lost mid-run; outcome unknown',
@@ -79,7 +80,7 @@ const REASONS: Record<string, string> = {
 };
 
 /** Plain-language reason for a terminal run/ticket outcome; unknown codes pass through. */
-export function terminalReason(code: string | undefined): string | undefined {
+export function terminalReason(code: string | null | undefined): string | undefined {
   if (!code) return undefined;
   return REASONS[code] ?? code;
 }

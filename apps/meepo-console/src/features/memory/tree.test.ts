@@ -1,9 +1,9 @@
+import type { MemoryMetadata } from '../../api/contract.generated';
 import { describe, expect, it } from 'vitest';
 
-import type { MemoryMeta } from '../../api/types';
 import { buildTree } from './tree';
 
-const entry = (path: string, pinned = false): MemoryMeta => ({
+const entry = (path: string, pinned = false): MemoryMetadata => ({
   path,
   description: '',
   keywords: [],

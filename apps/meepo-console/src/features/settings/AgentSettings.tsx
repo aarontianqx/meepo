@@ -1,5 +1,4 @@
-import type { Space, SpaceModelRef } from '@meepo/core';
-import { REASONING_EFFORTS } from '@meepo/protocol';
+import { type ModelChoice, type SpaceView, REASONING_EFFORTS } from '../../api/contract.generated';
 import { useState } from 'react';
 
 import { api } from '../../api/endpoints';
@@ -25,8 +24,8 @@ const PRESET_HINT = {
     'For software work: the agent uses an isolated git worktree before changing repository code. It finds and clones repositories itself, using the worker machine’s own git access.',
 } as const;
 
-function replaceSpace(updated: Space): void {
-  setQueryData<Space[]>(keys.spaces, (cur) =>
+function replaceSpace(updated: SpaceView): void {
+  setQueryData<SpaceView[]>(keys.spaces, (cur) =>
     (cur ?? []).map((s) => (s.id === updated.id ? updated : s))
   );
 }
@@ -47,7 +46,9 @@ function ModelCard(): React.JSX.Element {
   const { run, pending } = useAction();
   const options = useQuery(keys.modelOptions, api.modelOptions);
   const [modelId, setModelId] = useState(space.model?.modelId ?? '');
-  const [wanted, setLevel] = useState<Level>(space.model?.thinkingLevel ?? 'default');
+  const savedLevel =
+    REASONING_EFFORTS.find((effort) => effort === space.model?.thinkingLevel) ?? 'default';
+  const [wanted, setLevel] = useState<Level>(savedLevel);
 
   if (options.error && !options.data)
     return <ErrorState message={options.error} onRetry={() => void options.refresh()} />;
@@ -59,12 +60,11 @@ function ModelCard(): React.JSX.Element {
   const unknown = modelId !== '' && !selected;
   // A level the model does not support is never kept: the server would ignore it.
   const level = selected ? levelFor(wanted, selected) : wanted;
-  const dirty =
-    modelId !== (space.model?.modelId ?? '') || level !== (space.model?.thinkingLevel ?? 'default');
+  const dirty = modelId !== (space.model?.modelId ?? '') || level !== savedLevel;
 
   const save = async (): Promise<void> => {
     // Nothing to store when the space follows the platform default model at its default effort.
-    const model: SpaceModelRef | undefined =
+    const model: ModelChoice | undefined =
       modelId || level !== 'default'
         ? {
             ...(modelId ? { modelId } : {}),

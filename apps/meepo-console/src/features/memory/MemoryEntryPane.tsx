@@ -1,12 +1,12 @@
 // Memory entry detail: read, edit with unsaved-draft safety, and explicit conflict recovery.
 
+import type { MemoryEntry, MemoryMetadata } from '../../api/contract.generated';
 import { useEffect, useState } from 'react';
 
 import { ApiError, errorMessage } from '../../api/client';
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { invalidate, setQueryData, useQuery } from '../../api/query';
-import type { MemoryEntry, MemoryMeta } from '../../api/types';
 import { navigate, spaceHref } from '../../app/router';
 import { absoluteTime } from '../../lib/format';
 import {
@@ -309,7 +309,7 @@ function EditForm({
         expected_revision: source.baseRevision,
       });
       // Show the new revision immediately instead of waiting for the next list poll.
-      setQueryData<MemoryMeta[]>(keys.memory(spaceId), (list) => [
+      setQueryData<MemoryMetadata[]>(keys.memory(spaceId), (list) => [
         ...(list ?? []).filter((e) => e.path !== saved.path),
         saved,
       ]);

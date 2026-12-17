@@ -1,5 +1,4 @@
-//! The generated contract: JSON Schemas of every wire type plus the constants the console
-//! imports at runtime.
+//! JSON Schemas and limits of the worker channel.
 
 use schemars::generate::SchemaSettings;
 use serde_json::{Value, json};
@@ -21,8 +20,7 @@ use crate::snapshot::{
 };
 use crate::tool::{ToolCallParams, ToolCallResult};
 
-/// Builds `{ definitions: { Name: JSON Schema }, constants: { NAME: value } }` for the TypeScript
-/// generator. Definitions are sorted so the generated files diff cleanly.
+/// Exports a deterministic bundle for protocol consumers and validation.
 pub fn contract() -> Value {
     let mut generator = SchemaSettings::draft2020_12().into_generator();
     macro_rules! register {

@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::{Run, RunStatus};
 
 /// What a run executes: the REST contract keeps the two kinds apart.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -17,7 +17,7 @@ pub enum RunWork {
 }
 
 /// The session a turn belongs to and the input that started it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnRef {
     pub session_id: String,
@@ -26,7 +26,7 @@ pub struct TurnRef {
 }
 
 /// Token usage the model provider reported for a run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunUsage {
     pub input_tokens: u64,
@@ -35,7 +35,7 @@ pub struct RunUsage {
 
 /// The REST shape of [`Run`]: `work` tells turns from ticket attempts, the failure code is
 /// `terminalReason`, and the stored prompt stays on the server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunView {
     pub id: String,

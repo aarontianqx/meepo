@@ -1,69 +1,53 @@
 /** Typed wrappers for every control-plane endpoint the console uses. */
 
+import { MEMORY_MAX_ENTRIES } from './contract.generated';
 import type {
-  Run,
-  Schedule,
-  ScheduleAction,
-  ScheduleTiming,
-  Session,
-  Space,
-  SpaceMember,
-  SpaceModelRef,
-  Ticket,
-  WorkerEnrollmentToken,
-  WorkerNode,
-} from '@meepo/core';
-import type { CanonicalEvent } from '@meepo/protocol';
-
-import { enc, request } from './client';
-import type {
+  AbortResponse,
+  BindChatsResponse,
   Channel,
   ChannelInput,
+  ChannelPatch,
+  DeleteMemoryResponse,
+  DeleteResponse,
   EnrollmentRecord,
   HealthStatus,
-  MemoryEntry,
-  MemoryMeta,
-  MemorySearchHit,
-  MemoryWriteBody,
+  Instructions,
+  IssueBody,
+  IssuedEnrollment,
   Me,
-  ModelEntry,
+  MemoryEntry,
+  MemoryMetadata,
+  MemorySearchHit,
+  MemoryWindow,
+  MemoryWriteInput,
+  ModelChoice,
   ModelInput,
-  Provider,
+  ModelOption,
+  NewSpace,
+  NewTicket,
+  PostedTurn,
   ProviderInput,
+  ProviderView,
+  RemoveMemberResponse,
+  RevokeResponse,
+  RunView,
+  Schedule,
+  ScheduleBody,
   ScheduleItem,
+  Session,
+  SessionEvent,
   SessionItem,
+  SpaceMember,
+  SpaceUpdate,
   SpaceUsage,
-} from './types';
-
-export interface CreateSpaceInput {
-  name: string;
-  description?: string;
-  instructions?: string;
-  requiredTags?: string[];
-  timezone?: string;
-  promptPreset?: 'general' | 'coding';
-}
-
-export type UpdateSpaceInput = Partial<CreateSpaceInput>;
-
-export interface CreateTicketInput {
-  spaceId: string;
-  title: string;
-  objective: string;
-  contextSummary?: string;
-  requiredTags?: string[];
-}
-
-export interface CreateScheduleInput {
-  spaceId: string;
-  timing: ScheduleTiming;
-  action: ScheduleAction;
-}
-
-/** A ticket attempt together with its recorded event trace. */
-export interface TicketRun extends Run {
-  events: CanonicalEvent[];
-}
+  SpaceView,
+  Ticket,
+  TicketAttempt,
+  TokenResponse,
+  TransferOwnerResponse,
+  WorkerNode,
+} from './contract.generated';
+import { enc, request } from './client';
 
 const space = (id: string): string => `/api/spaces/${enc(id)}`;
 
@@ -72,32 +56,31 @@ export const api = {
   me: () => request<Me>('GET', '/api/me'),
 
   // Spaces
-  listSpaces: () => request<Space[]>('GET', '/api/spaces'),
-  getSpace: (id: string) => request<Space>('GET', space(id)),
-  createSpace: (input: CreateSpaceInput) => request<Space>('POST', '/api/spaces', input),
-  updateSpace: (id: string, input: UpdateSpaceInput) => request<Space>('PATCH', space(id), input),
-  deleteSpace: (id: string) => request<{ deleted: true }>('DELETE', space(id)),
-  updateSpaceModel: (id: string, model: SpaceModelRef | undefined) =>
-    request<Space>('PUT', `${space(id)}/model`, { model }),
+  listSpaces: () => request<SpaceView[]>('GET', '/api/spaces'),
+  getSpace: (id: string) => request<SpaceView>('GET', space(id)),
+  createSpace: (input: NewSpace) => request<SpaceView>('POST', '/api/spaces', input),
+  updateSpace: (id: string, input: SpaceUpdate) => request<SpaceView>('PATCH', space(id), input),
+  deleteSpace: (id: string) => request<DeleteResponse>('DELETE', space(id)),
+  updateSpaceModel: (id: string, model: ModelChoice | undefined) =>
+    request<SpaceView>('PUT', `${space(id)}/model`, { model }),
   switchBinding: (id: string, workerId: string) =>
-    request<Space>('POST', `${space(id)}/binding`, { workerId }),
+    request<SpaceView>('POST', `${space(id)}/binding`, { workerId }),
   spaceUsage: (id: string) => request<SpaceUsage>('GET', `${space(id)}/usage`),
   spaceChannels: (id: string) => request<Channel[]>('GET', `${space(id)}/channels`),
   bindChats: (id: string, channelId: string, chatIds: string[]) =>
-    request<{ saved: true }>('PUT', `${space(id)}/channels/${enc(channelId)}/chats`, { chatIds }),
-  issueWebhookToken: (id: string) =>
-    request<{ token: string }>('POST', `${space(id)}/webhook-token`),
+    request<BindChatsResponse>('PUT', `${space(id)}/channels/${enc(channelId)}/chats`, { chatIds }),
+  issueWebhookToken: (id: string) => request<TokenResponse>('POST', `${space(id)}/webhook-token`),
   revokeWebhookToken: (id: string) =>
-    request<{ revoked: true }>('DELETE', `${space(id)}/webhook-token`),
+    request<RevokeResponse>('DELETE', `${space(id)}/webhook-token`),
 
   // Members
   listMembers: (id: string) => request<SpaceMember[]>('GET', `${space(id)}/members`),
   addMember: (id: string, userId: string) =>
     request<SpaceMember>('POST', `${space(id)}/members`, { userId }),
   removeMember: (id: string, userId: string) =>
-    request<{ removed: true }>('DELETE', `${space(id)}/members/${enc(userId)}`),
+    request<RemoveMemberResponse>('DELETE', `${space(id)}/members/${enc(userId)}`),
   transferOwner: (id: string, userId: string) =>
-    request<{ transferred: true }>('POST', `${space(id)}/owner`, { userId }),
+    request<TransferOwnerResponse>('POST', `${space(id)}/owner`, { userId }),
 
   // Workers and enrollment
   listWorkers: (spaceId?: string) =>
@@ -109,48 +92,47 @@ export const api = {
   /** Lets the worker behind a token serve one more space, without restarting it. */
   addEnrollmentSpace: (id: string, spaceId: string) =>
     request<EnrollmentRecord>('POST', `/api/enrollments/${enc(id)}/spaces`, { spaceId }),
-  issueEnrollment: (input: { spaceIds: string[]; label?: string; expiresAt?: number }) =>
-    request<WorkerEnrollmentToken>('POST', '/api/enrollments', input),
+  issueEnrollment: (input: IssueBody) =>
+    request<IssuedEnrollment>('POST', '/api/enrollments', input),
   revokeEnrollment: (id: string) =>
-    request<{ revoked: true }>('POST', `/api/enrollments/${enc(id)}/revoke`),
+    request<RevokeResponse>('POST', `/api/enrollments/${enc(id)}/revoke`),
 
   // Sessions
   listSessions: (spaceId: string) =>
     request<SessionItem[]>('GET', `/api/sessions?spaceId=${enc(spaceId)}`),
   getSession: (id: string) => request<Session>('GET', `/api/sessions/${enc(id)}`),
   sessionEvents: (id: string, afterSeq: number) =>
-    request<CanonicalEvent[]>('GET', `/api/sessions/${enc(id)}/events?afterSeq=${afterSeq}`),
-  sessionRuns: (id: string) => request<Run[]>('GET', `/api/sessions/${enc(id)}/runs`),
+    request<SessionEvent[]>('GET', `/api/sessions/${enc(id)}/events?afterSeq=${afterSeq}`),
+  sessionRuns: (id: string) => request<RunView[]>('GET', `/api/sessions/${enc(id)}/runs`),
   streamToken: (id: string) =>
-    request<{ token: string }>('POST', `/api/sessions/${enc(id)}/stream-token`),
+    request<TokenResponse>('POST', `/api/sessions/${enc(id)}/stream-token`),
   sendMailbox: (id: string, content: string) =>
-    request<unknown>('POST', `/api/sessions/${enc(id)}/mailbox`, { content }),
+    request<PostedTurn>('POST', `/api/sessions/${enc(id)}/mailbox`, { content }),
   abortRun: (sessionId: string, runId: string) =>
-    request<{ interrupted: boolean }>(
-      'POST',
-      `/api/sessions/${enc(sessionId)}/runs/${enc(runId)}/abort`
-    ),
+    request<AbortResponse>('POST', `/api/sessions/${enc(sessionId)}/runs/${enc(runId)}/abort`),
   closeSession: (id: string) => request<Session>('POST', `/api/sessions/${enc(id)}/close`),
 
   // Tickets
   listTickets: (spaceId?: string) =>
     request<Ticket[]>('GET', spaceId ? `/api/tickets?spaceId=${enc(spaceId)}` : '/api/tickets'),
   getTicket: (id: string) => request<Ticket>('GET', `/api/tickets/${enc(id)}`),
-  ticketRuns: (id: string) => request<TicketRun[]>('GET', `/api/tickets/${enc(id)}/runs`),
-  createTicket: (input: CreateTicketInput) => request<Ticket>('POST', '/api/tickets', input),
+  ticketRuns: (id: string) => request<TicketAttempt[]>('GET', `/api/tickets/${enc(id)}/runs`),
+  createTicket: (input: NewTicket) => request<Ticket>('POST', '/api/tickets', input),
   ticketAction: (id: string, action: 'cancel' | 'requeue' | 'abandon') =>
     request<Ticket>('POST', `/api/tickets/${enc(id)}/${action}`),
 
   // Schedules
   listSchedules: (spaceId: string) =>
     request<ScheduleItem[]>('GET', `/api/schedules?spaceId=${enc(spaceId)}`),
-  createSchedule: (input: CreateScheduleInput) =>
-    request<Schedule>('POST', '/api/schedules', input),
+  createSchedule: (input: ScheduleBody) => request<Schedule>('POST', '/api/schedules', input),
   cancelSchedule: (id: string) => request<Schedule>('POST', `/api/schedules/${enc(id)}/cancel`),
 
   // Memory
   listMemory: (spaceId: string) =>
-    request<MemoryMeta[]>('GET', `/api/memory?spaceId=${enc(spaceId)}&limit=500`),
+    request<MemoryMetadata[]>(
+      'GET',
+      `/api/memory?spaceId=${enc(spaceId)}&limit=${MEMORY_MAX_ENTRIES}`
+    ),
   searchMemory: (spaceId: string, query: string) =>
     request<MemorySearchHit[]>(
       'GET',
@@ -160,48 +142,46 @@ export const api = {
   readMemory: async (spaceId: string, path: string): Promise<MemoryEntry> => {
     const url = (offset: number): string =>
       `/api/memory/${path.split('/').map(enc).join('/')}?spaceId=${enc(spaceId)}&offset=${offset}`;
-    type Window = MemoryEntry & { nextOffset: number; totalBytes: number };
-    const first = await request<Window>('GET', url(0));
+    const first = await request<MemoryWindow>('GET', url(0));
     let content = first.content;
     let offset = first.nextOffset;
     while (offset < first.totalBytes) {
-      const next = await request<Window>('GET', url(offset));
+      const next = await request<MemoryWindow>('GET', url(offset));
       if (next.revision !== first.revision)
         throw new Error('The entry changed while loading. Reload it to continue.');
       if (next.nextOffset <= offset) throw new Error('Memory read did not advance');
       content += next.content;
       offset = next.nextOffset;
     }
-    const { nextOffset: _next, totalBytes: _total, ...entry } = first;
+    const { offset: _offset, nextOffset: _next, totalBytes: _total, ...entry } = first;
     return { ...entry, content };
   },
-  writeMemory: (spaceId: string, path: string, body: MemoryWriteBody) =>
-    request<MemoryMeta>(
+  writeMemory: (spaceId: string, path: string, body: MemoryWriteInput) =>
+    request<MemoryMetadata>(
       'PUT',
       `/api/memory/${path.split('/').map(enc).join('/')}?spaceId=${enc(spaceId)}`,
       body
     ),
   deleteMemory: (spaceId: string, path: string, revision: number) =>
-    request<{ revision: number }>(
+    request<DeleteMemoryResponse>(
       'DELETE',
       `/api/memory/${path.split('/').map(enc).join('/')}?spaceId=${enc(spaceId)}&expected_revision=${revision}`
     ),
 
   // Global registries (admin)
-  modelOptions: () => request<ModelEntry[]>('GET', '/api/model-options'),
-  listProviders: () => request<Provider[]>('GET', '/api/providers'),
-  saveProvider: (input: ProviderInput) => request<Provider>('PUT', '/api/providers', input),
-  deleteProvider: (id: string) => request<{ deleted: true }>('DELETE', `/api/providers/${enc(id)}`),
-  listModels: () => request<ModelEntry[]>('GET', '/api/models'),
-  saveModel: (input: ModelInput) => request<ModelEntry>('PUT', '/api/models', input),
-  deleteModel: (id: string) => request<{ deleted: true }>('DELETE', `/api/models/${enc(id)}`),
-  getGlobalInstructions: () =>
-    request<{ instructions: string }>('GET', '/api/settings/instructions'),
+  modelOptions: () => request<ModelOption[]>('GET', '/api/model-options'),
+  listProviders: () => request<ProviderView[]>('GET', '/api/providers'),
+  saveProvider: (input: ProviderInput) => request<ProviderView>('PUT', '/api/providers', input),
+  deleteProvider: (id: string) => request<DeleteResponse>('DELETE', `/api/providers/${enc(id)}`),
+  listModels: () => request<ModelOption[]>('GET', '/api/models'),
+  saveModel: (input: ModelInput) => request<ModelOption>('PUT', '/api/models', input),
+  deleteModel: (id: string) => request<DeleteResponse>('DELETE', `/api/models/${enc(id)}`),
+  getGlobalInstructions: () => request<Instructions>('GET', '/api/settings/instructions'),
   setGlobalInstructions: (instructions: string) =>
-    request<{ instructions: string }>('PUT', '/api/settings/instructions', { instructions }),
+    request<Instructions>('PUT', '/api/settings/instructions', { instructions }),
   listChannels: () => request<Channel[]>('GET', '/api/channels'),
   createChannel: (input: ChannelInput) => request<Channel>('POST', '/api/channels', input),
-  updateChannel: (id: string, input: Partial<ChannelInput>) =>
+  updateChannel: (id: string, input: ChannelPatch) =>
     request<Channel>('PATCH', `/api/channels/${enc(id)}`, input),
-  deleteChannel: (id: string) => request<{ deleted: true }>('DELETE', `/api/channels/${enc(id)}`),
+  deleteChannel: (id: string) => request<DeleteResponse>('DELETE', `/api/channels/${enc(id)}`),
 };

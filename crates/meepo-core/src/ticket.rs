@@ -9,7 +9,7 @@ pub const MAX_TICKET_ATTEMPTS: u32 = 3;
 pub const TICKET_UNCLAIMED_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Where a ticket is in its life; the transitions are in `specs/features/ticket-pipeline.md`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TicketStatus {
     Pending,
@@ -60,12 +60,12 @@ impl TicketStatus {
 }
 
 /// What a finished ticket reports.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TicketResult {
     pub summary: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ticket {
     pub id: String,

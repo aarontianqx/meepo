@@ -1,3 +1,3 @@
-id: meepo-server-rs
+id: meepo-server
 language: rust
 layer: application

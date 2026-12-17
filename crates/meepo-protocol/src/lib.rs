@@ -1,7 +1,6 @@
-//! Wire contracts shared by the server, the worker and the console.
+//! Wire contracts shared by the server and worker.
 //!
-//! Every type here is defined once in Rust; the JSON Schema bundle and the TypeScript types the
-//! console imports are generated from it (see [`contract`]). The worker channel speaks JSON-RPC
+//! [`contract`] exports their JSON Schema bundle. The worker channel speaks JSON-RPC
 //! 2.0: [`jsonrpc`] frames it, [`method`] names every request and notification, and the other
 //! modules define their payloads.
 

@@ -7,7 +7,7 @@ use crate::StoredEvent;
 
 /// `main` sessions follow the space's bound worker; `thread` sessions stay on the worker they
 /// started on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionKind {
     Main,
@@ -33,7 +33,7 @@ impl SessionKind {
 }
 
 /// Derived from the session's runs and whether it was closed; never stored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
     /// A run is queued or executing.
@@ -54,7 +54,7 @@ impl SessionStatus {
 }
 
 /// A conversation. Its runs execute one at a time, all on the same worker.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     pub id: String,
@@ -82,7 +82,7 @@ pub struct Session {
 }
 
 /// One entry of a session's transcript: what users and operators see.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionEvent {
     /// Strictly increasing from 1 within the session.

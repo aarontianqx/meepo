@@ -16,7 +16,7 @@ pnpm check      # Rust fmt + clippy + tests, console lint/typecheck, spec hygien
 pnpm build      # builds the console bundle (apps/meepo-console/dist)
 ```
 
-The Rust workspace under `crates/` holds the server and the worker (`meepo-server`, `meepo-worker` and the crates they are built from); `apps/meepo-console` is the web console. The wire contracts are defined once in `meepo-protocol`; after changing one, run `pnpm gen:types` and commit `packages/protocol/src/generated/`. `apps/meepo-server`, `apps/meepo-worker` and `packages/sdk` are the frozen TypeScript predecessors, kept as a behavioral reference until cutover (see [Moving from the TypeScript stack](#moving-from-the-typescript-stack)).
+The server and worker are Rust binaries. The React console in `apps/meepo-console` uses the REST types and limits generated from Rust. After changing the console contract, run `pnpm gen:types`. For deliberate response changes, also run `MEEPO_UPDATE_CONTRACT=1 cargo test -p meepo-e2e --test rest_contract`. Commit both generated files with the change.
 
 ## Run it
 
@@ -151,9 +151,9 @@ Webhook tokens are issued, rotated, or revoked per space (`POST` / `DELETE /api/
 ```bash
 cargo run -p meepo-server                 # server
 cargo run -p meepo-worker                 # worker
-pnpm --filter meepo-console dev           # console with hot reload
+pnpm --filter meepo-console dev           # hot reload, proxies to 127.0.0.1:8080
 cargo test -p meepo-e2e                   # end-to-end and fault-injection tests over real sockets
-pnpm check                                # everything CI runs
+pnpm check                                # lint, typecheck, tests and contract checks
 ```
 
 `scripts/smoke-real.mjs` drives a running server and a release worker through five turns (plain reply, file tools, shell timezone, image input, journal continuity) for every registered model. Real-deployment regression cases are listed in [`specs/testing/regression-catalog.md`](specs/testing/regression-catalog.md).
@@ -162,26 +162,7 @@ pnpm check                                # everything CI runs
 - **Upgrades**: SQLite schema migrations apply automatically on startup without wiping data; always back up the database before upgrading. Server and worker must speak the same wire protocol version; a mismatched worker is rejected at registration, so upgrade both together.
 - **Security boundaries**: Channel secrets and tenant tokens never leave `meepo-server` (Feishu images are proxied through the server's authorized media endpoint). Model API keys are encrypted at rest on the server and injected over the worker WebSocket per dispatch: use `wss://` (TLS) whenever workers connect across network boundaries, and enroll only workers whose host operators are trusted with the space's model credentials.
 
-### Moving from the TypeScript stack
-
-The Rust stack starts on a fresh data directory and database; sessions, transcripts and journals are not migrated. Only configuration and memory can be copied, with `scripts/import-from-ts.mjs`:
-
-1. Back up the old database and tag the last TypeScript build (`git tag legacy-ts-final`); the tag stays until the stability period after the cutover ends.
-2. Run the whole regression catalog against a staging deployment that uses a **separate Feishu test app**: one Feishu application delivers its events to one long connection, so the old and the new stack must never hold the same application at the same time.
-3. Stop the old stack. Start the Rust server and workers on the new data directory with `MEEPO_SECRET_KEY` and `MEEPO_ADMIN_TOKEN`.
-4. Copy configuration and memory. Both servers must allow header identity (`MEEPO_ALLOW_INSECURE_HEADER_AUTH=1`) for the duration, on a trusted network, because private spaces are visible to their members only. Put the secrets the old API never returns into a file:
-
-   ```bash
-   # secrets.json: { "providers": { "<providerId>": "<apiKey>" }, "channels": { "<channelId>": "<appSecret>" } }
-   node scripts/import-from-ts.mjs --from http://old:8780 --from-admin-token <old-admin-token> \
-     --to http://new:8080 --to-admin-token <new-admin-token> --users alice,bob \
-     --secrets secrets.json --map-out space-map.json --dry-run   # drop --dry-run to write
-   ```
-
-   It imports providers, models, global instructions, each listed user's own spaces (settings, model, members), their memory entries, and channels whose secret is given. It stops before writing anything when a provider's key is missing. Enrollment and webhook tokens are stored only as hashes: issue new ones and restart the workers with them. Then restart the new server without header identity.
-
-5. Smoke-test on the real Feishu application. To roll back, stop the new stack first, then start the old one on its old data directory; data created on the new stack does not flow back.
-6. After the stability period, delete `apps/meepo-server`, `apps/meepo-worker` and `packages/sdk` in one commit, and switch `packages/core` and `packages/protocol` to the generated types.
+Use a separate Feishu application for each active deployment. Simultaneous long connections for one application can split incoming events between deployments.
 
 ## License
 

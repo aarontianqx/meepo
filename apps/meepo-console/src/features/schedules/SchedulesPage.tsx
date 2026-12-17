@@ -1,11 +1,11 @@
 // Schedules: recurring or one-off automation that creates tickets or resumes conversations.
 
+import type { ScheduleItem } from '../../api/contract.generated';
 import { useEffect, useState } from 'react';
 
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { invalidate, useQuery } from '../../api/query';
-import type { ScheduleItem } from '../../api/types';
 import { useSpace } from '../../app/context';
 import { navigate, spaceHref, type SectionProps } from '../../app/router';
 import { absoluteTime, oneLine } from '../../lib/format';

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use meepo_core::DomainError;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelKind {
     Feishu,
@@ -26,7 +26,7 @@ impl ChannelKind {
 }
 
 /// A channel as every API shows it: never the secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Channel {
     pub id: String,
@@ -57,7 +57,7 @@ impl std::fmt::Debug for ChannelCredentials {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ChannelInput {
     #[serde(rename = "type")]
@@ -73,7 +73,7 @@ pub struct ChannelInput {
 }
 
 /// Partial changes; an empty or missing `app_secret` keeps the stored one.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ChannelPatch {
     pub name: Option<String>,

@@ -1,12 +1,17 @@
 // Platform admin: providers (endpoint + key, stored once) and the models they host.
 
-import { MIN_CONTEXT_WINDOW, REASONING_EFFORTS, type ReasoningEffort } from '@meepo/protocol';
+import {
+  type ModelOption,
+  type ProviderView,
+  MIN_CONTEXT_WINDOW,
+  REASONING_EFFORTS,
+  type ReasoningEffort,
+} from '../../api/contract.generated';
 import { useState } from 'react';
 
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { invalidate, useQuery } from '../../api/query';
-import type { ModelEntry, Provider } from '../../api/types';
 import { hostOf } from '../../lib/format';
 import {
   DEFAULT_PROVIDER_KIND,
@@ -27,8 +32,8 @@ type Capabilities = 'suggest' | 'manual';
 
 /** What the open dialog edits; a model is always created under (or stays with) its provider. */
 type Editing =
-  | { kind: 'provider'; provider: Provider | undefined }
-  | { kind: 'model'; provider: Provider; model: ModelEntry | undefined };
+  | { kind: 'provider'; provider: ProviderView | undefined }
+  | { kind: 'model'; provider: ProviderView; model: ModelOption | undefined };
 
 function refresh(): void {
   invalidate(keys.providers);
@@ -124,12 +129,12 @@ function ProviderCard({
   onEditProvider,
   onEditModel,
 }: {
-  provider: Provider;
-  models: ModelEntry[];
+  provider: ProviderView;
+  models: ModelOption[];
   /** Models across all providers: the last one may be deleted even while it is the default. */
   totalModels: number;
   onEditProvider: () => void;
-  onEditModel: (model: ModelEntry | undefined) => void;
+  onEditModel: (model: ModelOption | undefined) => void;
 }): React.JSX.Element {
   const confirm = useConfirm();
   const { run, pendingKey } = useAction();
@@ -149,7 +154,7 @@ function ProviderCard({
     if (done) refresh();
   };
 
-  const removeModel = async (model: ModelEntry): Promise<void> => {
+  const removeModel = async (model: ModelOption): Promise<void> => {
     const ok = await confirm({
       title: `Delete ${model.id}?`,
       message:
@@ -165,7 +170,7 @@ function ProviderCard({
     if (done) refresh();
   };
 
-  const makeDefault = async (model: ModelEntry): Promise<void> => {
+  const makeDefault = async (model: ModelOption): Promise<void> => {
     const done = await run(
       () =>
         api.saveModel({
@@ -179,7 +184,7 @@ function ProviderCard({
     if (done) refresh();
   };
 
-  const cannotDelete = (model: ModelEntry): boolean => model.isDefault && totalModels > 1;
+  const cannotDelete = (model: ModelOption): boolean => model.isDefault && totalModels > 1;
 
   return (
     <section className='card'>
@@ -295,7 +300,7 @@ function ProviderModal({
   existingIds,
   onClose,
 }: {
-  provider: Provider | undefined;
+  provider: ProviderView | undefined;
   existingIds: string[];
   onClose: () => void;
 }): React.JSX.Element {
@@ -375,17 +380,14 @@ function ProviderModal({
           placeholder={provider ? '••••••••' : 'sk-…'}
         />
       </Field>
-      <Field
-        label='Protocol'
-        hint={
-          PROVIDER_KINDS.find((entry) => entry.value === kind)?.hint ??
-          'This provider uses a protocol the console does not know; pick one to change it.'
-        }
-      >
-        <Select value={kind} onChange={(e) => setKind(e.target.value)}>
-          {PROVIDER_KINDS.some((entry) => entry.value === kind) ? null : (
-            <option value={kind}>{kind}</option>
-          )}
+      <Field label='Protocol' hint={PROVIDER_KINDS.find((entry) => entry.value === kind)?.hint}>
+        <Select
+          value={kind}
+          onChange={(e) => {
+            const chosen = PROVIDER_KINDS.find((entry) => entry.value === e.target.value);
+            if (chosen) setKind(chosen.value);
+          }}
+        >
           {PROVIDER_KINDS.map((entry) => (
             <option key={entry.value} value={entry.value}>
               {entry.label}
@@ -407,8 +409,8 @@ function ModelModal({
   model,
   onClose,
 }: {
-  provider: Provider;
-  model: ModelEntry | undefined;
+  provider: ProviderView;
+  model: ModelOption | undefined;
   onClose: () => void;
 }): React.JSX.Element {
   const { run, pending } = useAction();
@@ -421,7 +423,7 @@ function ModelModal({
   const [imageInput, setImageInput] = useState(model?.imageInput ?? false);
   const [efforts, setEfforts] = useState<ReasoningEffort[]>(model?.reasoningEfforts ?? []);
   const [defaultEffort, setDefaultEffort] = useState<ReasoningEffort | undefined>(
-    model?.defaultEffort
+    model?.defaultEffort ?? undefined
   );
   const [error, setError] = useState<string>();
 

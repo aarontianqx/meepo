@@ -1,11 +1,11 @@
 // Conversations: every chat window the agent is part of, with its live transcript.
 
+import type { SessionItem } from '../../api/contract.generated';
 import { useMemo, useState } from 'react';
 
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { useQuery } from '../../api/query';
-import type { SessionItem } from '../../api/types';
 import { useSpace } from '../../app/context';
 import { spaceHref, type SectionProps } from '../../app/router';
 import { oneLine } from '../../lib/format';

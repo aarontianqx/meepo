@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use meepo_agent::{Tool, ToolOutput, ToolSpec};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::call::{Outcome, into_output, io_code, io_failure, parse_args};
@@ -146,13 +146,13 @@ fn repair_arguments(args: Value) -> Value {
     if let (Some(Value::String(old)), Some(Value::String(new))) =
         (args.get("oldText"), args.get("newText"))
     {
-        let legacy = edit_object(old, new);
+        let pair = json!({"oldText": old, "newText": new});
         args.remove("oldText");
         args.remove("newText");
         match args.get_mut("edits") {
-            Some(Value::Array(edits)) => edits.push(legacy),
+            Some(Value::Array(edits)) => edits.push(pair),
             _ => {
-                args.insert("edits".to_owned(), Value::Array(vec![legacy]));
+                args.insert("edits".to_owned(), Value::Array(vec![pair]));
             }
         }
     }
@@ -164,11 +164,4 @@ fn is_edit(value: &Value) -> bool {
         object.get("oldText").is_some_and(Value::is_string)
             && object.get("newText").is_some_and(Value::is_string)
     })
-}
-
-fn edit_object(old: &str, new: &str) -> Value {
-    let mut object = Map::new();
-    object.insert("oldText".to_owned(), Value::String(old.to_owned()));
-    object.insert("newText".to_owned(), Value::String(new.to_owned()));
-    Value::Object(object)
 }

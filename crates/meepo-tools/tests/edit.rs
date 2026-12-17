@@ -113,7 +113,7 @@ async fn a_single_edit_object_is_understood() {
 }
 
 #[tokio::test]
-async fn the_legacy_top_level_pair_is_understood() {
+async fn a_model_can_supply_one_top_level_replacement() {
     let fx = Fixture::new();
     fx.write_file("a.txt", "a b");
     let out = fx

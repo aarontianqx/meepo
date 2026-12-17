@@ -35,7 +35,7 @@ impl Truncation {
     }
 }
 
-/// Longest line a `grep` match shows, in UTF-16 code units like the TypeScript tools count.
+/// Longest line a `grep` match shows, in UTF-16 code units.
 pub(crate) const MAX_MATCH_LINE: usize = 500;
 
 /// Cuts a line to [`MAX_MATCH_LINE`] units, never splitting a surrogate pair. The flag tells

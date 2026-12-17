@@ -10,6 +10,8 @@ tasks:
     deps:
       - '^:build'
     inputs:
+      - 'index.html'
+      - 'vite.config.ts'
       - 'src/**/*'
       - 'tsconfig.json'
       - 'package.json'

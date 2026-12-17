@@ -48,6 +48,20 @@ pub fn to_rpc(error: &DomainError) -> RpcError {
     }
 }
 
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct ErrorPayload {
+    error: ErrorDetail,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct ErrorDetail {
+    code: &'static str,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current_revision: Option<u64>,
+}
+
 /// A domain error as the console API's HTTP error: `{"error": {"code", "message"}}`.
 pub struct ApiError(pub DomainError);
 
@@ -90,15 +104,19 @@ impl IntoResponse for ApiError {
             | DomainError::Unavailable(why) => why.clone(),
             other => other.to_string(),
         };
-        let mut error = json!({ "code": code, "message": message });
-        if let DomainError::Refused {
-            current_revision: Some(revision),
-            ..
-        } = &self.0
-        {
-            error["currentRevision"] = json!(revision);
-        }
-        let body = json!({ "error": error });
+        let current_revision = match &self.0 {
+            DomainError::Refused {
+                current_revision, ..
+            } => *current_revision,
+            _ => None,
+        };
+        let body = ErrorPayload {
+            error: ErrorDetail {
+                code,
+                message,
+                current_revision,
+            },
+        };
         let mut response = (status, Json(body)).into_response();
         if let DomainError::RateLimited { retry_after_secs } = &self.0 {
             response

@@ -1,9 +1,9 @@
+import type { Me } from './api/contract.generated';
 import { useCallback, useEffect, useState } from 'react';
 
 import { ApiError, errorMessage, getUserId, setUserId } from './api/client';
 import { api } from './api/endpoints';
 import { clearQueries } from './api/query';
-import type { Me } from './api/types';
 import { MeProvider } from './app/context';
 import { Shell } from './app/Shell';
 import { Button } from './ui/Button';

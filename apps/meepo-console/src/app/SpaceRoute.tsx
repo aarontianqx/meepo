@@ -1,4 +1,4 @@
-import type { Space } from '@meepo/core';
+import type { SpaceView } from '../api/contract.generated';
 import { useEffect, type ComponentType } from 'react';
 
 import { api } from '../api/endpoints';
@@ -39,7 +39,7 @@ export function SpaceRoute({
   route: Extract<Route, { page: 'space' }>;
 }): React.JSX.Element {
   const spaces = useQuery(keys.spaces, api.listSpaces, { interval: 20_000 });
-  const space: Space | undefined = spaces.data?.find((s) => s.id === route.spaceId);
+  const space: SpaceView | undefined = spaces.data?.find((s) => s.id === route.spaceId);
 
   useEffect(() => {
     if (space) localStorage.setItem(LAST_SPACE_KEY, space.id);

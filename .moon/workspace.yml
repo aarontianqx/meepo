@@ -4,7 +4,6 @@ $schema: './cache/schemas/workspace.json'
 
 projects:
   - 'apps/*'
-  - 'packages/*'
   - 'crates/*'
 
 vcs:

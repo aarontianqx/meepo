@@ -106,7 +106,7 @@ impl Turn {
 }
 
 /// A session with the labels derived from its opening message.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionItem {
     #[serde(flatten)]

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Who last wrote an entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -23,7 +23,7 @@ pub enum MemoryActor {
 }
 
 /// An entry without its body.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryMetadata {
     pub path: String,
@@ -35,7 +35,7 @@ pub struct MemoryMetadata {
     pub updated_by: MemoryActor,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryEntry {
     #[serde(flatten)]
     pub meta: MemoryMetadata,
@@ -43,7 +43,7 @@ pub struct MemoryEntry {
 }
 
 /// A search result: the entry's metadata plus where the query matched.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemorySearchHit {
     #[serde(flatten)]
     pub meta: MemoryMetadata,

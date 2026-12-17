@@ -1,6 +1,6 @@
 /** Client-side checks mirroring the memory entry rules, so users see problems before saving. */
 
-import type { MemoryMeta } from '../api/types';
+import type { MemoryMetadata } from '../api/contract.generated';
 
 /** Route item that opens the creation form; cannot clash with a valid path segment. */
 export const NEW_ENTRY = '_new';
@@ -36,7 +36,7 @@ export interface WriterLabel {
 }
 
 /** Who last wrote an entry, in words. */
-export function writerLabel(updatedBy: MemoryMeta['updatedBy']): WriterLabel {
+export function writerLabel(updatedBy: MemoryMetadata['updatedBy']): WriterLabel {
   if (updatedBy.kind === 'console') return { text: updatedBy.userId };
   if (updatedBy.sessionId.startsWith('ticket:'))
     return {

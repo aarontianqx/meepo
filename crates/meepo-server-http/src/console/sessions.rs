@@ -8,7 +8,6 @@ use axum::{Extension, Json, Router};
 use meepo_core::{RunView, Session, SessionEvent, StoredEvent};
 use meepo_server_domain::{Identity, PostedTurn, SessionItem};
 use serde::Deserialize;
-use serde_json::{Value, json};
 
 use crate::error::{ApiError, Body};
 use crate::fallout::{abort_on_worker, tell_workers};
@@ -146,13 +145,15 @@ async fn abort(
     State(state): Shared,
     Extension(who): Extension<Identity>,
     Path((id, run_id)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<super::response::AbortResponse>, ApiError> {
     let outcome = state.console.abort_run(&who, &id, &run_id).await?;
     if let Some(worker_id) = &outcome.worker_id {
         abort_on_worker(&state, worker_id, &run_id, "aborted");
     }
     state.wake.notify_one();
-    Ok(Json(json!({ "interrupted": outcome.interrupted })))
+    Ok(Json(super::response::AbortResponse {
+        interrupted: outcome.interrupted,
+    }))
 }
 
 async fn close(
@@ -169,10 +170,10 @@ async fn stream_token(
     State(state): Shared,
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<super::response::TokenResponse>, ApiError> {
     state.console.session_for(&who, &id).await?;
     let token = state.grants.issue(&id, who, state.clock.now_ms());
-    Ok(Json(json!({ "token": token })))
+    Ok(Json(super::response::TokenResponse { token }))
 }
 
 async fn read_run(

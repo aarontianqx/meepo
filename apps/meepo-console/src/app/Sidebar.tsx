@@ -1,4 +1,4 @@
-import type { Space } from '@meepo/core';
+import type { SpaceView } from '../api/contract.generated';
 import type { ReactNode } from 'react';
 
 import { api } from '../api/endpoints';
@@ -80,7 +80,7 @@ export function Sidebar({
   onSwitchUser,
 }: {
   route: Route;
-  space: Space | undefined;
+  space: SpaceView | undefined;
   onNavigate: () => void;
   onSwitchUser: () => void;
 }): React.JSX.Element {

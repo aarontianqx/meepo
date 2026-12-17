@@ -6,9 +6,8 @@
  * resumes from the highest sequence it has seen, so events are neither duplicated nor missed.
  */
 
+import { EVENTS_PAGE, type SessionEvent } from './contract.generated';
 import { useEffect, useState } from 'react';
-
-import type { CanonicalEvent } from '@meepo/protocol';
 
 import { api } from './endpoints';
 import { enc, errorMessage } from './client';
@@ -16,14 +15,13 @@ import { enc, errorMessage } from './client';
 export type StreamState = 'loading' | 'live' | 'reconnecting' | 'error';
 
 export interface SessionStream {
-  events: CanonicalEvent[];
+  events: SessionEvent[];
   state: StreamState;
   error: string | undefined;
   /** True once the full history has been loaded (events may still arrive live). */
   historyLoaded: boolean;
 }
 
-const PAGE_SIZE = 500;
 const RECONNECT_DELAY_MS = 2000;
 
 export function useSessionStream(sessionId: string): SessionStream {
@@ -39,7 +37,7 @@ export function useSessionStream(sessionId: string): SessionStream {
     let seq = 0;
     let socket: WebSocket | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let pending: CanonicalEvent[] = [];
+    let pending: SessionEvent[] = [];
     let frame: number | undefined;
 
     setStream({ events: [], state: 'loading', error: undefined, historyLoaded: false });
@@ -52,7 +50,7 @@ export function useSessionStream(sessionId: string): SessionStream {
       pending = [];
       setStream((prev) => ({ ...prev, events: [...prev.events, ...batch] }));
     };
-    const enqueue = (event: CanonicalEvent): void => {
+    const enqueue = (event: SessionEvent): void => {
       if (event.seq <= seq) return;
       seq = event.seq;
       pending.push(event);
@@ -67,7 +65,7 @@ export function useSessionStream(sessionId: string): SessionStream {
           seq = page[page.length - 1].seq;
           setStream((prev) => ({ ...prev, events: [...prev.events, ...page] }));
         }
-        if (page.length < PAGE_SIZE) return;
+        if (page.length < EVENTS_PAGE) return;
       }
     };
 
@@ -86,7 +84,7 @@ export function useSessionStream(sessionId: string): SessionStream {
           setStream((prev) => ({ ...prev, state: 'live', error: undefined }));
         };
         socket.onmessage = (message) => {
-          enqueue(JSON.parse(message.data as string) as CanonicalEvent);
+          enqueue(JSON.parse(message.data as string) as SessionEvent);
         };
         socket.onclose = () => {
           if (stopped) return;

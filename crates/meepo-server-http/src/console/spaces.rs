@@ -9,7 +9,6 @@ use meepo_server_domain::{
     Channel, Identity, ModelChoice, NewSpace, SpaceUpdate, SpaceUsage, SpaceView,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
 
 use crate::error::{ApiError, Body};
 use crate::fallout::tell_workers;
@@ -67,10 +66,10 @@ async fn remove(
     State(state): Shared,
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<super::response::DeleteResponse>, ApiError> {
     let fallout = state.console.delete_space(&id, &who).await?;
     tell_workers(&state, &fallout, "space_deleted");
-    Ok(Json(json!({ "deleted": true })))
+    Ok(Json(super::response::DeleteResponse { deleted: true }))
 }
 
 #[derive(Deserialize)]
@@ -137,10 +136,10 @@ async fn bind_chats(
     Extension(who): Extension<Identity>,
     Path((id, channel_id)): Path<(String, String)>,
     Body(body): Body<ChatsBody>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<super::response::BindChatsResponse>, ApiError> {
     state
         .console
         .bind_chats(&id, &who, &channel_id, body.chat_ids)
         .await?;
-    Ok(Json(json!({ "saved": true })))
+    Ok(Json(super::response::BindChatsResponse { saved: true }))
 }

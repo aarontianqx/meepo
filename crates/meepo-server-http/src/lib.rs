@@ -15,6 +15,7 @@ mod worker_ws;
 pub use auth::{ADMIN_USER, HeaderAuthenticator};
 pub use axum::Router;
 pub use background::spawn_background;
+pub use console::console_contract;
 pub use state::{AppState, Services};
 
 use std::sync::Arc;

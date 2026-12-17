@@ -1,11 +1,11 @@
 // One conversation: header, live transcript, run controls and the console note composer.
 
+import type { SessionItem } from '../../api/contract.generated';
 import { useMemo, useState, type KeyboardEvent } from 'react';
 
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { invalidate, useQuery } from '../../api/query';
-import type { SessionItem } from '../../api/types';
 import { useSessionStream, type StreamState } from '../../api/stream';
 import { useSpace } from '../../app/context';
 import { spaceHref } from '../../app/router';
@@ -79,7 +79,7 @@ export function ConversationDetail({ session }: { session: SessionItem }): React
         </a>
         <div className='detail-head-row'>
           <div className='detail-head-text'>
-            <h2 className='truncate' title={session.title}>
+            <h2 className='truncate' title={session.title ?? undefined}>
               {sessionName(session)}
             </h2>
             <div className='detail-head-sub'>

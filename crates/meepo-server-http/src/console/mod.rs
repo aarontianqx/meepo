@@ -2,8 +2,10 @@
 //! the routes and resolves who is calling.
 
 mod admin;
+mod contract;
 mod memory;
 mod people;
+mod response;
 mod sessions;
 mod spaces;
 pub(crate) mod stream;
@@ -19,7 +21,8 @@ use axum::routing::{any, get};
 use axum::{Json, Router};
 use meepo_core::DomainError;
 use meepo_server_domain::Credentials;
-use serde_json::{Value, json};
+
+pub use contract::console_contract;
 
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -72,13 +75,20 @@ pub(super) fn credentials_of(headers: &HeaderMap) -> Credentials {
     }
 }
 
-async fn healthz(State(state): State<Arc<AppState>>) -> Json<Value> {
-    json!({
-        "status": "ok",
-        "uptimeSeconds": state.started.elapsed().as_secs(),
-        "timestamp": state.clock.now_ms(),
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct HealthStatus {
+    status: &'static str,
+    uptime_seconds: u64,
+    timestamp: i64,
+}
+
+async fn healthz(State(state): State<Arc<AppState>>) -> Json<HealthStatus> {
+    Json(HealthStatus {
+        status: "ok",
+        uptime_seconds: state.started.elapsed().as_secs(),
+        timestamp: state.clock.now_ms(),
     })
-    .into()
 }
 
 async fn me(

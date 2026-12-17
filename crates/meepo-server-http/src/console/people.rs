@@ -8,7 +8,6 @@ use axum::{Extension, Json, Router};
 use meepo_core::{EnrollmentRecord, SpaceMember, WorkerNode};
 use meepo_server_domain::{Identity, IssuedEnrollment};
 use serde::Deserialize;
-use serde_json::{Value, json};
 
 use crate::error::{ApiError, Body};
 use crate::state::AppState;
@@ -62,9 +61,11 @@ async fn remove_member(
     State(state): Shared,
     Extension(who): Extension<Identity>,
     Path((id, user_id)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<super::response::RemoveMemberResponse>, ApiError> {
     state.console.remove_member(&id, &who, &user_id).await?;
-    Ok(Json(json!({ "removed": true })))
+    Ok(Json(super::response::RemoveMemberResponse {
+        removed: true,
+    }))
 }
 
 async fn transfer_owner(
@@ -72,12 +73,14 @@ async fn transfer_owner(
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
     Body(body): Body<UserBody>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<super::response::TransferOwnerResponse>, ApiError> {
     state
         .console
         .transfer_owner(&id, &who, &body.user_id)
         .await?;
-    Ok(Json(json!({ "transferred": true })))
+    Ok(Json(super::response::TransferOwnerResponse {
+        transferred: true,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -120,9 +123,9 @@ async fn list_enrollments(
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(schemars::JsonSchema, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct IssueBody {
+pub(super) struct IssueBody {
     space_ids: Vec<String>,
     label: Option<String>,
     expires_at: Option<i64>,
@@ -164,7 +167,7 @@ async fn revoke_enrollment(
     State(state): Shared,
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<super::response::RevokeResponse>, ApiError> {
     state.console.revoke_enrollment(&who, &id).await?;
-    Ok(Json(json!({ "revoked": true })))
+    Ok(Json(super::response::RevokeResponse { revoked: true }))
 }

@@ -5,7 +5,7 @@ use meepo_core::{DomainError, PromptPreset, Space};
 use serde::{Deserialize, Serialize};
 
 /// The settings of a new space; `None` takes the default.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct NewSpace {
     pub name: String,
@@ -20,7 +20,7 @@ pub struct NewSpace {
 
 /// Changes to a space's settings; `None` leaves a setting as it is. An empty `description`,
 /// `instructions` or `repo_url` clears it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SpaceUpdate {
     pub name: Option<String>,
@@ -55,7 +55,7 @@ pub struct Fallout {
 }
 
 /// Run counts and token totals of a space.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceUsage {
     pub run_count: u64,

@@ -1,6 +1,6 @@
 # Worker Protocol
 
-> **Scope**: Defines wire protocol version **1** of the `/ws/worker` channel between `meepo-worker` (client) and `meepo-server` — framing, handshake and reconciliation, request and notification contracts, durable event sequencing, fencing, leases, and payload bounds. The Rust crate `meepo-protocol` is the single definition of every payload; the JSON Schema and TypeScript types the console consumes are generated from it.
+> **Scope**: Defines wire protocol version **1** of the `/ws/worker` channel between `meepo-worker` (client) and `meepo-server` — framing, handshake and reconciliation, request and notification contracts, durable event sequencing, fencing, leases, and payload bounds.
 
 ## 1. Transport and Framing
 

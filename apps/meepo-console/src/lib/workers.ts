@@ -1,8 +1,6 @@
 // Which of the caller's running workers could also serve a given space.
 
-import type { WorkerNode } from '@meepo/core';
-
-import type { EnrollmentRecord } from '../api/types';
+import type { EnrollmentRecord, WorkerNode } from '../api/contract.generated';
 
 export interface ReusableWorker {
   enrollment: EnrollmentRecord;
@@ -23,7 +21,7 @@ export function reusableWorkers(
   const found: ReusableWorker[] = [];
   for (const enrollment of enrollments) {
     if (!enrollment.workerId || enrollment.revokedAt) continue;
-    if (enrollment.expiresAt !== undefined && enrollment.expiresAt <= now) continue;
+    if (enrollment.expiresAt != null && enrollment.expiresAt <= now) continue;
     if (enrollment.spaceIds.includes(spaceId)) continue;
     const worker = workers.find((w) => w.id === enrollment.workerId);
     if (worker) found.push({ enrollment, worker });
@@ -33,4 +31,17 @@ export function reusableWorkers(
       Number(b.worker.status !== 'offline') - Number(a.worker.status !== 'offline') ||
       a.worker.hostname.localeCompare(b.worker.hostname)
   );
+}
+
+/** The worker appends its WebSocket path to the server origin. */
+export function workerCommand(
+  location: Pick<Location, 'protocol' | 'host'>,
+  token: string
+): string {
+  const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+  return [
+    `MEEPO_SERVER_URL=${scheme}://${location.host} \\`,
+    `MEEPO_WORKER_TOKEN=${token} \\`,
+    'cargo run --release -p meepo-worker',
+  ].join('\n');
 }

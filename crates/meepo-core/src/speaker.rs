@@ -34,7 +34,7 @@ pub fn format_user_message(content: &str, speaker: &Speaker) -> String {
 }
 
 /// A parent message the user replied to, as shown to the model and the console.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QuotedMessage {
     pub sender: String,
     pub body: String,

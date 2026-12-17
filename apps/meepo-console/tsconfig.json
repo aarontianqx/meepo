@@ -5,13 +5,5 @@
     "jsx": "react-jsx",
     "outDir": "../../.moon/cache/types/apps/meepo-console"
   },
-  "references": [
-    {
-      "path": "../../packages/core"
-    },
-    {
-      "path": "../../packages/protocol"
-    }
-  ],
   "include": ["src/**/*"]
 }

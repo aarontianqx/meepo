@@ -1,11 +1,11 @@
-import type { Space, WorkerEnrollmentToken } from '@meepo/core';
+import type { IssuedEnrollment, SpaceView } from '../../api/contract.generated';
 import { useEffect, useState } from 'react';
 
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { invalidate, setQueryData, useQuery } from '../../api/query';
 import { useSpace } from '../../app/context';
-import { reusableWorkers, type ReusableWorker } from '../../lib/workers';
+import { workerCommand, reusableWorkers, type ReusableWorker } from '../../lib/workers';
 import { workerStatus } from '../../lib/status';
 import { Chip, StatusBadge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
@@ -24,15 +24,6 @@ const EXPIRY: Array<{ id: string; label: string; ms: number | undefined }> = [
 ];
 
 type Mode = 'existing' | 'new';
-
-function workerCommand(token: string): string {
-  const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  return [
-    `MEEPO_SERVER_URL=${scheme}://${window.location.host}/ws/worker \\`,
-    `MEEPO_ENROLLMENT_TOKEN=${token} \\`,
-    'node apps/meepo-worker/dist/index.js',
-  ].join('\n');
-}
 
 /**
  * Adds a worker to the space: either one the user already runs for other spaces (no restart
@@ -102,7 +93,7 @@ function ExistingWorkerForm({
     invalidate(keys.myEnrollments);
     // The first worker of a space becomes its primary, which changes the space itself.
     const fresh = await api.getSpace(space.id);
-    setQueryData<Space[]>(keys.spaces, (list) =>
+    setQueryData<SpaceView[]>(keys.spaces, (list) =>
       (list ?? []).map((s) => (s.id === fresh.id ? fresh : s))
     );
     onClose();
@@ -188,7 +179,7 @@ function NewWorkerForm({
   const [label, setLabel] = useState('');
   const [expiry, setExpiry] = useState('never');
   const [extra, setExtra] = useState<string[]>([]);
-  const [issued, setIssued] = useState<WorkerEnrollmentToken>();
+  const [issued, setIssued] = useState<IssuedEnrollment>();
 
   const issue = async (): Promise<void> => {
     const ms = EXPIRY.find((e) => e.id === expiry)?.ms;
@@ -282,7 +273,7 @@ function Step2({
   token,
   onClose,
 }: {
-  token: WorkerEnrollmentToken;
+  token: IssuedEnrollment;
   onClose: () => void;
 }): React.JSX.Element {
   const space = useSpace();
@@ -321,12 +312,10 @@ function Step2({
       ) : (
         <>
           <p className='muted'>
-            On the machine that should run the agent, build the worker and start it with this
-            command. Run it from the Meepo checkout (the folder that contains{' '}
-            <code>apps/meepo-worker</code>); it does not need to be inside any of your own
-            repositories.
+            On the worker machine, run this command from the Meepo checkout with Rust installed. The
+            server address must be reachable from that machine.
           </p>
-          <CopyBox text={workerCommand(token.token)} multiline />
+          <CopyBox text={workerCommand(window.location, token.token)} multiline />
           <Callout tone='warn' title='Copy the token now'>
             For safety it is shown only once. If you lose it, create another token and revoke this
             one.

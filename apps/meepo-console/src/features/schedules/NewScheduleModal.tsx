@@ -1,11 +1,10 @@
-import type { ScheduleAction, ScheduleTiming } from '@meepo/core';
+import type { ScheduleAction, ScheduleTiming, SessionItem } from '../../api/contract.generated';
 import { useState } from 'react';
 
 import { errorMessage } from '../../api/client';
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { invalidate } from '../../api/query';
-import type { SessionItem } from '../../api/types';
 import { useSpace } from '../../app/context';
 import { CRON_PRESETS, describeCron } from '../../lib/cron';
 import { oneLine } from '../../lib/format';

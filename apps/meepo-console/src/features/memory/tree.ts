@@ -1,6 +1,6 @@
 // Builds the folder tree shown in the memory sidebar from flat entry paths.
 
-import type { MemoryMeta } from '../../api/types';
+import type { MemoryMetadata } from '../../api/contract.generated';
 
 export interface TreeNode {
   /** Last path segment. */
@@ -8,14 +8,14 @@ export interface TreeNode {
   /** Full path up to and including this node. */
   path: string;
   /** Present when an entry lives exactly at this path (a node can also have children). */
-  entry?: MemoryMeta;
+  entry?: MemoryMetadata;
   children: TreeNode[];
   /** Number of entries in this subtree, including this node's own. */
   count: number;
 }
 
 /** Folders first, then entries, each alphabetical; pinned entries lead their level. */
-export function buildTree(entries: MemoryMeta[]): TreeNode[] {
+export function buildTree(entries: MemoryMetadata[]): TreeNode[] {
   const root: TreeNode = { name: '', path: '', children: [], count: 0 };
   for (const entry of entries) {
     let node = root;

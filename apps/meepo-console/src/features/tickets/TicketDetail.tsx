@@ -1,18 +1,17 @@
 // One ticket: outcome, review controls, brief, and every attempt with its event trace.
 
-import type { Ticket } from '@meepo/core';
+import { MAX_TICKET_ATTEMPTS, type Ticket, type TicketAttempt } from '../../api/contract.generated';
 import { useMemo, useState } from 'react';
 
-import { api, type TicketRun } from '../../api/endpoints';
+import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { invalidate, useQuery } from '../../api/query';
 import { useSpace } from '../../app/context';
 import { spaceHref } from '../../app/router';
-import { absoluteTime, compactNumber, duration, hostOf } from '../../lib/format';
+import { absoluteTime, compactNumber, duration } from '../../lib/format';
 import {
   ACTIVE_TICKET,
   CANCELLABLE_TICKET,
-  MAX_TICKET_ATTEMPTS,
   runStatus,
   terminalReason,
   ticketStatus,
@@ -95,7 +94,7 @@ export function TicketDetail({
     }
   };
 
-  const workerName = (id: string | undefined): string | undefined =>
+  const workerName = (id: string | null | undefined): string | undefined =>
     id ? (workers.data?.find((w) => w.id === id)?.hostname ?? id.slice(0, 8)) : undefined;
 
   const endedAt = ticket.completedAt ?? (active ? Date.now() : ticket.updatedAt);
@@ -179,30 +178,6 @@ export function TicketDetail({
             </div>
             <div className='card-body stack'>
               <Markdown source={ticket.result.summary} />
-              {ticket.result.branch || ticket.result.prUrl || ticket.result.commitSha ? (
-                <div className='row-wrap'>
-                  {ticket.result.prUrl ? (
-                    <a
-                      className='chip chip-link'
-                      href={ticket.result.prUrl}
-                      target='_blank'
-                      rel='noreferrer noopener'
-                    >
-                      <Icon name='external' size={12} /> {hostOf(ticket.result.prUrl)}
-                    </a>
-                  ) : null}
-                  {ticket.result.branch ? (
-                    <Chip mono title='Branch'>
-                      <Icon name='link' size={11} /> {ticket.result.branch}
-                    </Chip>
-                  ) : null}
-                  {ticket.result.commitSha ? (
-                    <Chip mono title='Commit'>
-                      {ticket.result.commitSha.slice(0, 8)}
-                    </Chip>
-                  ) : null}
-                </div>
-              ) : null}
             </div>
           </section>
         ) : null}
@@ -332,7 +307,7 @@ function AttemptCard({
   workerName,
   defaultOpen,
 }: {
-  run: TicketRun;
+  run: TicketAttempt;
   workerName: string | undefined;
   defaultOpen: boolean;
 }): React.JSX.Element {

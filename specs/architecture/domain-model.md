@@ -16,7 +16,7 @@ Space Scope (Tenant-Isolated)
   ├── WebhookCredential       1:1 per Space + WebhookRequestRecord[] (30d dedup)
   ├── MemoryEntry[]          unique (spaceId, path), tombstone-backed revisions
   ├── Session[]              unique active (spaceId, channelId, chatId, threadId)
-  │     ├── CanonicalEvent[] ordered by (sessionId, seq)
+  │     ├── SessionEvent[] ordered by (sessionId, seq)
   │     └── CompactionCache[] keyed by (sessionId, coversThroughSeq)
   ├── Ticket[]               1:N attempts ──► Run[] + TicketReceipt[]
   ├── BotPost[]              keyed by idempotencyKey; undelivered ones await a session in their window
@@ -42,23 +42,22 @@ Meepo stores no user account table. Every authenticated HTTP request resolves a 
 
 A **Space** is the sovereign unit of isolation:
 
-| Field            | Type                     | Constraints & Semantics                                                                                                                                                                                                                                          |
-| ---------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`             | `string`                 | Primary key.                                                                                                                                                                                                                                                     |
-| `name`           | `string`                 | Required, non-empty trimmed display name.                                                                                                                                                                                                                        |
-| `description`    | `string?`                | Optional summary injected into space identity prompts.                                                                                                                                                                                                           |
-| `instructions`   | `string?`                | Optional free text on how the agent should work in this space; trimmed, blank clears it. Frozen into a session's identity prompt after the global instructions.                                                                                                  |
-| `timezone`       | `string`                 | Valid IANA timezone (defaults to `'UTC'`); default for cron schedules in this space, and the timezone in which new sessions show times to the agent. Each session copies it at creation; later changes do not affect existing sessions.                          |
-| `promptPreset`   | `'general' \| 'coding'?` | Defaults to `'general'`. `'coding'` appends isolated `git worktree` rules to new sessions/tickets.                                                                                                                                                               |
-| `boundWorkerId`  | `string?`                | Enrolled worker hosting this space's `main` sessions. Auto-set when the first enrolled worker registers.                                                                                                                                                         |
-| `requiredTags`   | `string[]`               | Worker capability tags required for placement in this space (defaults to `[]`).                                                                                                                                                                                  |
-| `model`          | `SpaceModelRef?`         | `{ modelId?: string, thinkingLevel?: 'low' \| 'high' \| 'max' }`, with at least one field set. A missing `modelId` follows the registry default model; `thinkingLevel` applies to whichever model is in effect. Falls back to the server default model if unset. |
-| `repoUrl`        | `string`                 | Optional repository hint surfaced in prompt context (defaults to `''`); never auto-cloned by Meepo.                                                                                                                                                              |
-| `defaultBranch`  | `string`                 | Branch hint paired with `repoUrl` (defaults to `'main'`).                                                                                                                                                                                                        |
-| `boundChatIds`   | `string[]`               | Read-only compatibility projection aggregating `boundChatIds` across the space's Channels.                                                                                                                                                                       |
-| `longTermMemory` | `string`                 | _Legacy compatibility field_ (`''` on new spaces); structured `MemoryEntry` records are authoritative.                                                                                                                                                           |
-| `createdAt`      | `integer`                | Creation timestamp.                                                                                                                                                                                                                                              |
-| `updatedAt`      | `integer`                | Last metadata mutation timestamp.                                                                                                                                                                                                                                |
+| Field           | Type                     | Constraints & Semantics                                                                                                                                                                                                                                          |
+| --------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`            | `string`                 | Primary key.                                                                                                                                                                                                                                                     |
+| `name`          | `string`                 | Required, non-empty trimmed display name.                                                                                                                                                                                                                        |
+| `description`   | `string?`                | Optional summary injected into space identity prompts.                                                                                                                                                                                                           |
+| `instructions`  | `string?`                | Optional free text on how the agent should work in this space; trimmed, blank clears it. Frozen into a session's identity prompt after the global instructions.                                                                                                  |
+| `timezone`      | `string`                 | Valid IANA timezone (defaults to `'UTC'`); default for cron schedules in this space, and the timezone in which new sessions show times to the agent. Each session copies it at creation; later changes do not affect existing sessions.                          |
+| `promptPreset`  | `'general' \| 'coding'?` | Defaults to `'general'`. `'coding'` appends isolated `git worktree` rules to new sessions/tickets.                                                                                                                                                               |
+| `boundWorkerId` | `string?`                | Enrolled worker hosting this space's `main` sessions. Auto-set when the first enrolled worker registers.                                                                                                                                                         |
+| `requiredTags`  | `string[]`               | Worker capability tags required for placement in this space (defaults to `[]`).                                                                                                                                                                                  |
+| `model`         | `SpaceModelRef?`         | `{ modelId?: string, thinkingLevel?: 'low' \| 'high' \| 'max' }`, with at least one field set. A missing `modelId` follows the registry default model; `thinkingLevel` applies to whichever model is in effect. Falls back to the server default model if unset. |
+| `repoUrl`       | `string`                 | Optional repository hint surfaced in prompt context (defaults to `''`); never auto-cloned by Meepo.                                                                                                                                                              |
+| `defaultBranch` | `string`                 | Branch hint paired with `repoUrl` (defaults to `'main'`).                                                                                                                                                                                                        |
+| `boundChatIds`  | `string[]`               | Read-only projection aggregating `boundChatIds` across the space's Channels.                                                                                                                                                                                     |
+| `createdAt`     | `integer`                | Creation timestamp.                                                                                                                                                                                                                                              |
+| `updatedAt`     | `integer`                | Last metadata mutation timestamp.                                                                                                                                                                                                                                |
 
 **SpaceMember** (`unique (spaceId, userId)`):
 
@@ -147,17 +146,17 @@ _Rationale: Credentials change with the upstream service and models change with 
 | `createdAt`       | `integer`                        | Creation timestamp.                                                                                           |
 | `lastActiveAt`    | `integer`                        | Last turn or binding activity timestamp.                                                                      |
 
-### CanonicalEvent & CompactionCache
+### SessionEvent & CompactionCache
 
-- **CanonicalEvent** (`primary key (sessionId, seq)`):
+- **SessionEvent** (`primary key (sessionId, seq)`):
   - `seq`: Strictly monotonic `1..N` integer per session. The transcript records what users and operators see; it deliberately omits the model's reasoning blocks and exact per-turn message framing, which the owning worker keeps in its conversation journal.
-  - `type`: `'user_message'` (legacy `'message'` accepted on read) | `'assistant_text'` | `'tool_call'` | `'tool_result'` | `'system_note'` | `'prompt_identity'` | `'prompt_snapshot'`. Streaming deltas (`text_delta`, `thinking_delta`, `tool_execution_update`) are never stored here.
+  - `type`: `user_message`, `message`, `assistant_text`, `tool_call`, `tool_result`, `system_note`, `question`, `question_resolved`, `run_started`, `run_merged`, `run_dropped`, `run_completed` or `run_failed`. A `user_message` starts a turn. A `message` records imported history or a bot post without starting a turn. Its payload carries `role` (`user` or `assistant`), `content`, `author`, optional `authorOpenId`, `externalMessageId` and `sentAt`. Streaming deltas (`text_delta`, `thinking_delta`, `tool_execution_update`) are never stored here.
   - `payload`: Structured JSON bounded to `64 KiB` for tool arguments/results. Image inputs store `ImageReference { messageId, fileKey, mimeType?, sizeBytes? }` — never raw image bytes.
   - `timestamp`: Event commit time (`integer`).
-  - `runId?`, `seq?`: Unique index on `(runId, seq)` where `runId IS NOT NULL` enforces idempotent worker event ingestion.
+  - `runId?`: Identifies the associated run. The transcript sequence counts all entries in the session. Worker event deduplication uses the separate sequence within each run.
 - **CompactionCache** (`primary key (sessionId, coversThroughSeq)`):
   - `{ sessionId, coversThroughSeq, summary (≤ 32 KiB), degraded: boolean, createdAt }`.
-  - Disposable prefix summary cache accelerating cold recovery from the transcript (a worker that resumes from its own journal does not read it); raw `CanonicalEvent` rows are never mutated or deleted, and `degraded = true` caches are excluded from snapshot reuse so future cold starts retry from raw events.
+  - Disposable prefix summary cache accelerating cold recovery from the transcript (a worker that resumes from its own journal does not read it); raw `SessionEvent` rows are never mutated or deleted, and `degraded = true` caches are excluded from snapshot reuse so future cold starts retry from raw events.
 
 ### MemoryEntry
 
@@ -184,7 +183,7 @@ Keyed uniquely by `(spaceId, path)`:
   - `attempt` (`integer`, `0` before first claim, `1..3` across dispatches), `assignedWorkerId?`.
   - `status`: `'pending' | 'claimed' | 'running' | 'completed' | 'failed' | 'cancelled' | 'manual_review'`.
   - `terminalReason?`: `'unclaimed' | 'error' | 'max_attempts' | 'abandoned' | 'cancelled'`.
-  - `result?`: `{ summary: string, branch?: string, prUrl?: string, commitSha?: string }` (`summary` is canonical; repository fields are optional legacy metadata).
+  - `result?`: `{ summary: string }`.
   - `pendingSince` (start of current `pending` interval; governs 24h unclaimed timeout), `createdAt`, `updatedAt`, `completedAt?`.
 - **TicketReceipt**: Durable outbox record `{ runId (dedup key), sessionId, content, timestamp, delivered }` guaranteeing at-least-once delivery of terminal or `manual_review` notices back to `originSessionId`.
 
@@ -244,13 +243,13 @@ At most one question per session is `open`: opening a question supersedes the pr
 
 ### Reliability Inboxes, Queues, and Retention Summary
 
-| Store / Artifact                                 | Purpose                                                            | Retention Policy                                                             |
-| ------------------------------------------------ | ------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
-| `CanonicalEvent` / `Run` / `Ticket` / `Question` | Authoritative audit and execution history                          | Permanent (no automatic server expiry)                                       |
-| `Run` in `queued`                                | The queue of session turns awaiting a worker (no secrets)          | Leaves `queued` when claimed, merged or fenced                               |
-| `InboundInbox`                                   | Raw normalized IM events persisted before domain processing        | Deleted once the message is handled; events older than **24 hours** dropped  |
-| `ProcessedMessages`                              | `(channelId, messageId)` durable IM deduplication ledger           | Swept after **7 days**                                                       |
-| `WebhookRequests`                                | `(spaceId, key)` idempotency ledger                                | Swept after **30 days**                                                      |
-| `RunCard`                                        | Crash-resilient outbound IM card projection of one run             | Marked complete once delivered and settled                                   |
-| Worker task directories                          | `<dataDir>/sessions/<id>`, `<dataDir>/tickets/<id>/attempt-N`      | Never reclaimed automatically; session directory deleted on `session.closed` |
-| Worker media cache                               | `<sessionDir>/attachments/<messageId>-<fileKey>` downloaded images | Deleted with the session directory                                           |
+| Store / Artifact                               | Purpose                                                            | Retention Policy                                                             |
+| ---------------------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| `SessionEvent` / `Run` / `Ticket` / `Question` | Authoritative audit and execution history                          | Permanent (no automatic server expiry)                                       |
+| `Run` in `queued`                              | The queue of session turns awaiting a worker (no secrets)          | Leaves `queued` when claimed, merged or fenced                               |
+| `InboundInbox`                                 | Raw normalized IM events persisted before domain processing        | Deleted once the message is handled; events older than **24 hours** dropped  |
+| `ProcessedMessages`                            | `(channelId, messageId)` durable IM deduplication ledger           | Swept after **7 days**                                                       |
+| `WebhookRequests`                              | `(spaceId, key)` idempotency ledger                                | Swept after **30 days**                                                      |
+| `RunCard`                                      | Crash-resilient outbound IM card projection of one run             | Marked complete once delivered and settled                                   |
+| Worker task directories                        | `<dataDir>/sessions/<id>`, `<dataDir>/tickets/<id>/attempt-N`      | Never reclaimed automatically; session directory deleted on `session.closed` |
+| Worker media cache                             | `<sessionDir>/attachments/<messageId>-<fileKey>` downloaded images | Deleted with the session directory                                           |

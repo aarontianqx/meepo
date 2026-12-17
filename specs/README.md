@@ -51,7 +51,7 @@ Any code change that alters an observable contract or invariant must update its 
 ### 2.4 Concrete Do / Don't Examples
 
 - **Do not delegate contracts to source files**
-  - _Don't_: `"Channel fields live in channel-service.ts; see packages/core for Session fields."`
+  - _Don't_: `"Channel fields live in channel-service.ts; see the source for Session fields."`
   - _Do_: Define logical fields, types, constraints, uniqueness rules, and secret-redaction semantics directly in `architecture/domain-model.md`.
 - **Rewrite cleanly in place; never append chronological patch notes**
   - _Don't_: `"Update (R5): Schema 20 deletes legacy session_compactions rows because v18/v19 could not track inherited degradation."`

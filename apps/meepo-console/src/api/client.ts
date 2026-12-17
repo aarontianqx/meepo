@@ -1,5 +1,7 @@
 /** HTTP transport for the control-plane API: identity header, error envelope, JSON parsing. */
 
+import type { ErrorPayload } from './contract.generated';
+
 const USER_STORAGE_KEY = 'meepo.userId';
 
 let currentUserId: string = localStorage.getItem(USER_STORAGE_KEY) ?? '';
@@ -28,10 +30,6 @@ export class ApiError extends Error {
   }
 }
 
-interface ErrorPayload {
-  error?: { code?: string; message?: string; currentRevision?: number };
-}
-
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
@@ -51,7 +49,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
       const payload = (await res.json()) as ErrorPayload;
       code = payload.error?.code ?? code;
       message = payload.error?.message ?? message;
-      currentRevision = payload.error?.currentRevision;
+      currentRevision = payload.error?.currentRevision ?? undefined;
     } catch {
       // error body was not JSON; keep defaults
     }

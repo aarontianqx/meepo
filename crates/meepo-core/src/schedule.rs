@@ -8,7 +8,7 @@ pub const SCHEDULE_STALE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// At most this many active `resume_session` schedules wake one session.
 pub const MAX_SCHEDULES_PER_SESSION: usize = 50;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScheduleTiming {
     /// Fires once, as soon as the clock reaches `at` (Unix milliseconds).
@@ -21,7 +21,7 @@ pub enum ScheduleTiming {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -42,7 +42,7 @@ pub enum ScheduleAction {
     ResumeSession { session_id: String, prompt: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScheduleStatus {
     Active,
@@ -71,7 +71,7 @@ impl ScheduleStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Schedule {
     pub id: String,
@@ -87,7 +87,7 @@ pub struct Schedule {
 }
 
 /// A schedule with the instant it fires next, as the console lists it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleItem {
     #[serde(flatten)]

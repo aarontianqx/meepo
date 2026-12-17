@@ -8,7 +8,7 @@ use meepo_core::{
     RunView, Schedule, ScheduleAction, ScheduleItem, ScheduleTiming, Session, SessionEvent, Space,
     SpaceMember, SpaceRole, StoredEvent, Ticket, WorkerNode,
 };
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 
 use crate::auth::{Identity, generate_token, hash_token};
 use crate::memory::{MemoryService, MemoryWindow, MemoryWriteInput, ReadWindow};
@@ -21,7 +21,7 @@ use crate::scheduler::ScheduleService;
 use crate::webhook::{WebhookAuth, WebhookService, WebhookTicket};
 
 /// Who the caller is, as `GET /api/me` shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Me {
     pub user_id: String,
@@ -30,18 +30,16 @@ pub struct Me {
 }
 
 /// A space as the console shows it: with the group chats its channels route to it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceView {
     #[serde(flatten)]
     pub space: Space,
     pub bound_chat_ids: Vec<String>,
-    /// Kept for the console's entity shape; long-term memory lives in the memory store.
-    pub long_term_memory: String,
 }
 
 /// A freshly issued enrollment: the record and the one-time plaintext token.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssuedEnrollment {
     #[serde(flatten)]
@@ -50,16 +48,10 @@ pub struct IssuedEnrollment {
 }
 
 /// A turn the console posted: the transcript entry and the run it queued.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize)]
 pub struct PostedTurn {
     pub event: SessionEvent,
-    #[serde(serialize_with = "as_run_view")]
-    pub run: Run,
-}
-
-/// The run as the REST contract shows it.
-fn as_run_view<S: Serializer>(run: &Run, serializer: S) -> Result<S::Ok, S::Error> {
-    RunView::from(run.clone()).serialize(serializer)
+    pub run: RunView,
 }
 
 /// The console's operations over the store, each authorized against the caller.
@@ -514,7 +506,10 @@ impl ConsoleApi {
             .store
             .post_turn(session_id, turn, self.clock.now_ms())
             .await?;
-        Ok(PostedTurn { event, run })
+        Ok(PostedTurn {
+            event,
+            run: run.into(),
+        })
     }
 
     pub async fn abort_run(
@@ -882,6 +877,5 @@ fn view(space: Space, channels: &[Channel]) -> SpaceView {
     SpaceView {
         space,
         bound_chat_ids,
-        long_term_memory: String::new(),
     }
 }

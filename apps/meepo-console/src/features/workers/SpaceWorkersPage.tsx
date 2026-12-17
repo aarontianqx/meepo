@@ -1,12 +1,11 @@
 // Space workers: who runs the agent, which one hosts conversations, and how workers join.
 
-import type { Space } from '@meepo/core';
+import type { EnrollmentRecord, SpaceView } from '../../api/contract.generated';
 import { useState } from 'react';
 
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { invalidate, setQueryData, useQuery } from '../../api/query';
-import type { EnrollmentRecord } from '../../api/types';
 import { useSpace } from '../../app/context';
 import { absoluteTime } from '../../lib/format';
 import { Badge } from '../../ui/Badge';
@@ -53,7 +52,7 @@ export function SpaceWorkersPage(): React.JSX.Element {
       key: id,
     });
     if (updated)
-      setQueryData<Space[]>(keys.spaces, (cur) =>
+      setQueryData<SpaceView[]>(keys.spaces, (cur) =>
         (cur ?? []).map((s) => (s.id === updated.id ? updated : s))
       );
   };

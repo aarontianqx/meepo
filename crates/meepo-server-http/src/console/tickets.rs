@@ -13,7 +13,6 @@ use meepo_server_domain::{
     Credentials, Identity, NewTicket, TicketAttempt, WEBHOOK_TOKEN_PREFIX, WebhookTicket,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
 
 use super::credentials_of;
 use crate::error::{ApiError, Body};
@@ -155,9 +154,9 @@ async fn list_schedules(
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(schemars::JsonSchema, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct ScheduleBody {
+pub(super) struct ScheduleBody {
     space_id: String,
     timing: ScheduleTiming,
     action: ScheduleAction,
@@ -188,18 +187,18 @@ async fn issue_token(
     State(state): Shared,
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<super::response::TokenResponse>, ApiError> {
     let token = state.console.issue_webhook_token(&who, &id).await?;
-    Ok(Json(json!({ "token": token })))
+    Ok(Json(super::response::TokenResponse { token }))
 }
 
 async fn revoke_token(
     State(state): Shared,
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<super::response::RevokeResponse>, ApiError> {
     state.console.revoke_webhook_token(&who, &id).await?;
-    Ok(Json(json!({ "revoked": true })))
+    Ok(Json(super::response::RevokeResponse { revoked: true }))
 }
 
 /// `POST /api/webhooks/:spaceId/tickets`: the space's webhook token or a signed-in member.

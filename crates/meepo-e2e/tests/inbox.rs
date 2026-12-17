@@ -85,6 +85,11 @@ async fn an_event_too_old_to_replay_is_dropped() {
         .restart_after(|db| leave_in_inbox(db, &channel, "om_old", &event, 1_000_000 - 2 * DAY_MS))
         .await;
     feishu.connected().await;
+    // Opening the socket and replaying the inbox are concurrent startup tasks.
+    support::eventually("the expired entry to be discarded", || async {
+        inbox_rows(&stack.db_path()) == 0
+    })
+    .await;
     feishu.forget_connection();
     stack
         .restart_after(|db| assert_eq!(inbox_rows(db), 0))

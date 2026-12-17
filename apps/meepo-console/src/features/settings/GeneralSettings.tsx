@@ -1,4 +1,4 @@
-import type { Space } from '@meepo/core';
+import type { SpaceView } from '../../api/contract.generated';
 import { useState } from 'react';
 
 import { api } from '../../api/endpoints';
@@ -39,7 +39,7 @@ export function GeneralSettings(): React.JSX.Element {
       { success: 'Settings saved' }
     );
     if (updated)
-      setQueryData<Space[]>(keys.spaces, (cur) =>
+      setQueryData<SpaceView[]>(keys.spaces, (cur) =>
         (cur ?? []).map((s) => (s.id === updated.id ? updated : s))
       );
   };
@@ -135,7 +135,7 @@ function DangerZone(): React.JSX.Element | null {
     if (!ok) return;
     const done = await run(() => api.deleteSpace(space.id), { success: 'Space deleted' });
     if (!done) return;
-    setQueryData<Space[]>(keys.spaces, (cur) => (cur ?? []).filter((s) => s.id !== space.id));
+    setQueryData<SpaceView[]>(keys.spaces, (cur) => (cur ?? []).filter((s) => s.id !== space.id));
     localStorage.removeItem(LAST_SPACE_KEY);
     navigate('#/spaces');
   };

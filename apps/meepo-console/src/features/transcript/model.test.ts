@@ -1,4 +1,4 @@
-import type { CanonicalEvent } from '@meepo/protocol';
+import type { SessionEvent } from '../../api/contract.generated';
 import { describe, expect, it } from 'vitest';
 
 import { argsSummary, buildTimeline } from './model';
@@ -8,7 +8,7 @@ const event = (
   type: string,
   payload: unknown,
   timestamp = seq * 1000
-): CanonicalEvent => ({
+): SessionEvent => ({
   seq,
   type,
   payload,
@@ -19,12 +19,23 @@ describe('buildTimeline', () => {
   it('maps user and assistant messages in event order', () => {
     const items = buildTimeline([
       event(1, 'user_message', { role: 'user', content: 'hi', author: 'Mia', images: [{}, {}] }),
-      event(2, 'message', { role: 'assistant', content: 'hello' }),
-      event(3, 'message', { role: 'tool', content: 'hidden' }),
+      event(2, 'assistant_text', { content: 'hello' }),
     ]);
     expect(items).toMatchObject([
       { kind: 'user', author: 'Mia', content: 'hi', imageCount: 2 },
       { kind: 'assistant', content: 'hello' },
+    ]);
+  });
+
+  it('shows imported chat history with the original speaker roles', () => {
+    expect(
+      buildTimeline([
+        event(1, 'message', { role: 'user', author: 'Mia', content: 'earlier' }),
+        event(2, 'message', { role: 'assistant', content: 'noted' }),
+      ])
+    ).toMatchObject([
+      { kind: 'user', author: 'Mia', content: 'earlier' },
+      { kind: 'assistant', content: 'noted' },
     ]);
   });
 
@@ -79,15 +90,15 @@ describe('buildTimeline', () => {
     ]);
   });
 
-  it('shows the base prompt once and reports run outcomes', () => {
+  it('reports run outcomes', () => {
     const items = buildTimeline([
-      event(1, 'prompt_identity', { base: 'You are Meepo.' }),
-      event(2, 'prompt_snapshot', { base: 'You are Meepo.' }),
-      event(3, 'run_started', {}),
-      event(4, 'run_failed', { error: 'boom' }),
+      event(1, 'run_started', {}),
+      event(2, 'run_failed', { error: 'boom' }),
     ]);
-    expect(items.map((i) => i.kind)).toEqual(['setup', 'run', 'run']);
-    expect(items[2]).toMatchObject({ outcome: 'failed', text: 'boom' });
+    expect(items).toMatchObject([
+      { kind: 'run', outcome: 'started' },
+      { kind: 'run', outcome: 'failed', text: 'boom' },
+    ]);
   });
 });
 
@@ -109,7 +120,7 @@ describe('buildTimeline quotes and call ids', () => {
   });
 
   it('pairs results within their own run when call ids repeat across runs', () => {
-    const withRun = (e: CanonicalEvent, runId: string): CanonicalEvent => ({ ...e, runId });
+    const withRun = (e: SessionEvent, runId: string): SessionEvent => ({ ...e, runId });
     const items = buildTimeline([
       withRun(event(1, 'tool_call', { toolCallId: 'call_0', toolName: 'a', args: {} }), 'r1'),
       withRun(event(2, 'tool_result', { toolCallId: 'call_0', result: 'one' }), 'r1'),

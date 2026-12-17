@@ -1,8 +1,5 @@
 //! The local tools of a worker: `read`, `write`, `edit`, `bash`, `grep`, `find` and `ls`, rooted at
 //! a task directory.
-//!
-//! Their model-facing behavior (argument shapes, result texts, truncation notices) follows the
-//! tools the TypeScript worker uses, so a model sees the same tools after the rewrite.
 
 mod bash;
 mod budget;

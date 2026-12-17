@@ -1,6 +1,6 @@
 /** Pure helpers for the provider -> model registry views. */
 
-import type { ReasoningEffort } from '@meepo/protocol';
+import type { ReasoningEffort } from '../api/contract.generated';
 
 /** The wire protocols a provider can speak; the values are what the server stores and accepts. */
 export const PROVIDER_KINDS = [

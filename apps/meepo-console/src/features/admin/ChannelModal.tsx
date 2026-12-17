@@ -1,12 +1,11 @@
 // The dialog that connects a Feishu bot to a space, from the Channels page or a space's settings.
 
-import type { Space } from '@meepo/core';
+import type { Channel, SpaceView } from '../../api/contract.generated';
 import { useState } from 'react';
 
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { invalidate, useQuery } from '../../api/query';
-import type { Channel } from '../../api/types';
 import { Button } from '../../ui/Button';
 import { Field, Input, Select, TagInput } from '../../ui/Form';
 import { Callout } from '../../ui/Misc';
@@ -25,7 +24,7 @@ export function ChannelModal({
   onClose,
 }: {
   channel?: Channel;
-  space?: Space;
+  space?: SpaceView;
   onClose: () => void;
 }): React.JSX.Element {
   const { run, pending } = useAction();

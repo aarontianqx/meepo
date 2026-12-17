@@ -2,17 +2,15 @@
 
 use meepo_core::DomainError;
 use meepo_protocol::dispatch::ModelKind;
+use meepo_protocol::limits::MIN_CONTEXT_WINDOW;
 use meepo_protocol::reasoning::ReasoningEffort;
 use serde::{Deserialize, Serialize};
-
-/// The smallest context window the compaction chunking can work with.
-const MIN_CONTEXT_WINDOW: u32 = 4096;
 
 /// Longest registry id; ids are chosen by the administrator and appear in URLs.
 const MAX_ID_LEN: usize = 64;
 
 /// A provider as the console sees it: the key is never part of it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderView {
     pub id: String,
@@ -25,7 +23,7 @@ pub struct ProviderView {
 }
 
 /// An upsert of a provider.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProviderInput {
     pub id: String,
@@ -48,7 +46,7 @@ pub struct Capabilities {
 }
 
 /// A model entry as the console sees it: no endpoint, no credentials.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelOption {
     pub id: String,
@@ -67,7 +65,7 @@ pub struct ModelOption {
 
 /// An upsert of a model entry. An omitted capability is suggested from the model name on create
 /// and keeps its stored value on update.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ModelInput {
     pub id: String,
@@ -89,7 +87,7 @@ pub struct ModelInput {
 }
 
 /// A space's choice: a model, a thinking level, or both.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ModelChoice {
     #[serde(default)]

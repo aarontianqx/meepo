@@ -1,7 +1,6 @@
 /** Plain-language summaries of schedules. */
 
-import type { Schedule } from '@meepo/core';
-
+import type { Schedule } from '../api/contract.generated';
 import { describeCron } from './cron';
 import { absoluteTime } from './format';
 

@@ -86,6 +86,10 @@ impl Stack {
         Stack::launch(dir, clock, console_dist, feishu_base_url).await
     }
 
+    pub fn db_path(&self) -> std::path::PathBuf {
+        self.dir.path().join("meepo.db")
+    }
+
     /// Stops the server, lets `edit` change its database file, and starts a server on it again:
     /// a restart, with whatever `edit` left behind as if a crash had.
     pub async fn restart_after(self, edit: impl FnOnce(&std::path::Path)) -> Stack {

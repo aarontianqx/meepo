@@ -1,7 +1,7 @@
 /** Display names for sessions, which have no name of their own. */
 
+import type { SessionItem } from '../api/contract.generated';
 import { sessionFlavor } from './status';
-import type { SessionItem } from '../api/types';
 
 /** The conversation's headline: its opening message. */
 export function sessionName(session: SessionItem): string {

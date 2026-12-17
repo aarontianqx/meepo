@@ -1,6 +1,6 @@
 // Tickets: background tasks the agent works on by itself, with review and retry controls.
 
-import type { Ticket } from '@meepo/core';
+import { MAX_TICKET_ATTEMPTS, type Ticket } from '../../api/contract.generated';
 import { useEffect, useMemo, useState } from 'react';
 
 import { api } from '../../api/endpoints';
@@ -8,7 +8,7 @@ import { keys } from '../../api/keys';
 import { useQuery } from '../../api/query';
 import { useSpace } from '../../app/context';
 import { navigate, spaceHref, type SectionProps } from '../../app/router';
-import { MAX_TICKET_ATTEMPTS, ACTIVE_TICKET, ticketStatus } from '../../lib/status';
+import { ACTIVE_TICKET, ticketStatus } from '../../lib/status';
 import { StatusBadge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
 import { Icon } from '../../ui/Icon';

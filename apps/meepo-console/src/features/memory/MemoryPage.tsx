@@ -1,11 +1,11 @@
 // Memory: the space's shared notebook, browsable as a folder tree with search and an editor.
 
+import type { MemorySearchHit } from '../../api/contract.generated';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { useQuery } from '../../api/query';
-import type { MemorySearchHit } from '../../api/types';
 import { useSpace } from '../../app/context';
 import { navigate, spaceHref, type SectionProps } from '../../app/router';
 import { MEMORY_ENTRY_CAP, NEW_ENTRY } from '../../lib/memory';
