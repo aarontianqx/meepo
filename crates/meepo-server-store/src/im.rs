@@ -196,7 +196,7 @@ impl ImStore for SqliteStore {
                 author_name: message.author_name,
                 chat_label: message.chat_label,
                 sent_at: message.sent_at,
-                images: message.images,
+                attachments: message.attachments,
             });
             let (_, run) = queue_turn(tx, &session, &turn, now)?;
             Ok(Some(run))

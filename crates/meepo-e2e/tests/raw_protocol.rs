@@ -41,6 +41,59 @@ async fn setup() -> Setup {
     }
 }
 
+#[tokio::test]
+async fn media_upload_requires_a_valid_token_and_live_epoch_and_caps_bytes() {
+    let mut s = setup().await;
+    s.worker
+        .append(&s.run_id, s.epoch, vec![(1, started(WORKER))])
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+    let request = |epoch: u64| {
+        client.post(format!("http://{}/worker/media/send?workerId={WORKER}&runId={}&dispatchEpoch={epoch}&idempotencyKey=k&kind=file&fileName=a.txt",s.stack.addr(),s.run_id))
+    };
+    assert_eq!(
+        request(s.epoch)
+            .bearer_auth("invalid")
+            .body("a")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        request(s.epoch + 1)
+            .bearer_auth(&s.space.token)
+            .body("a")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    assert_eq!(
+        request(s.epoch)
+            .bearer_auth(&s.space.token)
+            .body(vec![0; meepo_protocol::limits::MEDIA_MAX_BYTES + 1])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        413
+    );
+    assert_eq!(
+        request(s.epoch)
+            .bearer_auth(&s.space.token)
+            .body("")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+}
+
 mod handshake {
     use super::*;
 
@@ -56,7 +109,7 @@ mod handshake {
         let mut worker = RawWorker::open(stack.addr(), Some("not-a-token"))
             .await
             .unwrap();
-        let failure = worker.hello(WORKER, (1, 1)).await.unwrap_err();
+        let failure = worker.hello(WORKER, (2, 2)).await.unwrap_err();
         assert_eq!(failure.reason, "unauthorized");
     }
 
@@ -78,13 +131,13 @@ mod handshake {
     }
 
     #[tokio::test]
-    async fn a_protocol_range_without_version_one_is_refused() {
+    async fn a_protocol_range_without_version_two_is_refused() {
         let stack = Stack::start().await;
         let space = stack.space().await;
         let mut worker = RawWorker::open(stack.addr(), Some(&space.token))
             .await
             .unwrap();
-        let failure = worker.hello(WORKER, (2, 3)).await.unwrap_err();
+        let failure = worker.hello(WORKER, (1, 1)).await.unwrap_err();
         assert_eq!(failure.reason, "validation");
     }
 
@@ -96,7 +149,7 @@ mod handshake {
         let mut worker = RawWorker::open(stack.addr(), Some(&space.token))
             .await
             .unwrap();
-        worker.hello(WORKER, (1, 1)).await.unwrap();
+        worker.hello(WORKER, (2, 2)).await.unwrap();
         worker
             .call(
                 "run.reconcile",
@@ -334,7 +387,7 @@ mod reconcile {
         let mut worker = RawWorker::open(s.stack.addr(), Some(&s.space.token))
             .await
             .unwrap();
-        worker.hello(WORKER, (1, 1)).await.unwrap();
+        worker.hello(WORKER, (2, 2)).await.unwrap();
         let verdict = worker
             .call(
                 "run.reconcile",

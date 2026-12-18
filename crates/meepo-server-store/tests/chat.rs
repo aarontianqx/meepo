@@ -1,5 +1,5 @@
 //! What an agent in a chat window learns and does besides its turns: imported history that rides
-//! in the next prompt, the bot's own posts, structured questions, and the images a run may fetch.
+//! in the next prompt, the bot's own posts, structured questions, and the attachments a run may fetch.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 use meepo_core::{
     DomainError, Question, QuestionAnswer, QuestionOption, QuestionStatus, SessionKind,
 };
-use meepo_protocol::dispatch::ImageReference;
+use meepo_protocol::dispatch::Attachment;
 use meepo_server_domain::{
     BotPost, ChatMessage, Effect, HistoryEntry, ImStore, NewCompaction, NewSpace, OpenWindow,
     OutboundStore, QuestionEffects, QuestionStore, Resolution, SessionStore, SpaceStore,
@@ -64,7 +64,7 @@ fn message(id: &str, text: &str) -> ChatMessage {
         author_name: "Ann".to_owned(),
         chat_label: None,
         sent_at: Some(5),
-        images: vec![],
+        attachments: vec![],
     }
 }
 
@@ -561,19 +561,19 @@ mod questions {
     }
 }
 
-mod run_images {
+mod run_attachments {
     use super::*;
 
     #[tokio::test]
-    async fn a_run_may_fetch_exactly_the_images_its_turn_carries() {
+    async fn a_run_may_fetch_exactly_the_attachments_its_turn_carries() {
         let (store, space, _dir) = open().await;
         let session = store.open_window(window(&space, "t"), 1).await.unwrap();
         let mut with_image = message("om_1", "look");
-        with_image.images = vec![ImageReference {
+        with_image.attachments = vec![Attachment {
             message_id: "om_pic".to_owned(),
             file_key: "img_1".to_owned(),
-            mime_type: None,
-            size_bytes: None,
+            file_name: None,
+            kind: meepo_protocol::dispatch::MediaKind::Image,
         }];
         let run = store
             .post_chat_turn(CHANNEL, &session.id, with_image, 2)
@@ -586,17 +586,39 @@ mod run_images {
             let store = &store;
             async move {
                 store
-                    .run_image_channel(&run_id, &message, &key)
+                    .run_attachment_channel(
+                        &run_id,
+                        &message,
+                        &key,
+                        meepo_protocol::dispatch::MediaKind::Image,
+                    )
                     .await
                     .unwrap()
             }
         };
         assert_eq!(channel("om_pic", "img_1").await.as_deref(), Some(CHANNEL));
+        assert!(
+            store
+                .run_attachment_channel(
+                    &run.id,
+                    "om_pic",
+                    "img_1",
+                    meepo_protocol::dispatch::MediaKind::File
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(channel("om_pic", "img_other").await.is_none());
         assert!(channel("om_other", "img_1").await.is_none());
         assert!(
             store
-                .run_image_channel("run_other", "om_pic", "img_1")
+                .run_attachment_channel(
+                    "run_other",
+                    "om_pic",
+                    "img_1",
+                    meepo_protocol::dispatch::MediaKind::Image
+                )
                 .await
                 .unwrap()
                 .is_none()

@@ -96,10 +96,10 @@ function Entry({ item }: { item: Exclude<TimelineItem, { kind: 'tool' }> }): Rea
               </blockquote>
             ) : null}
             <div className='msg-user-text'>{item.content}</div>
-            {item.imageCount > 0 ? (
+            {item.attachmentCount > 0 ? (
               <div className='msg-attach'>
-                <Icon name='file' size={13} /> {item.imageCount} image
-                {item.imageCount === 1 ? '' : 's'} attached
+                <Icon name='file' size={13} /> {item.attachmentCount} attachment
+                {item.attachmentCount === 1 ? '' : 's'}
               </div>
             ) : null}
           </div>

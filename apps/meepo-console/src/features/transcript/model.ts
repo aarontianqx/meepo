@@ -46,7 +46,7 @@ export type TimelineItem =
       content: string;
       /** The message this one replied to, when the user quoted one. */
       quote?: QuotedMessage;
-      imageCount: number;
+      attachmentCount: number;
     }
   | { kind: 'assistant'; key: string; at: number; content: string }
   | { kind: 'note'; key: string; at: number; content: string; from?: string }
@@ -95,7 +95,7 @@ export function buildTimeline(events: SessionEvent[]): TimelineItem[] {
           content?: string;
           author?: string;
           authorOpenId?: string;
-          images?: unknown[];
+          attachments?: unknown[];
         } | null;
         if (!message || typeof message.content !== 'string') break;
         // Imported history can include the bot's own replies without a run of their own.
@@ -111,7 +111,7 @@ export function buildTimeline(events: SessionEvent[]): TimelineItem[] {
           author: message.author ?? message.authorOpenId,
           content: text,
           quote,
-          imageCount: message.images?.length ?? 0,
+          attachmentCount: message.attachments?.length ?? 0,
         });
         break;
       }

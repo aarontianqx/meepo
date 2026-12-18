@@ -46,19 +46,35 @@ pub enum SessionKind {
     Thread,
 }
 
-/// An image attached to a message, fetched over the media endpoint.
+/// The platform resource type, also used to choose native image or file delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    Image,
+    File,
+}
+
+impl MediaKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::File => "file",
+        }
+    }
+}
+
+/// A resource of one specific message. Its bytes never travel over the worker socket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ImageReference {
+pub struct Attachment {
     pub message_id: String,
     pub file_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mime_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size_bytes: Option<u64>,
+    pub file_name: Option<String>,
+    pub kind: MediaKind,
 }
 
-/// The request body of the media endpoint: one image of the turn a run carries, asked for by the
+/// The request body of the media endpoint: one attachment of the turn a run carries, asked for by the
 /// worker holding the run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -66,7 +82,7 @@ pub struct MediaParams {
     pub worker_id: String,
     pub run_id: String,
     pub dispatch_epoch: u32,
-    pub image: ImageReference,
+    pub attachment: Attachment,
 }
 
 /// The unit of work a run executes.
@@ -87,7 +103,7 @@ pub enum DispatchTarget {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         merged_source_ids: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        images: Vec<ImageReference>,
+        attachments: Vec<Attachment>,
     },
     /// An isolated task in a fresh directory.
     Ticket {
@@ -181,4 +197,17 @@ pub enum DispatchResult {
         reason: RejectReason,
         message: String,
     },
+}
+
+/// Query parameters for a binary ImSend call. Only the basename is sent as file metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct UploadParams {
+    pub worker_id: String,
+    pub run_id: String,
+    pub dispatch_epoch: u32,
+    pub idempotency_key: String,
+    pub kind: MediaKind,
+    pub file_name: String,
+    pub target_chat_id: Option<String>,
 }

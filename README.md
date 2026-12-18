@@ -68,10 +68,12 @@ The first enrolled worker to register for an unbound space becomes its default `
 
 As a global admin, register a Feishu channel in **Channels** with its `appId`, `appSecret`, and target `spaceId`; the server picks it up within 10 seconds. Bind allowed group `chat_id`s from the space detail page or channel editor. An empty private-chat `allowedOpenIds` list admits any user able to message the bot. The server dials out to Feishu, so it needs no public URL.
 
+When using a reverse proxy, route both `/worker/media` and `/worker/media/send` to the server and allow request bodies up to 10 MiB. Upgrade the server and workers together. They must use the same worker protocol version.
+
 In the Feishu Developer Console:
 
 1. Enable the Bot capability.
-2. Grant message receive/read/send/reply, image resource download, and CardKit create/update permissions, plus contact read (`contact:user.base:readonly`) so speakers appear by display name instead of `open_id`, then publish a version.
+2. Grant message receive/read/send/reply, image and file resource upload/download, and CardKit create/update permissions, plus contact read (`contact:user.base:readonly`) so speakers appear by display name instead of `open_id`, then publish a version.
 3. Configure event delivery via **Long Connection** (WebSocket) for `im.message.receive_v1` and card action callback `card.action.trigger`. Run exactly one long-connection consumer per Feishu app: Feishu delivers each event to only one of several connections, so a second consumer (another bot gateway on the same app) makes Meepo lose events at random.
 
 In a bound group, mentioning `@bot` in the main stream opens a dedicated thread session; subsequent replies inside an engaged thread require no mention, while replying to a main-stream message with `@bot` continues the group's main session. `/new` resets a private-chat or group-main session (group `/new` requires `@bot`). Use the streaming card's **停止** button or the console's **Stop** action to interrupt an active run.
@@ -160,7 +162,7 @@ pnpm check                                # lint, typecheck, tests and contract 
 
 - **Single control-plane instance**: Embedded SQLite and per-channel Feishu WebSocket connections assume a single `meepo-server` process. Back up SQLite with the SQLite backup API, or after stopping the server (copying WAL files safely).
 - **Upgrades**: SQLite schema migrations apply automatically on startup without wiping data; always back up the database before upgrading. Server and worker must speak the same wire protocol version; a mismatched worker is rejected at registration, so upgrade both together.
-- **Security boundaries**: Channel secrets and tenant tokens never leave `meepo-server` (Feishu images are proxied through the server's authorized media endpoint). Model API keys are encrypted at rest on the server and injected over the worker WebSocket per dispatch: use `wss://` (TLS) whenever workers connect across network boundaries, and enroll only workers whose host operators are trusted with the space's model credentials.
+- **Security boundaries**: Channel secrets and tenant tokens never leave `meepo-server` (Feishu files and images are proxied through the server's authorized media endpoint). Model API keys are encrypted at rest on the server and injected over the worker WebSocket per dispatch: use `wss://` (TLS) whenever workers connect across network boundaries, and enroll only workers whose host operators are trusted with the space's model credentials.
 
 Use a separate Feishu application for each active deployment. Simultaneous long connections for one application can split incoming events between deployments.
 

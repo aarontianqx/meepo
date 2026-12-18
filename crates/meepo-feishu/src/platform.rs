@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use meepo_core::{DomainError, Question};
-use meepo_protocol::dispatch::ImageReference;
+use meepo_protocol::dispatch::Attachment;
 use meepo_server_domain::{
     CardTarget, ChatPlatform, MEDIA_MAX_BYTES, Media, PostTarget, PostedCard,
 };
@@ -40,6 +40,18 @@ impl ChatPlatform for FeishuPlatform {
         Ok(sent.message_id)
     }
 
+    async fn send_media(
+        &self,
+        target: &PostTarget,
+        upload: meepo_server_domain::Upload,
+        uuid: &str,
+    ) -> Result<String, DomainError> {
+        self.api
+            .send_media(target, upload, uuid)
+            .await
+            .map(|sent| sent.message_id)
+            .map_err(unavailable)
+    }
     async fn post_question(
         &self,
         target: &CardTarget,
@@ -92,10 +104,10 @@ impl ChatPlatform for FeishuPlatform {
         }
     }
 
-    async fn read_media(&self, image: &ImageReference) -> Result<Media, DomainError> {
+    async fn read_media(&self, attachment: &Attachment) -> Result<Media, DomainError> {
         let (bytes, mime_type) = self
             .api
-            .download_image(&image.message_id, &image.file_key, MEDIA_MAX_BYTES)
+            .download_media(attachment, MEDIA_MAX_BYTES)
             .await
             .map_err(unavailable)?;
         Ok(Media { bytes, mime_type })

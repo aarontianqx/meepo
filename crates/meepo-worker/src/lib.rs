@@ -3,6 +3,7 @@
 //! A run outlives connections. Its events wait in a [`run_channel`] queue until the server
 //! acknowledges them, and a run that loses the link waits for the next connection and resends.
 
+mod attachment_file;
 mod cold_summary;
 mod config;
 mod identity;

@@ -209,7 +209,7 @@ impl Gateway {
             return Ok(());
         };
         if let Some(kind) = &msg.unsupported_type {
-            let text = format!("暂不支持「{kind}」类型的消息，请改用文字、图片或富文本。");
+            let text = format!("暂不支持「{kind}」类型的消息，请改用文字、文件、图片或富文本。");
             self.api
                 .reply_text(
                     &msg.message_id,
@@ -324,7 +324,7 @@ impl Gateway {
             author_name: self.api.user_name(&msg.sender_open_id).await,
             chat_label: Some(chat_label),
             sent_at: msg.create_time,
-            images: folded.images,
+            attachments: folded.attachments,
         };
         let placement = self.im.post(&channel.id, &session, message).await?;
         if let Placement::Queued {

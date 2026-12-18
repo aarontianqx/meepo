@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use meepo_core::{DomainError, Run, SessionEvent, SessionKind, Space};
-use meepo_protocol::dispatch::{DispatchSource, ImageReference, ModelConfig, RejectReason};
+use meepo_protocol::dispatch::{Attachment, DispatchSource, ModelConfig, RejectReason};
 use meepo_protocol::events::SequencedEvent;
 use meepo_protocol::handshake::ReconcileRun;
 use serde_json::Value;
@@ -141,7 +141,7 @@ pub struct ClaimedRun {
 pub struct TurnBrief {
     pub session_kind: SessionKind,
     pub source: DispatchSource,
-    pub images: Vec<ImageReference>,
+    pub attachments: Vec<Attachment>,
     /// Where each message of the turn came from: its platform message id, else the id of the run
     /// that carried it. The turn's own message comes first, then the merged ones in order.
     pub merged_source_ids: Vec<String>,
@@ -217,13 +217,14 @@ pub trait WorkerStore: Send + Sync {
         now: i64,
     ) -> Result<(), DomainError>;
 
-    /// The channel of the session whose turn `run_id` carries this exact image, if it does:
-    /// the only images a worker may download.
-    async fn run_image_channel(
+    /// The channel of the session whose turn `run_id` carries this exact attachment, if it does:
+    /// the only attachments a worker may download.
+    async fn run_attachment_channel(
         &self,
         run_id: &str,
         message_id: &str,
         file_key: &str,
+        kind: meepo_protocol::dispatch::MediaKind,
     ) -> Result<Option<String>, DomainError>;
 
     /// The space and session or ticket behind a run, and its author.

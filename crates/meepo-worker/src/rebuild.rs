@@ -30,13 +30,13 @@ pub fn rebuild(entries: &[SnapshotEntry], timezone: &str) -> Vec<Message> {
             "user_message" => {
                 let text = render_user_turn(payload, entry.timestamp, timezone);
                 builder.user(&frame(&text, entry.timestamp, timezone, None));
-                let images = payload
-                    .get("images")
+                let attachments = payload
+                    .get("attachments")
                     .and_then(Value::as_array)
                     .map_or(0, Vec::len);
-                if images > 0 {
+                if attachments > 0 {
                     builder.user(&format!(
-                        "[{images} image(s) sent with this message are not part of the restored history]"
+                        "[{attachments} attachment(s) sent with this message are not part of the restored history]"
                     ));
                 }
             }

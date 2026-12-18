@@ -52,7 +52,7 @@ fn message(id: &str, text: &str) -> ChatMessage {
         author_name: "Ann".to_owned(),
         chat_label: Some("私聊".to_owned()),
         sent_at: Some(5),
-        images: vec![],
+        attachments: vec![],
     }
 }
 

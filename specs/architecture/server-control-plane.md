@@ -62,7 +62,7 @@
   - Channel `appSecret`s and model `apiKey`s are encrypted at rest with AES-256-GCM using `MEEPO_SECRET_KEY` (32 bytes as 64 hex characters; the server refuses to start without it). A key that cannot decrypt a stored credential fails the affected runs with `credentials_unreadable` and leaves every other space dispatching.
   - Worker enrollment tokens and space webhook tokens are stored exclusively as SHA-256 hashes; plaintext values are returned once at issuance.
   - Queued runs and pending tickets carry no credentials; a model key is decrypted when the run is claimed and travels only inside that `run.dispatch` frame over the worker's socket.
-  - Channel `appSecret`s and IM tenant access tokens never leave the server. The media endpoint (`POST /worker/media`, bearer worker token) verifies the token, the worker's live lease on the run, and that the exact `ImageReference` is carried by that run's own persisted turn before downloading at most `10 MiB` via a cached, credential-fingerprinted tenant token (refreshed at 10% remaining lifetime capped at 60s, invalidated on HTTP 401).
+  - Channel `appSecret`s and IM tenant access tokens never leave the server. The [media endpoints](worker-protocol.md#media-endpoints) verify the worker token and live lease for both directions. The server checks that the attachment belongs to a persisted input of the run before downloading at most `10 MiB` via a cached, credential-fingerprinted tenant token (refreshed at 10% remaining lifetime capped at 60s, invalidated on HTTP 401).
 
 ## 2. Atomic Cross-Entity Transactions
 

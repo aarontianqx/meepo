@@ -219,7 +219,7 @@ mod golden {
     #[test]
     fn hello() {
         let params = serde_json::from_value::<HelloParams>(json!({
-            "protocol": {"min": 1, "max": 1}, "workerId": "w1", "hostname": "h", "os": "linux",
+            "protocol": {"min": 2, "max": 2}, "workerId": "w1", "hostname": "h", "os": "linux",
             "arch": "aarch64", "tags": ["gpu"], "capacity": {"maxSlots": 4}, "version": "0.1.0",
             "features": []
         }))
@@ -282,7 +282,7 @@ mod golden {
                 prompt: "hi".to_owned(),
                 reset_context: false,
                 merged_source_ids: vec![],
-                images: vec![],
+                attachments: vec![],
             },
             source: DispatchSource::UserMessage {
                 message_id: "m1".to_owned(),

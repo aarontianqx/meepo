@@ -169,6 +169,40 @@ impl WorkerApi {
         worker_id: &str,
         params: ToolCallParams,
     ) -> Result<ToolCallResult, DomainError> {
+        self.execute_tool(worker_id, params, None).await
+    }
+
+    /// Binary ImSend uses the same run gate and write receipts as socket tool calls.
+    pub async fn send_attachment(
+        &self,
+        params: meepo_protocol::dispatch::UploadParams,
+        bytes: Vec<u8>,
+    ) -> Result<ToolCallResult, DomainError> {
+        let upload = crate::Upload {
+            kind: params.kind,
+            file_name: params.file_name,
+            bytes,
+        };
+        self.execute_tool(
+            &params.worker_id,
+            ToolCallParams {
+                run_id: params.run_id,
+                dispatch_epoch: params.dispatch_epoch,
+                name: "ImSend".into(),
+                idempotency_key: params.idempotency_key,
+                args: serde_json::Value::Null,
+            },
+            Some((params.target_chat_id, upload)),
+        )
+        .await
+    }
+
+    async fn execute_tool(
+        &self,
+        worker_id: &str,
+        params: ToolCallParams,
+        upload: Option<(Option<String>, crate::Upload)>,
+    ) -> Result<ToolCallResult, DomainError> {
         let tool = self
             .tools
             .get(&params.name)
@@ -199,7 +233,13 @@ impl WorkerApi {
                 params.name
             )));
         }
-        let result = tool.call(&context, params.args).await?;
+        let result = match upload {
+            Some((target, upload)) => {
+                tool.send_upload(&context, target.as_deref(), upload)
+                    .await?
+            }
+            None => tool.call(&context, params.args).await?,
+        };
         let result = if is_write {
             self.store
                 .save_tool_receipt(&params.run_id, &params.idempotency_key, &result)

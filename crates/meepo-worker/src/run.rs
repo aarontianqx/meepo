@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use meepo_agent::{Agent, Message, ModelClient, Outcome, Tool, Usage as ModelUsage};
-use meepo_protocol::dispatch::{DispatchTarget, ImageReference, RejectReason, RunDispatchParams};
+use meepo_protocol::dispatch::{Attachment, DispatchTarget, RejectReason, RunDispatchParams};
 use meepo_protocol::events::{CanonicalEvent, Usage};
 use meepo_protocol::tool::ServerToolSpec;
 use meepo_tools::{Budgeted, InstructionLedger, InstructionLimits, Workspace, local_tools};
@@ -42,7 +42,7 @@ enum Task {
     Session {
         session_id: String,
         prompt: String,
-        images: Vec<ImageReference>,
+        attachments: Vec<Attachment>,
         reset_context: bool,
     },
     Ticket {
@@ -128,7 +128,7 @@ pub fn accept(
         DispatchTarget::Turn {
             session_id,
             prompt,
-            images,
+            attachments,
             reset_context,
             ..
         } => {
@@ -136,7 +136,7 @@ pub fn accept(
             let task = Task::Session {
                 session_id: session_id.clone(),
                 prompt,
-                images,
+                attachments,
                 reset_context,
             };
             (Some(session_id), None, task)
@@ -323,7 +323,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     let text = match &run.task {
         Task::Session {
             prompt,
-            images: references,
+            attachments: references,
             ..
         } => {
             let attached = env
@@ -443,6 +443,8 @@ fn tools(
             continue;
         }
         let proxy = ServerToolProxy {
+            media: env.media.clone(),
+            task_dir: task_dir.to_owned(),
             declaration: declaration.clone(),
             run_id: run.handle.run_id.clone(),
             epoch: run.handle.epoch,

@@ -18,11 +18,16 @@ const event = (
 describe('buildTimeline', () => {
   it('maps user and assistant messages in event order', () => {
     const items = buildTimeline([
-      event(1, 'user_message', { role: 'user', content: 'hi', author: 'Mia', images: [{}, {}] }),
+      event(1, 'user_message', {
+        role: 'user',
+        content: 'hi',
+        author: 'Mia',
+        attachments: [{}, {}],
+      }),
       event(2, 'assistant_text', { content: 'hello' }),
     ]);
     expect(items).toMatchObject([
-      { kind: 'user', author: 'Mia', content: 'hi', imageCount: 2 },
+      { kind: 'user', author: 'Mia', content: 'hi', attachmentCount: 2 },
       { kind: 'assistant', content: 'hello' },
     ]);
   });

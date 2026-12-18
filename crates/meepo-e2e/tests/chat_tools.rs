@@ -17,6 +17,59 @@ mod im_send {
     use super::*;
 
     #[tokio::test]
+    async fn uploads_send_native_messages_only_to_authorized_windows() {
+        let chat = chat(&["oc_group"]).await;
+        let models = ScriptedModels::new(vec![
+            reply(vec![call(
+                "w",
+                "write",
+                json!({"path":"out/a.txt","content":"unique payload"}),
+            )]),
+            reply(vec![call(
+                "no",
+                "ImSend",
+                json!({"filePath":"out/a.txt","targetChatId":"oc_stranger"}),
+            )]),
+            reply(vec![call("yes", "ImSend", json!({"filePath":"out/a.txt"}))]),
+            reply(vec![call(
+                "pic",
+                "ImSend",
+                json!({"filePath":"out/a.txt","asImage":true}),
+            )]),
+            reply(vec![text("done")]),
+        ]);
+        let worker = chat.worker(&models);
+        worker.connected().await;
+        chat.feishu
+            .say(&Say::mention("om_a", "oc_group", "send"))
+            .await;
+        chat.settled_cards(1).await;
+        assert!(
+            prompt(&models, 2).contains("not permitted"),
+            "{}",
+            prompt(&models, 2)
+        );
+        for (kind, key) in [("file", "file_uploaded"), ("image", "img_uploaded")] {
+            let requests = chat.feishu.calls("POST", &format!("/im/v1/{kind}s"));
+            assert_eq!(requests.len(), 1);
+            let form = requests[0].body.as_str().unwrap();
+            assert!(form.contains("unique payload") && form.contains("filename=\"a.txt\""));
+            let replies = chat.feishu.replies();
+            let (anchor, body) = replies
+                .iter()
+                .find(|(_, body)| body["msg_type"] == kind)
+                .unwrap();
+            assert_eq!(anchor, "om_a");
+            assert_eq!(body["reply_in_thread"], true);
+            assert_eq!(
+                body["content"],
+                json!({(format!("{kind}_key")):key}).to_string()
+            );
+        }
+        worker.stop().await;
+    }
+
+    #[tokio::test]
     async fn a_message_lands_in_the_conversation_the_agent_is_in() {
         let chat = chat(&["oc_group"]).await;
         let models = ScriptedModels::new(vec![

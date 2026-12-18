@@ -257,9 +257,52 @@ mod backfill {
     }
 }
 
-mod images {
+mod attachments {
     use super::*;
 
+    #[tokio::test]
+    async fn a_file_is_saved_as_data_even_for_text_only_models() {
+        let feishu = FakeFeishu::start().await;
+        let stack = Stack::start_with_feishu(feishu.base_url()).await;
+        let space = stack.space().await;
+        bind(&stack, &feishu, &space, &[]).await;
+        let chat = Chat {
+            stack,
+            feishu,
+            space,
+        };
+        let models = ScriptedModels::new(vec![reply(vec![text("received")])]);
+        let worker = chat.worker(&models);
+        worker.connected().await;
+        let bytes = br#"{"data":"private contents"}"#;
+        chat.feishu
+            .add_resource("file_1", bytes.to_vec(), "application/json");
+        let mut say = Say::dm("om_file", "");
+        say.message_type = "file";
+        say.content = Some(json!({"file_key":"file_1","file_name":"../数据.json"}).to_string());
+        chat.feishu.say(&say).await;
+        chat.settled_cards(1).await;
+        let seen = prompt(&models, 0);
+        assert!(
+            seen.contains("File original: attachments/") && seen.contains("/数据.json]"),
+            "{seen}"
+        );
+        assert!(!seen.contains("private contents"));
+        fn find(dir: &std::path::Path) -> Option<Vec<u8>> {
+            std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+                let path = entry.path();
+                if path.is_dir() {
+                    find(&path)
+                } else if entry.file_name() == "数据.json" {
+                    std::fs::read(path).ok()
+                } else {
+                    None
+                }
+            })
+        }
+        assert_eq!(find(worker.data_dir()).unwrap(), bytes);
+        worker.stop().await;
+    }
     fn png() -> Vec<u8> {
         let mut bytes = Cursor::new(Vec::new());
         image::RgbImage::new(4, 4)
@@ -269,7 +312,7 @@ mod images {
     }
 
     fn image_message(chat: &Chat, id: &'static str) -> Say<'static> {
-        chat.feishu.add_image("img_1", png(), "image/png");
+        chat.feishu.add_resource("img_1", png(), "image/png");
         let mut say = Say::dm(id, "");
         say.message_type = "image";
         say.content = Some(json!({ "image_key": "img_1" }).to_string());
@@ -324,7 +367,7 @@ mod images {
             .bearer_auth("not-a-token")
             .json(&json!({
                 "workerId": "w_x", "runId": "run_x", "dispatchEpoch": 1,
-                "image": { "messageId": "om_1", "fileKey": "img_1" },
+                "attachment": { "kind":"image", "messageId": "om_1", "fileKey": "img_1" },
             }))
             .send()
             .await

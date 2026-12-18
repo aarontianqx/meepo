@@ -448,20 +448,71 @@ impl FeishuApi {
         sent_of("send a text", &data)
     }
 
-    /// An image of a message, at most `max_bytes`; the bytes and their mime type.
-    pub async fn download_image(
+    pub async fn send_media(
         &self,
-        message_id: &str,
-        file_key: &str,
+        target: &meepo_server_domain::PostTarget,
+        upload: meepo_server_domain::Upload,
+        uuid: &str,
+    ) -> Result<Sent, ApiError> {
+        use meepo_protocol::dispatch::MediaKind;
+        use reqwest::multipart::{Form, Part};
+        const WHAT: &str = "upload attachment";
+        let kind = upload.kind.as_str();
+        let key_name = format!("{kind}_key");
+        let path = format!("/open-apis/im/v1/{kind}s");
+        let reply = self
+            .authorized(WHAT, Method::POST, &path, |request| {
+                let form = match upload.kind {
+                    MediaKind::Image => Form::new().text("image_type", "message"),
+                    MediaKind::File => Form::new()
+                        .text("file_type", "stream")
+                        .text("file_name", upload.file_name.clone()),
+                };
+                request.multipart(form.part(
+                    kind,
+                    Part::bytes(upload.bytes.clone()).file_name(upload.file_name.clone()),
+                ))
+            })
+            .await?;
+        let key = reply["data"][&key_name]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or(ApiError::Shape { what: WHAT })?;
+        let mut body =
+            json!({"msg_type":kind,"content":json!({(key_name):key}).to_string(),"uuid":uuid});
+        let what = "send attachment";
+        if let Some(anchor) = &target.anchor_message_id {
+            body["reply_in_thread"] = json!(target.in_thread);
+            return self.reply(what, anchor, body).await;
+        }
+        body["receive_id"] = json!(target.chat_id);
+        let data = self
+            .call(
+                what,
+                Method::POST,
+                "/open-apis/im/v1/messages?receive_id_type=chat_id",
+                Some(body),
+            )
+            .await?;
+        sent_of(what, &data)
+    }
+
+    pub async fn download_media(
+        &self,
+        attachment: &meepo_protocol::dispatch::Attachment,
         max_bytes: usize,
     ) -> Result<(Vec<u8>, String), ApiError> {
-        const WHAT: &str = "download an image";
-        let path =
-            format!("/open-apis/im/v1/messages/{message_id}/resources/{file_key}?type=image");
+        const WHAT: &str = "download attachment";
+        let path = format!(
+            "/open-apis/im/v1/messages/{}/resources/{}?type={}",
+            attachment.message_id,
+            attachment.file_key,
+            attachment.kind.as_str()
+        );
         let http = |source| ApiError::Http { what: WHAT, source };
         for attempt in 0..2 {
             let token = self.tenant_token(attempt > 0).await?;
-            let response = self
+            let mut response = self
                 .http
                 .get(format!("{}{path}", self.config.base_url))
                 .bearer_auth(token)
@@ -475,8 +526,35 @@ impl FeishuApi {
                 .and_then(|value| value.split(';').next())
                 .map(|value| value.trim().to_ascii_lowercase())
                 .unwrap_or_default();
-            if mime == "application/json" || !response.status().is_success() {
-                let reply: Value = response.json().await.unwrap_or(Value::Null);
+            if response
+                .content_length()
+                .is_some_and(|n| n > max_bytes as u64)
+            {
+                return Err(ApiError::TooLarge {
+                    what: WHAT,
+                    max_bytes,
+                });
+            }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(http)? {
+                if bytes.len() + chunk.len() > max_bytes {
+                    return Err(ApiError::TooLarge {
+                        what: WHAT,
+                        max_bytes,
+                    });
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            if !response.status().is_success()
+                || (mime == "application/json"
+                    && !response
+                        .headers()
+                        .contains_key(reqwest::header::CONTENT_DISPOSITION)
+                    && serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| {
+                        v["code"].as_i64().is_some_and(|n| n != 0) && v["msg"].is_string()
+                    }))
+            {
+                let reply: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
                 let code = reply.get("code").and_then(Value::as_i64).unwrap_or(-1);
                 if INVALID_TOKEN_CODES.contains(&code) && attempt == 0 {
                     continue;
@@ -491,23 +569,7 @@ impl FeishuApi {
                         .to_owned(),
                 });
             }
-            if response
-                .content_length()
-                .is_some_and(|length| length > max_bytes as u64)
-            {
-                return Err(ApiError::TooLarge {
-                    what: WHAT,
-                    max_bytes,
-                });
-            }
-            let bytes = response.bytes().await.map_err(http)?;
-            if bytes.len() > max_bytes {
-                return Err(ApiError::TooLarge {
-                    what: WHAT,
-                    max_bytes,
-                });
-            }
-            return Ok((bytes.to_vec(), mime));
+            return Ok((bytes, mime));
         }
         Err(ApiError::Shape { what: WHAT })
     }
@@ -580,16 +642,27 @@ impl FeishuApi {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, ApiError> {
+        self.authorized(what, method, path, |request| match &body {
+            Some(value) => request.json(value),
+            None => request,
+        })
+        .await
+    }
+
+    async fn authorized(
+        &self,
+        what: &'static str,
+        method: Method,
+        path: &str,
+        build: impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+    ) -> Result<Value, ApiError> {
         for attempt in 0..2 {
             let token = self.tenant_token(attempt > 0).await?;
-            let mut request = self
+            let request = self
                 .http
                 .request(method.clone(), format!("{}{path}", self.config.base_url))
                 .bearer_auth(token);
-            if let Some(body) = &body {
-                request = request.json(body);
-            }
-            let reply = Self::read(what, request).await?;
+            let reply = Self::read(what, build(request)).await?;
             let code = reply.get("code").and_then(Value::as_i64).unwrap_or(0);
             if INVALID_TOKEN_CODES.contains(&code) && attempt == 0 {
                 continue;

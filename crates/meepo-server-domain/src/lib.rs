@@ -53,7 +53,7 @@ pub use media::{MediaRequest, MediaService};
 pub use memory::{MEMORY_MAX_ENTRIES, MemoryService, MemoryWindow, MemoryWriteInput, ReadWindow};
 pub use orchestration::{Orchestration, orchestration_tools};
 pub use platform::{
-    CardTarget, ChatPlatform, MEDIA_MAX_BYTES, Media, Platforms, PostTarget, PostedCard,
+    CardTarget, ChatPlatform, MEDIA_MAX_BYTES, Media, Platforms, PostTarget, PostedCard, Upload,
 };
 pub use ports::{
     AbortOutcome, BotPost, CardRecord, Channel, ChannelCredentials, ChannelInput, ChannelKind,

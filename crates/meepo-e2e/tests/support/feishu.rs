@@ -91,7 +91,7 @@ struct Inner {
     /// The reply a `uuid` produced, so a repeated send returns the first message.
     uuids: Mutex<HashMap<String, Value>>,
     /// Image resources by file key: bytes and mime type.
-    images: Mutex<HashMap<String, (Vec<u8>, String)>>,
+    resources: Mutex<HashMap<String, (Vec<u8>, String)>>,
     /// The card entity each card message shows.
     message_cards: Mutex<HashMap<String, String>>,
     /// How long the lookup of a message's card takes to answer.
@@ -112,7 +112,7 @@ impl FakeFeishu {
             addr: Mutex::new(None),
             messages: Mutex::new(vec![]),
             uuids: Mutex::new(HashMap::new()),
-            images: Mutex::new(HashMap::new()),
+            resources: Mutex::new(HashMap::new()),
             message_cards: Mutex::new(HashMap::new()),
             lookup_delay: Mutex::new(std::time::Duration::ZERO),
         });
@@ -237,10 +237,10 @@ impl FakeFeishu {
         self.0.messages.lock().unwrap().push(item);
     }
 
-    /// Makes an image downloadable as a message resource.
-    pub fn add_image(&self, file_key: &str, bytes: Vec<u8>, mime_type: &str) {
+    /// Makes an attachment downloadable as a message resource.
+    pub fn add_resource(&self, file_key: &str, bytes: Vec<u8>, mime_type: &str) {
         self.0
-            .images
+            .resources
             .lock()
             .unwrap()
             .insert(file_key.to_owned(), (bytes, mime_type.to_owned()));
@@ -503,7 +503,8 @@ async fn connection(inner: Arc<Inner>, socket: WebSocket) {
 async fn api(State(inner): State<Arc<Inner>>, method: Method, uri: Uri, body: Bytes) -> Response {
     let path = uri.path().to_owned();
     let query = uri.query().unwrap_or_default().to_owned();
-    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let body: Value = serde_json::from_slice(&body)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&body).into_owned()));
     inner.calls.lock().unwrap().push(Call {
         method: method.to_string(),
         path: path.clone(),
@@ -512,6 +513,12 @@ async fn api(State(inner): State<Arc<Inner>>, method: Method, uri: Uri, body: By
     let next = |prefix: &str| format!("{prefix}_{}", inner.counter.fetch_add(1, Ordering::SeqCst));
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let reply = match (method.as_str(), segments.as_slice()) {
+        ("POST", ["open-apis", "im", "v1", "files"]) => {
+            json!({"code":0,"data":{"file_key":"file_uploaded"}})
+        }
+        ("POST", ["open-apis", "im", "v1", "images"]) => {
+            json!({"code":0,"data":{"image_key":"img_uploaded"}})
+        }
         ("POST", ["callback", "ws", "endpoint"]) => {
             let addr = inner.addr.lock().unwrap().unwrap();
             json!({ "code": 0, "msg": "ok", "data": {
@@ -633,8 +640,8 @@ async fn api(State(inner): State<Arc<Inner>>, method: Method, uri: Uri, body: By
             }
         }
         ("GET", ["open-apis", "im", "v1", "messages", _, "resources", key]) => {
-            let image = inner.images.lock().unwrap().get(*key).cloned();
-            return match image {
+            let resource = inner.resources.lock().unwrap().get(*key).cloned();
+            return match resource {
                 Some((bytes, mime)) => ([("content-type", mime)], bytes).into_response(),
                 None => Json(json!({ "code": 234_001, "msg": "no such resource" })).into_response(),
             };

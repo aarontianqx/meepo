@@ -6,7 +6,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use meepo_core::{DomainError, Question};
-use meepo_protocol::dispatch::ImageReference;
+use meepo_protocol::dispatch::Attachment;
+pub use meepo_protocol::limits::MEDIA_MAX_BYTES;
 
 /// Where a plain message is posted: under `anchor_message_id` (in its thread when `in_thread`),
 /// or into the chat's main stream.
@@ -31,15 +32,18 @@ pub struct PostedCard {
     pub message_id: String,
 }
 
-/// The bytes of an image the platform served.
+/// The bytes of an attachment the platform served.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Media {
     pub bytes: Vec<u8>,
     pub mime_type: String,
 }
 
-/// The cap on one downloaded image.
-pub const MEDIA_MAX_BYTES: usize = 10 * 1024 * 1024;
+pub struct Upload {
+    pub kind: meepo_protocol::dispatch::MediaKind,
+    pub file_name: String,
+    pub bytes: Vec<u8>,
+}
 
 #[async_trait]
 pub trait ChatPlatform: Send + Sync {
@@ -49,6 +53,13 @@ pub trait ChatPlatform: Send + Sync {
         &self,
         target: &PostTarget,
         text: &str,
+        uuid: &str,
+    ) -> Result<String, DomainError>;
+
+    async fn send_media(
+        &self,
+        target: &PostTarget,
+        upload: Upload,
         uuid: &str,
     ) -> Result<String, DomainError>;
 
@@ -63,8 +74,8 @@ pub trait ChatPlatform: Send + Sync {
     /// Rewrites the question's card to show how the question ended.
     async fn show_question(&self, question: &Question) -> Result<(), DomainError>;
 
-    /// Downloads an image of a message, at most [`MEDIA_MAX_BYTES`].
-    async fn read_media(&self, image: &ImageReference) -> Result<Media, DomainError>;
+    /// Downloads an attachment of a message, at most [`MEDIA_MAX_BYTES`].
+    async fn read_media(&self, attachment: &Attachment) -> Result<Media, DomainError>;
 }
 
 /// The platforms online right now, by channel.

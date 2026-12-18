@@ -1,6 +1,6 @@
 //! Feishu events as received, and their reduction to what the router decides on.
 
-use meepo_protocol::dispatch::ImageReference;
+use meepo_protocol::dispatch::{Attachment, MediaKind};
 use meepo_server_domain::{ChatType, InboundMessage};
 use serde::Deserialize;
 use serde_json::Value;
@@ -60,11 +60,20 @@ pub struct CardAction {
     pub form_value: Option<Value>,
 }
 
+fn image(message_id: &str, file_key: String) -> Attachment {
+    Attachment {
+        message_id: message_id.into(),
+        file_key,
+        kind: MediaKind::Image,
+        file_name: None,
+    }
+}
+
 /// What a message body reads as.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Body {
     pub text: String,
-    pub image_keys: Vec<String>,
+    pub attachments: Vec<Attachment>,
     /// The message type nobody can read here.
     pub unsupported: bool,
 }
@@ -87,7 +96,7 @@ pub fn normalize(event: &MessageEvent, bot_open_id: &str) -> Option<InboundMessa
         "group" => ChatType::Group,
         _ => return None,
     };
-    let body = read_body(&message.message_type, &message.content)?;
+    let body = read_body(&message.message_id, &message.message_type, &message.content)?;
 
     let mentions = mention_refs(&message.mentions);
     let Resolved {
@@ -113,16 +122,7 @@ pub fn normalize(event: &MessageEvent, bot_open_id: &str) -> Option<InboundMessa
         sender_open_id,
         text,
         mentioned_open_ids,
-        images: body
-            .image_keys
-            .into_iter()
-            .map(|file_key| ImageReference {
-                message_id: message.message_id.clone(),
-                file_key,
-                mime_type: None,
-                size_bytes: None,
-            })
-            .collect(),
+        attachments: body.attachments,
         unsupported_type: body.unsupported.then(|| message.message_type.clone()),
     })
 }
@@ -192,23 +192,24 @@ pub fn resolve_mentions(
     }
 }
 
-/// What a message of any type reads as in imported history, and the images it carries.
+/// What a message of any type reads as in imported history, and the attachments it carries.
 pub fn history_text(
+    message_id: &str,
     message_type: &str,
     raw: &str,
     mentions: &[MentionRef],
-) -> (String, Vec<String>) {
+) -> (String, Vec<Attachment>) {
     match message_type {
-        "text" | "post" => match read_body(message_type, raw) {
+        "text" | "post" | "file" => match read_body(message_id, message_type, raw) {
             Some(body) => (
                 resolve_mentions(&body.text, mentions, None).text,
-                body.image_keys,
+                body.attachments,
             ),
             None => (format!("[{message_type}]"), Vec::new()),
         },
         "image" => {
-            let keys = read_body("image", raw)
-                .map(|body| body.image_keys)
+            let keys = read_body(message_id, "image", raw)
+                .map(|body| body.attachments)
                 .unwrap_or_default();
             ("[图片]".to_owned(), keys)
         }
@@ -262,8 +263,8 @@ pub fn is_new_command(text: &str) -> bool {
 }
 
 /// Reads a message body by type (wire input); `None` when a readable type has an invalid body.
-pub fn read_body(message_type: &str, raw: &str) -> Option<Body> {
-    if !matches!(message_type, "text" | "image" | "post") {
+pub fn read_body(message_id: &str, message_type: &str, raw: &str) -> Option<Body> {
+    if !matches!(message_type, "text" | "image" | "post" | "file") {
         return Some(Body {
             unsupported: true,
             ..Body::default()
@@ -275,8 +276,36 @@ pub fn read_body(message_type: &str, raw: &str) -> Option<Body> {
     }
     match message_type {
         "post" => {
-            let post = parse_post(&content);
-            (!post.text.is_empty() || !post.image_keys.is_empty()).then_some(post)
+            let post = parse_post(message_id, &content);
+            (!post.text.is_empty() || !post.attachments.is_empty()).then_some(post)
+        }
+        "file" => {
+            let key = content
+                .get("file_key")?
+                .as_str()
+                .filter(|s| !s.is_empty())?;
+            let name = content
+                .get("file_name")
+                .and_then(Value::as_str)
+                .and_then(|s| s.rsplit(['/', '\\']).next())
+                .map(str::trim)
+                .filter(|s| {
+                    !s.is_empty()
+                        && s.len() <= 255
+                        && !matches!(*s, "." | "..")
+                        && !s.contains(char::is_control)
+                })
+                .unwrap_or("attachment");
+            Some(Body {
+                text: format!("[File: {name}]"),
+                attachments: vec![Attachment {
+                    message_id: message_id.into(),
+                    file_key: key.into(),
+                    kind: MediaKind::File,
+                    file_name: Some(name.into()),
+                }],
+                unsupported: false,
+            })
         }
         "image" => {
             let key = content
@@ -285,7 +314,7 @@ pub fn read_body(message_type: &str, raw: &str) -> Option<Body> {
                 .filter(|key| !key.is_empty())?;
             Some(Body {
                 text: "[Image]".to_owned(),
-                image_keys: vec![key.to_owned()],
+                attachments: vec![image(message_id, key.to_owned())],
                 unsupported: false,
             })
         }
@@ -298,7 +327,7 @@ pub fn read_body(message_type: &str, raw: &str) -> Option<Body> {
 
 /// Flattens a `post` (rich text) body into text and image keys. Mentions are emitted as the
 /// event's mention keys so the caller's substitution handles them as it does for `text`.
-fn parse_post(content: &Value) -> Body {
+fn parse_post(message_id: &str, content: &Value) -> Body {
     let mut images = Vec::new();
     let mut lines: Vec<String> = Vec::new();
     if let Some(post) = find_post_body(content) {
@@ -324,7 +353,10 @@ fn parse_post(content: &Value) -> Body {
     }
     Body {
         text: lines.join("\n").trim().to_owned(),
-        image_keys: images,
+        attachments: images
+            .into_iter()
+            .map(|key| image(message_id, key))
+            .collect(),
         unsupported: false,
     }
 }
@@ -502,8 +534,8 @@ mod tests {
         );
         let msg = normalize(&event, BOT).expect("message");
         assert_eq!(msg.text, "T\nsee [docs](https://x.y)\n[Image]hi @_user_1");
-        assert_eq!(msg.images.len(), 1);
-        assert_eq!(msg.images[0].file_key, "img_1");
+        assert_eq!(msg.attachments.len(), 1);
+        assert_eq!(msg.attachments[0].file_key, "img_1");
     }
 
     #[test]

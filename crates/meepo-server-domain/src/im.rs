@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use meepo_core::{Clock, DomainError, Session, SessionKind};
-use meepo_protocol::dispatch::ImageReference;
+use meepo_protocol::dispatch::Attachment;
 
 use crate::link::WorkerLink;
 use crate::ports::{ChatMessage, Store};
@@ -34,7 +34,7 @@ pub struct InboundMessage {
     pub sender_open_id: String,
     pub text: String,
     pub mentioned_open_ids: Vec<String>,
-    pub images: Vec<ImageReference>,
+    pub attachments: Vec<Attachment>,
     /// A message type the adapter cannot read: answered with a notice instead of a turn.
     pub unsupported_type: Option<String>,
 }
@@ -269,7 +269,7 @@ mod tests {
             sender_open_id: "ou_a".into(),
             text: "hi".into(),
             mentioned_open_ids: mentions.iter().map(|m| (*m).to_owned()).collect(),
-            images: vec![],
+            attachments: vec![],
             unsupported_type: None,
         }
     }

@@ -151,7 +151,7 @@ _Rationale: Credentials change with the upstream service and models change with 
 - **SessionEvent** (`primary key (sessionId, seq)`):
   - `seq`: Strictly monotonic `1..N` integer per session. The transcript records what users and operators see; it deliberately omits the model's reasoning blocks and exact per-turn message framing, which the owning worker keeps in its conversation journal.
   - `type`: `user_message`, `message`, `assistant_text`, `tool_call`, `tool_result`, `system_note`, `question`, `question_resolved`, `run_started`, `run_merged`, `run_dropped`, `run_completed` or `run_failed`. A `user_message` starts a turn. A `message` records imported history or a bot post without starting a turn. Its payload carries `role` (`user` or `assistant`), `content`, `author`, optional `authorOpenId`, `externalMessageId` and `sentAt`. Streaming deltas (`text_delta`, `thinking_delta`, `tool_execution_update`) are never stored here.
-  - `payload`: Structured JSON bounded to `64 KiB` for tool arguments/results. Image inputs store `ImageReference { messageId, fileKey, mimeType?, sizeBytes? }` — never raw image bytes.
+  - `payload`: Structured JSON bounded to `64 KiB` for tool arguments/results. IM inputs store `attachments: { kind: "image" | "file", messageId, fileKey, fileName? }[]`. The optional filename is a display name. Bytes stay outside the transcript.
   - `timestamp`: Event commit time (`integer`).
   - `runId?`: Identifies the associated run. The transcript sequence counts all entries in the session. Worker event deduplication uses the separate sequence within each run.
 - **CompactionCache** (`primary key (sessionId, coversThroughSeq)`):
@@ -243,13 +243,13 @@ At most one question per session is `open`: opening a question supersedes the pr
 
 ### Reliability Inboxes, Queues, and Retention Summary
 
-| Store / Artifact                               | Purpose                                                            | Retention Policy                                                             |
-| ---------------------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
-| `SessionEvent` / `Run` / `Ticket` / `Question` | Authoritative audit and execution history                          | Permanent (no automatic server expiry)                                       |
-| `Run` in `queued`                              | The queue of session turns awaiting a worker (no secrets)          | Leaves `queued` when claimed, merged or fenced                               |
-| `InboundInbox`                                 | Raw normalized IM events persisted before domain processing        | Deleted once the message is handled; events older than **24 hours** dropped  |
-| `ProcessedMessages`                            | `(channelId, messageId)` durable IM deduplication ledger           | Swept after **7 days**                                                       |
-| `WebhookRequests`                              | `(spaceId, key)` idempotency ledger                                | Swept after **30 days**                                                      |
-| `RunCard`                                      | Crash-resilient outbound IM card projection of one run             | Marked complete once delivered and settled                                   |
-| Worker task directories                        | `<dataDir>/sessions/<id>`, `<dataDir>/tickets/<id>/attempt-N`      | Never reclaimed automatically; session directory deleted on `session.closed` |
-| Worker media cache                             | `<sessionDir>/attachments/<messageId>-<fileKey>` downloaded images | Deleted with the session directory                                           |
+| Store / Artifact                               | Purpose                                                       | Retention Policy                                                             |
+| ---------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `SessionEvent` / `Run` / `Ticket` / `Question` | Authoritative audit and execution history                     | Permanent (no automatic server expiry)                                       |
+| `Run` in `queued`                              | The queue of session turns awaiting a worker (no secrets)     | Leaves `queued` when claimed, merged or fenced                               |
+| `InboundInbox`                                 | Raw normalized IM events persisted before domain processing   | Deleted once the message is handled; events older than **24 hours** dropped  |
+| `ProcessedMessages`                            | `(channelId, messageId)` durable IM deduplication ledger      | Swept after **7 days**                                                       |
+| `WebhookRequests`                              | `(spaceId, key)` idempotency ledger                           | Swept after **30 days**                                                      |
+| `RunCard`                                      | Crash-resilient outbound IM card projection of one run        | Marked complete once delivered and settled                                   |
+| Worker task directories                        | `<dataDir>/sessions/<id>`, `<dataDir>/tickets/<id>/attempt-N` | Never reclaimed automatically; session directory deleted on `session.closed` |
+| Worker media cache                             | `<sessionDir>/attachments/` downloaded files and images       | Deleted with the session directory                                           |

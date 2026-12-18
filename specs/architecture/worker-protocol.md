@@ -1,10 +1,10 @@
 # Worker Protocol
 
-> **Scope**: Defines wire protocol version **1** of the `/ws/worker` channel between `meepo-worker` (client) and `meepo-server` — framing, handshake and reconciliation, request and notification contracts, durable event sequencing, fencing, leases, and payload bounds.
+> **Scope**: Defines wire protocol version **2** of the `/ws/worker` channel between `meepo-worker` (client) and `meepo-server` — framing, handshake and reconciliation, request and notification contracts, durable event sequencing, fencing, leases, and payload bounds.
 
 ## 1. Transport and Framing
 
-A worker keeps one outbound WebSocket to `/ws/worker` (`wss://` across untrusted networks) negotiated with the subprotocol `meepo.worker.v1`. The enrollment token travels in the upgrade request as `Authorization: Bearer <token>`; an upgrade without it is refused with HTTP 401. The server stores only the SHA-256 of the token.
+A worker keeps one outbound WebSocket to `/ws/worker` (`wss://` across untrusted networks) negotiated with the subprotocol `meepo.worker.v2`. The enrollment token travels in the upgrade request as `Authorization: Bearer <token>`; an upgrade without it is refused with HTTP 401. The server stores only the SHA-256 of the token.
 
 The channel is symmetric JSON-RPC 2.0 over text frames (one JSON object per frame, at most **1 MiB**). Either side may send requests and notifications; ids are integers or strings and unique per sender and connection.
 
@@ -37,7 +37,7 @@ Worker                                              Server
   │── worker.heartbeat (every heartbeatSec) ─────────►│ renew leases of the listed runs
 ```
 
-- **Version negotiation**: `worker.hello` carries `protocol: { min, max }`; the server answers with the version both speak or fails with `validation`. Version 1 is the only version.
+- **Version negotiation**: `worker.hello` carries `protocol: { min, max }`; the server answers with the version both speak or fails with `validation`. Version 2 is the only version.
 - **Token binding**: A token belongs permanently to the first `workerId` that uses it, and a `workerId` to one token. The server re-checks the token on **every** request, so revocation takes effect immediately and a revoked worker's socket is closed.
 - **One socket per worker**: A new `worker.hello` for a `workerId` replaces the older socket, which is closed; frames still arriving on it fail with `unauthorized`.
 - **Ready before dispatch**: The server sends no `run.dispatch` before `worker.ready`. _Rationale: the worker must first apply the reconciliation verdict, otherwise a dispatch could race with the abort of a run it still holds._
@@ -70,7 +70,7 @@ Both `prompt.*` requests need a `running` run under the caller's worker, epoch a
 | `run.steer`     | notification | `runId`, `dispatchEpoch`, `text`                                                                                                                             | Adds a user message to the run's turn at its next safe point (after the tool results of the step in progress, before the next model request), or one more request when it arrives during the final response. Dropped when the run no longer holds the epoch or its turn ended; the server has no sender yet. |
 | `session.close` | notification | `sessionId`                                                                                                                                                  | Abort the session's runs and delete its local conversation state.                                                                                                                                                                                                                                            |
 
-`target` is `turn { sessionId, sessionKind, prompt, resetContext, mergedSourceIds[], images[] }` (a turn inside a session's conversation) or `ticket { ticketId, attempt, objective, contextSummary? }` (an isolated task). `model` carries the provider kind, endpoint, credential and capabilities of the model for this run; it is injected per dispatch, never stored by the worker, and never logged.
+`target` is `turn { sessionId, sessionKind, prompt, resetContext, mergedSourceIds[], attachments[] }` (a turn inside a session's conversation) or `ticket { ticketId, attempt, objective, contextSummary? }` (an isolated task). `model` carries the provider kind, endpoint, credential and capabilities of the model for this run; it is injected per dispatch, never stored by the worker, and never logged.
 
 - **Dispatch epoch**: Each claim of a run raises `dispatchEpoch`. Every later worker request names the epoch it was dispatched with, so a stale holder (an earlier dispatch that was requeued and handed to someone else) is fenced even if its connection comes back.
 - **Session affinity**: A session binds to the worker that appended its `run_started`; only that worker is offered the session's later runs, one at a time. Before `run_started` a dispatch is replayable; after it, the run is committed to that worker.
@@ -100,11 +100,13 @@ Both `prompt.*` requests need a `running` run under the caller's worker, epoch a
 
 _Idempotency_: for `write` tools the server keeps a receipt per `(runId, idempotencyKey)`; a repeated key returns the **first** result without running the tool again, whatever the new arguments. The worker uses the model's tool-call id as the key, so a call retried after a lost response never writes twice. An unknown tool is `not_found`.
 
-### Media Endpoint
+### Media Endpoints
 
-Images of a chat turn travel outside the worker channel, on a plain HTTP request to the server's address: `POST /worker/media` with the worker token as bearer and `{workerId, runId, dispatchEpoch, image: {messageId, fileKey}}`. The server answers with the image bytes and their mime type (at most `10 MiB`). It refuses (`401`/`404`) unless the token belongs to that worker, the worker holds a live lease on the run at that epoch, and the run's own persisted turn carries exactly that image; the platform credentials stay on the server.
+Both endpoints use HTTP on the worker channel's origin, with the same TLS policy and bearer worker token. They require a running lease for the specified worker, run and dispatch epoch. Each binary payload is limited to 10 MiB. Keeping bytes outside the WebSocket avoids competing with event traffic and exceeding the frame limit.
 
-_Rationale: Image bytes would exceed the channel's frame bound and compete with event traffic; a request that needs the run's lease and the run's own image list gives a worker no way to read other messages through the bot's credentials._
+- `POST /worker/media` accepts JSON `{workerId, runId, dispatchEpoch, attachment: {kind, messageId, fileKey, fileName?}}` and returns raw bytes with their media type. The server verifies the resource kind, message and key against the persisted inputs of the run, including messages merged into it. A display name grants no access. History alone grants no access.
+- `POST /worker/media/send` takes raw bytes and query parameters `workerId`, `runId`, `dispatchEpoch`, `idempotencyKey`, `kind` (`file` or `image`), `fileName` and optional `targetChatId`. The server runs the same authorization, rate limiting and receipt handling as a write call to `ImSend`. Success returns `{result: {messageId, chatId}}`. An upload to the platform never counts as delivery until the message is accepted.
+- Invalid credentials return 401, a missing resource returns 404 and an oversized upload returns 413. The worker reports a failed download as a note and a failed post as a tool error.
 
 ## 7. Bounds
 

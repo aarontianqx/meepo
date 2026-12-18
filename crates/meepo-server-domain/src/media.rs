@@ -1,21 +1,21 @@
-//! Images of chat messages for the workers whose turns carry them. The platform's credentials
-//! stay on the server: a worker names the image, the server fetches it.
+//! Attachments of chat messages for the workers whose turns carry them. The platform's credentials
+//! stay on the server: a worker names the attachment, the server fetches it.
 
 use std::sync::Arc;
 
 use meepo_core::{Clock, DomainError};
-use meepo_protocol::dispatch::ImageReference;
+use meepo_protocol::dispatch::Attachment;
 
 use crate::platform::{Media, Platforms};
 use crate::ports::WorkerStore;
 
-/// What a worker presents to download an image.
+/// What a worker presents to download an attachment.
 pub struct MediaRequest<'a> {
     pub token_hash: &'a str,
     pub worker_id: &'a str,
     pub run_id: &'a str,
     pub dispatch_epoch: u32,
-    pub image: &'a ImageReference,
+    pub attachment: &'a Attachment,
 }
 
 pub struct MediaService {
@@ -37,7 +37,7 @@ impl MediaService {
         }
     }
 
-    /// Serves an image to the worker that holds the run, and only an image the run's own turn
+    /// Serves an attachment to the worker that holds the run, and only an attachment the run's own turn
     /// carries: a worker cannot read arbitrary messages through the bot's credentials.
     pub async fn fetch(&self, request: MediaRequest<'_>) -> Result<Media, DomainError> {
         if !self
@@ -57,16 +57,17 @@ impl MediaService {
             .await?;
         let channel_id = self
             .store
-            .run_image_channel(
+            .run_attachment_channel(
                 request.run_id,
-                &request.image.message_id,
-                &request.image.file_key,
+                &request.attachment.message_id,
+                &request.attachment.file_key,
+                request.attachment.kind,
             )
             .await?
-            .ok_or_else(|| DomainError::NotFound("image of this run".to_owned()))?;
+            .ok_or_else(|| DomainError::NotFound("attachment of this run".to_owned()))?;
         self.platforms
             .get(&channel_id)?
-            .read_media(request.image)
+            .read_media(request.attachment)
             .await
     }
 }

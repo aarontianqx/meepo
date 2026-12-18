@@ -23,7 +23,7 @@ pub fn build_dispatch(
     let turn = turn.unwrap_or(TurnBrief {
         session_kind: meepo_core::SessionKind::Main,
         source: DispatchSource::System,
-        images: vec![],
+        attachments: vec![],
         merged_source_ids: vec![],
         reset_context: false,
     });
@@ -43,7 +43,7 @@ pub fn build_dispatch(
             prompt: run.prompt,
             reset_context: turn.reset_context,
             merged_source_ids: turn.merged_source_ids.clone(),
-            images: turn.images.clone(),
+            attachments: turn.attachments.clone(),
         },
         (None, None) => {
             return Err(DomainError::Internal(format!(

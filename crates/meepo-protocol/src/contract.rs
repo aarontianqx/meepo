@@ -4,7 +4,7 @@ use schemars::generate::SchemaSettings;
 use serde_json::{Value, json};
 
 use crate::delta::RunDelta;
-use crate::dispatch::{DispatchResult, MediaParams, RunDispatchParams};
+use crate::dispatch::{DispatchResult, MediaParams, RunDispatchParams, UploadParams};
 use crate::error::ErrorData;
 use crate::events::{AppendParams, AppendResult, CanonicalEvent};
 use crate::handshake::{
@@ -43,6 +43,7 @@ pub fn contract() -> Value {
         RunDispatchParams,
         DispatchResult,
         MediaParams,
+        UploadParams,
         ToolCallParams,
         ToolCallResult,
         PrepareParams,

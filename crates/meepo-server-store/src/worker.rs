@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use async_trait::async_trait;
 use meepo_core::{DomainError, Run, RunStatus, SessionKind, TicketStatus, new_id};
-use meepo_protocol::dispatch::{DispatchSource, ImageReference, RejectReason};
+use meepo_protocol::dispatch::{Attachment, DispatchSource, RejectReason};
 use meepo_protocol::events::{CanonicalEvent, SequencedEvent};
 use meepo_protocol::handshake::ReconcileRun;
 use meepo_server_domain::{
@@ -30,11 +30,10 @@ use crate::tickets::{
 const HELD: &str = "('dispatched','running')";
 
 /// What the dispatch of a session's run carries: the session's kind, the message that caused the
-/// run and its images.
+/// run and its attachments.
 fn turn_brief(
     conn: &Connection,
     run_id: &str,
-    absorbed: &[String],
     session_id: &Option<String>,
     target_worker_id: &str,
 ) -> Result<TurnBrief, StoreError> {
@@ -42,7 +41,7 @@ fn turn_brief(
         return Ok(TurnBrief {
             session_kind: SessionKind::Main,
             source: DispatchSource::System,
-            images: vec![],
+            attachments: vec![],
             merged_source_ids: vec![],
             reset_context: false,
         });
@@ -55,11 +54,16 @@ fn turn_brief(
         },
         None => DispatchSource::System,
     };
-    let mut images: Vec<ImageReference> = images_of(&payload);
+    let mut attachments: Vec<Attachment> = attachments_of(&payload);
     let mut merged_source_ids = vec![message_id_of(&payload).unwrap_or(run_id).to_owned()];
-    for id in absorbed {
+    // On redispatch the earlier merges still belong to the survivor.
+    let mut merged = conn.prepare(
+        "SELECT id FROM runs WHERE session_id=?1 AND merged_into_run_id=?2 ORDER BY rowid",
+    )?;
+    for id in merged.query_map(params![session_id, run_id], |row| row.get::<_, String>(0))? {
+        let id = &id?;
         let payload = turn_input(conn, session_id, id)?;
-        images.extend(images_of(&payload));
+        attachments.extend(attachments_of(&payload));
         merged_source_ids.push(message_id_of(&payload).unwrap_or(id).to_owned());
     }
     // Only a run that started counts: one a rebind re-targeted before it ran changed nothing.
@@ -75,7 +79,7 @@ fn turn_brief(
     Ok(TurnBrief {
         session_kind: session.kind,
         source,
-        images,
+        attachments,
         merged_source_ids,
         reset_context: last_worker.is_some_and(|last| last != target_worker_id),
     })
@@ -149,20 +153,19 @@ fn message_id_of(payload: &Value) -> Option<&str> {
     payload.get("externalMessageId").and_then(Value::as_str)
 }
 
-fn images_of(payload: &Value) -> Vec<ImageReference> {
+fn attachments_of(payload: &Value) -> Vec<Attachment> {
     payload
-        .get("images")
-        .and_then(|images| serde_json::from_value(images.clone()).ok())
+        .get("attachments")
+        .and_then(|attachments| serde_json::from_value(attachments.clone()).ok())
         .unwrap_or_default()
 }
 
 /// Folds the session's other queued turns into `survivor`, the oldest of them, as it is
 /// dispatched: they are answered together in one turn instead of one reply each. Each absorbed run
 /// ends `merged` pointing at the survivor, whose prompt then holds every message in order.
-/// Returns the absorbed run ids.
-fn merge_queued(conn: &Connection, survivor: &Run, now: i64) -> Result<Vec<String>, StoreError> {
+fn merge_queued(conn: &Connection, survivor: &Run, now: i64) -> Result<(), StoreError> {
     let Some(session_id) = &survivor.session_id else {
-        return Ok(vec![]);
+        return Ok(());
     };
     let mut statement = conn.prepare(
         "SELECT id FROM runs WHERE session_id = ?1 AND status = 'queued' AND id <> ?2 \
@@ -175,7 +178,7 @@ fn merge_queued(conn: &Connection, survivor: &Run, now: i64) -> Result<Vec<Strin
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(statement);
     if ids.is_empty() {
-        return Ok(ids);
+        return Ok(());
     }
     let mut prompts = vec![survivor.prompt.clone()];
     for id in &ids {
@@ -206,7 +209,7 @@ fn merge_queued(conn: &Connection, survivor: &Run, now: i64) -> Result<Vec<Strin
         "UPDATE runs SET prompt = ?2 WHERE id = ?1",
         params![survivor.id, merged],
     )?;
-    Ok(ids)
+    Ok(())
 }
 
 #[async_trait]
@@ -475,11 +478,12 @@ impl WorkerStore for SqliteStore {
         .await
     }
 
-    async fn run_image_channel(
+    async fn run_attachment_channel(
         &self,
         run_id: &str,
         message_id: &str,
         file_key: &str,
+        kind: meepo_protocol::dispatch::MediaKind,
     ) -> Result<Option<String>, DomainError> {
         let (run_id, message_id, file_key) = (
             run_id.to_owned(),
@@ -489,12 +493,16 @@ impl WorkerStore for SqliteStore {
         self.read(move |conn| {
             Ok(conn
                 .query_row(
-                    "SELECT s.channel_id FROM session_events e \
-                     JOIN sessions s ON s.id = e.session_id, json_each(e.payload, '$.images') i \
-                     WHERE e.run_id = ?1 AND e.type = 'user_message' \
+                    "SELECT s.channel_id FROM runs r \
+                     JOIN sessions s ON s.id = r.session_id \
+                     JOIN session_events e ON e.session_id = s.id, json_each(e.payload, '$.attachments') i \
+                     WHERE r.id = ?1 AND e.type = 'user_message' \
+                       AND (e.run_id = ?1 OR e.run_id IN (SELECT id FROM runs \
+                         WHERE session_id = (SELECT session_id FROM runs WHERE id = ?1) AND merged_into_run_id = ?1)) \
                        AND json_extract(i.value, '$.messageId') = ?2 \
-                       AND json_extract(i.value, '$.fileKey') = ?3 LIMIT 1",
-                    params![run_id, message_id, file_key],
+                       AND json_extract(i.value, '$.fileKey') = ?3 \
+                       AND json_extract(i.value, '$.kind') = ?4 LIMIT 1",
+                    params![run_id, message_id, file_key, kind.as_str()],
                     |row| row.get::<_, Option<String>>(0),
                 )
                 .optional()?
@@ -844,7 +852,7 @@ impl WorkerStore for SqliteStore {
                     }
                     Err(error) => return Err(error),
                 };
-                let absorbed = merge_queued(tx, &run, now)?;
+                merge_queued(tx, &run, now)?;
                 tx.execute(
                     "UPDATE runs SET status = 'dispatched', worker_id = ?2, dispatch_epoch = dispatch_epoch + 1, \
                      lease_expires_at = ?3, updated_at = ?4 WHERE id = ?1",
@@ -854,7 +862,7 @@ impl WorkerStore for SqliteStore {
                     run: load_run(tx, &run.id)?,
                     model,
                     ticket: None,
-                    turn: Some(turn_brief(tx, &run.id, &absorbed, &run.session_id, &worker_id)?),
+                    turn: Some(turn_brief(tx, &run.id, &run.session_id, &worker_id)?),
                 });
             }
             let free = free.saturating_sub(u32::try_from(claimed.len()).unwrap_or(u32::MAX));

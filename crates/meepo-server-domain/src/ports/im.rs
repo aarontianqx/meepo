@@ -3,7 +3,7 @@
 
 use async_trait::async_trait;
 use meepo_core::{DomainError, Run, Session, SessionEvent, SessionKind, StoredEvent};
-use meepo_protocol::dispatch::ImageReference;
+use meepo_protocol::dispatch::Attachment;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -34,7 +34,7 @@ pub struct ChatMessage {
     pub chat_label: Option<String>,
     /// The platform's creation time of the message.
     pub sent_at: Option<i64>,
-    pub images: Vec<ImageReference>,
+    pub attachments: Vec<Attachment>,
 }
 
 /// A run the card streamer should follow, with the session it belongs to.

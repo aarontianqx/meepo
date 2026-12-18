@@ -49,14 +49,18 @@ pub const LEASE_HEARTBEATS: u32 = 3;
 pub const REQUEST_TIMEOUT_SECONDS: u64 = 30;
 
 /// Highest protocol version this build speaks.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// WebSocket subprotocol name of the worker channel.
-pub const SUBPROTOCOL: &str = "meepo.worker.v1";
+pub const SUBPROTOCOL: &str = "meepo.worker.v2";
 
 /// Path of the worker channel.
 pub const WORKER_CHANNEL_PATH: &str = "/ws/worker";
 
-/// Path of the media endpoint, where a worker fetches the images of its turn over HTTP; the
+/// Path of the media endpoint, where a worker fetches the attachments of its turn over HTTP; the
 /// frames of the worker channel are too small for them.
 pub const WORKER_MEDIA_PATH: &str = "/worker/media";
+
+/// Maximum raw bytes per inbound or outbound attachment.
+pub const MEDIA_MAX_BYTES: usize = 10 * 1024 * 1024;
+pub const MEDIA_UPLOAD_PATH: &str = "/worker/media/send";

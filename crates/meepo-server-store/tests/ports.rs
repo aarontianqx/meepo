@@ -295,6 +295,75 @@ mod claiming {
     }
 
     #[tokio::test]
+    async fn merged_attachments_are_authorized_and_survive_redispatch() {
+        use meepo_protocol::dispatch::{Attachment, MediaKind};
+        use meepo_server_domain::{ChatMessage, OpenWindow};
+        let f = fixture(true).await;
+        enroll(&f, "w1", 4).await;
+        let session = f
+            .store
+            .open_window(
+                OpenWindow {
+                    space_id: f.space_id.clone(),
+                    channel_id: "ch".into(),
+                    chat_id: "chat".into(),
+                    thread_id: "t".into(),
+                    kind: meepo_core::SessionKind::Thread,
+                    anchor_message_id: Some("anchor".into()),
+                    prewarm_card_id: None,
+                },
+                0,
+            )
+            .await
+            .unwrap();
+        let attachment = Attachment {
+            message_id: "om_file".into(),
+            file_key: "key".into(),
+            kind: MediaKind::File,
+            file_name: Some("data.csv".into()),
+        };
+        let message = |id: &str, attachments| ChatMessage {
+            message_id: id.into(),
+            text: "read".into(),
+            author_id: "u".into(),
+            author_name: "User".into(),
+            sent_at: None,
+            chat_label: None,
+            attachments,
+        };
+        let first = f
+            .store
+            .post_chat_turn("ch", &session.id, message("om_text", vec![]), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        f.store
+            .post_chat_turn(
+                "ch",
+                &session.id,
+                message("om_file", vec![attachment.clone()]),
+                2,
+            )
+            .await
+            .unwrap();
+        let channel = || {
+            f.store
+                .run_attachment_channel(&first.id, "om_file", "key", MediaKind::File)
+        };
+        assert!(channel().await.unwrap().is_none());
+        claim_one(&f, "w1", 3).await;
+        assert_eq!(channel().await.unwrap().as_deref(), Some("ch"));
+        f.store
+            .release_rejected("w1", &first.id, 1, RejectReason::Draining, 4)
+            .await
+            .unwrap();
+        let claimed = f.store.claim_runs("w1", LEASE, 5).await.unwrap();
+        let turn = claimed[0].turn.as_ref().unwrap();
+        assert_eq!(turn.merged_source_ids, ["om_text", "om_file"]);
+        assert_eq!(turn.attachments, [attachment]);
+    }
+
+    #[tokio::test]
     async fn queued_turns_are_answered_together_by_the_oldest_of_them() {
         let f = fixture(true).await;
         enroll(&f, "w1", 4).await;

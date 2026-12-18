@@ -1,4 +1,4 @@
-//! `ImSend`: the agent posts a text message on its own initiative. The server performs the post,
+//! `ImSend`: the agent posts a message on its own initiative. The server performs the post,
 //! so channel credentials never reach a worker, and keeps the transcript of the window the
 //! message lands in complete: people will reply to it, and the agent answering must have seen it.
 
@@ -44,7 +44,7 @@ impl ImSend {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SendArgs {
     text: String,
     target_chat_id: Option<String>,
@@ -68,17 +68,18 @@ impl ServerTool for ImSend {
     fn spec(&self) -> ServerToolSpec {
         ServerToolSpec {
             name: "ImSend".to_owned(),
-            description: "Post a plain-text message to a chat on your own initiative, for example \
-                to notify a group about something you did. Your final answer already reaches the \
-                current conversation by itself: do not use ImSend to deliver it. Without \
-                targetChatId the message goes into the current conversation; with it, into the \
-                main stream of that chat, which must be one of the channel's bound groups. At \
-                most 20 posts per hour."
+            description: "Send either a text notification or one file (1 byte to 10 MiB). \
+                Use filePath to deliver an attachment and set asImage=true for a native picture. \
+                Your final text answer already reaches the current conversation automatically. \
+                Omit targetChatId for this conversation. A session may also address another \
+                bound group by targetChatId. At most 20 posts per hour."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
-                "required": ["text"],
+                "additionalProperties": false,
                 "properties": {
+                    "filePath":{"type":"string","description":"Relative path of one regular file in this task directory. Omit text."},
+                    "asImage":{"type":"boolean","description":"Only with filePath. Defaults to false."},
                     "text": {"type": "string", "description": "The message text"},
                     "targetChatId": {"type": "string", "description": "Another bound group chat to post into; omit for the current conversation"},
                 },
@@ -102,6 +103,40 @@ impl ServerTool for ImSend {
                 "Message text is limited to {MAX_TEXT_CHARS} characters"
             )));
         }
+        self.post(ctx, args.target_chat_id.as_deref(), text, None)
+            .await
+    }
+    async fn send_upload(
+        &self,
+        ctx: &RunContext,
+        target: Option<&str>,
+        upload: crate::Upload,
+    ) -> Result<Value, DomainError> {
+        let name = &upload.file_name;
+        if name.trim().is_empty()
+            || name.len() > 255
+            || matches!(name.as_str(), "." | "..")
+            || name.contains(['/', '\\'])
+            || name.contains(char::is_control)
+            || upload.bytes.is_empty()
+            || upload.bytes.len() > crate::MEDIA_MAX_BYTES
+        {
+            return Err(DomainError::Validation(
+                "Invalid attachment name or size".into(),
+            ));
+        }
+        let label = format!("[{}: {name}]", upload.kind.as_str());
+        self.post(ctx, target, &label, Some(upload)).await
+    }
+}
+impl ImSend {
+    async fn post(
+        &self,
+        ctx: &RunContext,
+        target_chat: Option<&str>,
+        text: &str,
+        upload: Option<crate::Upload>,
+    ) -> Result<Value, DomainError> {
         if ctx.call_key.is_empty() {
             return Err(DomainError::Validation(
                 "idempotencyKey is required".to_owned(),
@@ -113,7 +148,7 @@ impl ServerTool for ImSend {
             return Ok(json!({"messageId": prior.external_message_id, "chatId": prior.chat_id}));
         }
 
-        let target = self.resolve(ctx, args.target_chat_id.as_deref()).await?;
+        let target = self.resolve(ctx, target_chat).await?;
         if !self.limit.try_hit(&target.caller, self.clock.now_ms()) {
             return Err(DomainError::Validation(format!(
                 "ImSend limit reached: at most {POSTS_PER_HOUR} posts per hour"
@@ -123,9 +158,11 @@ impl ServerTool for ImSend {
         // transcript. The platform drops a repeat of the same uuid, so a crash in between does
         // not post twice.
         let platform = self.platforms.get(&target.channel.id)?;
-        let message_id = platform
-            .send_text(&target.post, text, &platform_uuid(&key))
-            .await?;
+        let uuid = platform_uuid(&key);
+        let message_id = match upload {
+            Some(upload) => platform.send_media(&target.post, upload, &uuid).await?,
+            None => platform.send_text(&target.post, text, &uuid).await?,
+        };
 
         let window = self
             .store
@@ -157,9 +194,7 @@ impl ServerTool for ImSend {
             .await?;
         Ok(json!({"messageId": message_id, "chatId": target.chat_id}))
     }
-}
 
-impl ImSend {
     async fn resolve(
         &self,
         ctx: &RunContext,
@@ -219,7 +254,7 @@ impl ImSend {
             .list_channels()
             .await?
             .into_iter()
-            .find(|channel| channel.id == channel_id)
+            .find(|channel| channel.id == channel_id && channel.space_id == session.space_id)
             .ok_or_else(|| DomainError::NotFound(format!("channel {channel_id}")))
     }
 }

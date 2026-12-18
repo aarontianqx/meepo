@@ -1,31 +1,33 @@
-//! Images of a chat turn: downloaded from the server (which holds the platform credentials),
-//! kept as originals in the session directory, and shown to the model downscaled.
-
+//! Exchange attachments with the server while the run owns its lease.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use meepo_agent::Image;
-use meepo_protocol::dispatch::{ImageReference, MediaParams};
-use meepo_protocol::limits::WORKER_MEDIA_PATH;
+use meepo_protocol::dispatch::{Attachment, MediaKind, MediaParams, UploadParams};
+use meepo_protocol::limits::{MEDIA_UPLOAD_PATH, WORKER_MEDIA_PATH};
+use meepo_protocol::tool::{ToolCallParams, ToolCallResult};
 use meepo_tools::prepare_image;
 
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+use crate::attachment_file;
+
+const MEDIA_TIMEOUT: Duration = Duration::from_secs(60);
 
 const FAILED_NOTE: &str = "[图片下载失败]";
 const NO_IMAGE_INPUT_NOTE: &str = "[图片：当前模型不支持图像输入]";
 
-/// Fetches images from the server's media endpoint with the worker's credentials.
+/// Exchanges attachments from the server's media endpoint with the worker's credentials.
 pub struct MediaClient {
     http: reqwest::Client,
     url: String,
+    upload_url: String,
     token: String,
     worker_id: String,
 }
 
-/// What a turn's images become: notes for the prompt and pictures for the model.
+/// What a turn's attachments become: notes for the prompt and pictures for the model.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct TurnImages {
-    /// One line per image, appended to the turn's text.
+pub struct TurnMedia {
+    /// One line per attachment, appended to the turn's text.
     pub notes: Vec<String>,
     pub images: Vec<Image>,
 }
@@ -48,27 +50,95 @@ impl MediaClient {
             })
             .unwrap_or_else(|| server_url.to_owned());
         Ok(MediaClient {
-            http: reqwest::Client::builder()
-                .timeout(DOWNLOAD_TIMEOUT)
-                .build()?,
+            http: reqwest::Client::builder().timeout(MEDIA_TIMEOUT).build()?,
+            upload_url: format!("{}{MEDIA_UPLOAD_PATH}", base.trim_end_matches('/')),
             url: format!("{}{WORKER_MEDIA_PATH}", base.trim_end_matches('/')),
             token,
             worker_id,
         })
     }
 
-    /// Downloads one image of the run; the error is a short reason for the log.
+    pub async fn send(
+        &self,
+        params: &ToolCallParams,
+        dir: &Path,
+    ) -> Result<ToolCallResult, String> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct FileArgs {
+            file_path: PathBuf,
+            #[serde(default)]
+            as_image: bool,
+            target_chat_id: Option<String>,
+        }
+        let args: FileArgs = serde_json::from_value(params.args.clone())
+            .map_err(|e| format!("Expected filePath and optional asImage and targetChatId: {e}"))?;
+        let file_name = args
+            .file_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("Missing filename")?
+            .to_owned();
+        let query = UploadParams {
+            worker_id: self.worker_id.clone(),
+            run_id: params.run_id.clone(),
+            dispatch_epoch: params.dispatch_epoch,
+            idempotency_key: params.idempotency_key.clone(),
+            kind: if args.as_image {
+                MediaKind::Image
+            } else {
+                MediaKind::File
+            },
+            file_name,
+            target_chat_id: args.target_chat_id,
+        };
+        let dir = dir.to_owned();
+        let bytes =
+            tokio::task::spawn_blocking(move || attachment_file::read(&dir, &args.file_path))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+        let request = || {
+            self.http
+                .post(&self.upload_url)
+                .bearer_auth(&self.token)
+                .query(&query)
+                .body(bytes.clone())
+                .send()
+        };
+        let response = match request().await {
+            Ok(r) => r,
+            Err(_) => request().await.map_err(|e| e.without_url().to_string())?,
+        };
+        let status = response.status();
+        if !status.is_success() {
+            let error = response
+                .json::<serde_json::Value>()
+                .await
+                .unwrap_or_default();
+            return Err(format!(
+                "Attachment refused ({status}): {}",
+                error["error"]["message"].as_str().unwrap_or_default()
+            ));
+        }
+        response
+            .json()
+            .await
+            .map_err(|e| e.without_url().to_string())
+    }
+
+    /// Downloads one attachment of the run; the error is a short reason for the log.
     async fn download(
         &self,
         run_id: &str,
         epoch: u32,
-        image: &ImageReference,
+        attachment: &Attachment,
     ) -> Result<(Vec<u8>, String), String> {
         let params = MediaParams {
             worker_id: self.worker_id.clone(),
             run_id: run_id.to_owned(),
             dispatch_epoch: epoch,
-            image: image.clone(),
+            attachment: attachment.clone(),
         };
         let response = self
             .http
@@ -91,32 +161,28 @@ impl MediaClient {
         Ok((bytes.to_vec(), mime))
     }
 
-    /// Fetches and prepares the images of a turn. A model without image input gets notes only,
-    /// and an image that cannot be fetched or decoded becomes a note: the turn goes on.
+    /// Files are available to tools even when the model cannot consume image parts.
     pub async fn attach(
         &self,
         run_id: &str,
         epoch: u32,
-        images: &[ImageReference],
+        attachments: &[Attachment],
         dir: &Path,
         image_input: bool,
-    ) -> TurnImages {
-        let mut turn = TurnImages::default();
-        if images.is_empty() {
-            return turn;
-        }
-        if !image_input {
-            turn.notes = images
-                .iter()
-                .map(|_| NO_IMAGE_INPUT_NOTE.to_owned())
-                .collect();
-            return turn;
-        }
-        for image in images {
-            match self.original(run_id, epoch, image, dir).await {
+    ) -> TurnMedia {
+        let mut turn = TurnMedia::default();
+        for attachment in attachments {
+            if attachment.kind == MediaKind::Image && !image_input {
+                turn.notes.push(NO_IMAGE_INPUT_NOTE.into());
+                continue;
+            }
+            match self.original(run_id, epoch, attachment, dir).await {
+                Ok(path) if attachment.kind == MediaKind::File => turn
+                    .notes
+                    .push(format!("[File original: {}]", path.display())),
                 Ok(path) => {
                     let shown = tokio::task::spawn_blocking({
-                        let path = path.clone();
+                        let path = dir.join(&path);
                         move || prepare_image(&path)
                     })
                     .await
@@ -132,60 +198,46 @@ impl MediaClient {
                                 .push(format!("[Image original: {}]", path.display()));
                         }
                         Err(reason) => {
-                            tracing::warn!(file_key = %image.file_key, %reason, "image not prepared");
+                            tracing::warn!(file_key = %attachment.file_key, %reason, "image not prepared");
                             turn.notes.push(FAILED_NOTE.to_owned());
                         }
                     }
                 }
                 Err(reason) => {
-                    tracing::warn!(file_key = %image.file_key, %reason, "image not downloaded");
-                    turn.notes.push(FAILED_NOTE.to_owned());
+                    tracing::warn!(file_key = %attachment.file_key, %reason, "attachment not downloaded");
+                    turn.notes.push(
+                        if attachment.kind == MediaKind::Image {
+                            FAILED_NOTE
+                        } else {
+                            "[文件下载失败]"
+                        }
+                        .to_owned(),
+                    );
                 }
             }
         }
         turn
     }
 
-    /// The original in the session directory, downloaded unless an earlier attempt kept it.
     async fn original(
         &self,
         run_id: &str,
         epoch: u32,
-        image: &ImageReference,
+        attachment: &Attachment,
         dir: &Path,
     ) -> Result<PathBuf, String> {
-        let base = format!(
-            "{}-{}",
-            safe_name(&image.message_id),
-            safe_name(&image.file_key)
-        );
-        let folder = dir.join("attachments");
-        if let Some(existing) = find_cached(&folder, &base) {
-            return Ok(existing);
-        }
-        let (bytes, mime) = self.download(run_id, epoch, image).await?;
-        tokio::fs::create_dir_all(&folder)
+        let (bytes, mime) = self.download(run_id, epoch, attachment).await?;
+        let name = attachment
+            .file_name
+            .clone()
+            .unwrap_or_else(|| format!("image.{}", extension_of(&mime)));
+        let dir = dir.to_owned();
+        let attachment = attachment.clone();
+        tokio::task::spawn_blocking(move || attachment_file::save(&dir, &attachment, &name, &bytes))
             .await
-            .map_err(|error| error.to_string())?;
-        let path = folder.join(format!("{base}.{}", extension_of(&mime)));
-        tokio::fs::write(&path, bytes)
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok(path)
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
     }
-}
-
-/// Platform ids become file names, so anything outside a safe alphabet is replaced.
-fn safe_name(id: &str) -> String {
-    id.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
 }
 
 fn extension_of(mime: &str) -> &'static str {
@@ -196,17 +248,6 @@ fn extension_of(mime: &str) -> &'static str {
         "image/jpeg" | "image/jpg" => "jpg",
         _ => "img",
     }
-}
-
-fn find_cached(folder: &Path, base: &str) -> Option<PathBuf> {
-    std::fs::read_dir(folder)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .find(|path| {
-            path.file_stem()
-                .is_some_and(|stem| stem.to_string_lossy() == base)
-        })
 }
 
 #[cfg(test)]
@@ -221,19 +262,14 @@ mod tests {
         assert_eq!(secure.url, "https://host/worker/media");
     }
 
-    #[test]
-    fn platform_ids_become_safe_file_names() {
-        assert_eq!(safe_name("img_v3/../x y"), "img_v3____x_y");
-    }
-
     #[tokio::test]
     async fn a_model_without_image_input_gets_notes_and_no_download() {
         let client = MediaClient::new("ws://127.0.0.1:1", "t".into(), "w".into()).unwrap();
-        let image = ImageReference {
+        let image = Attachment {
             message_id: "om_1".into(),
             file_key: "k".into(),
-            mime_type: None,
-            size_bytes: None,
+            file_name: None,
+            kind: MediaKind::Image,
         };
         let dir = tempfile::tempdir().unwrap();
         let turn = client.attach("r", 1, &[image], dir.path(), false).await;
@@ -244,11 +280,11 @@ mod tests {
     #[tokio::test]
     async fn an_unreachable_server_leaves_a_note_and_the_turn_goes_on() {
         let client = MediaClient::new("ws://127.0.0.1:1", "t".into(), "w".into()).unwrap();
-        let image = ImageReference {
+        let image = Attachment {
             message_id: "om_1".into(),
             file_key: "k".into(),
-            mime_type: None,
-            size_bytes: None,
+            file_name: None,
+            kind: MediaKind::Image,
         };
         let dir = tempfile::tempdir().unwrap();
         let turn = client.attach("r", 1, &[image], dir.path(), true).await;

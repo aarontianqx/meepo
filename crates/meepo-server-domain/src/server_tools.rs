@@ -20,6 +20,16 @@ pub trait ServerTool: Send + Sync {
 
     /// Runs the tool for the run `ctx` describes.
     async fn call(&self, ctx: &RunContext, args: Value) -> Result<Value, DomainError>;
+    async fn send_upload(
+        &self,
+        _ctx: &RunContext,
+        _target: Option<&str>,
+        _upload: crate::Upload,
+    ) -> Result<Value, DomainError> {
+        Err(DomainError::Validation(
+            "This tool cannot send attachments".into(),
+        ))
+    }
 }
 
 /// The tools the server offers, by name.

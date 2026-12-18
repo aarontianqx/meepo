@@ -7,7 +7,7 @@ use meepo_core::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use meepo_protocol::dispatch::ImageReference;
+use meepo_protocol::dispatch::Attachment;
 
 use super::space::Fallout;
 
@@ -37,7 +37,7 @@ pub struct ChatTurn {
     pub author_name: String,
     pub chat_label: Option<String>,
     pub sent_at: Option<i64>,
-    pub images: Vec<ImageReference>,
+    pub attachments: Vec<Attachment>,
 }
 
 impl Turn {
@@ -88,7 +88,7 @@ impl Turn {
                     "chatLabel": chat.chat_label,
                     "externalMessageId": chat.message_id,
                     "sentAt": chat.sent_at,
-                    "images": chat.images,
+                    "attachments": chat.attachments,
                 }),
             ),
         }

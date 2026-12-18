@@ -385,7 +385,7 @@ impl QuestionService {
                             author_name: answer.answered_by.clone(),
                             chat_label: None,
                             sent_at: Some(answer.answered_at),
-                            images: Vec::new(),
+                            attachments: Vec::new(),
                         },
                         now,
                     )

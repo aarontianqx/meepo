@@ -242,6 +242,7 @@ impl ChatHistory {
             return;
         }
         let (content, _) = history_text(
+            &message.message_id,
             &message.message_type,
             &message.content,
             &mention_refs(&message.mentions),

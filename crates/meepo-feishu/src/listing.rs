@@ -98,9 +98,14 @@ impl ListedMessage {
         self.thread_id.is_some() && self.root_id.is_some()
     }
 
-    /// What the message reads as, and the image keys it carries.
-    pub fn read(&self) -> (String, Vec<String>) {
-        history_text(&self.message_type, &self.content, &self.mentions)
+    /// What the message reads as, and the attachments it carries.
+    pub fn read(&self) -> (String, Vec<meepo_protocol::dispatch::Attachment>) {
+        history_text(
+            &self.message_id,
+            &self.message_type,
+            &self.content,
+            &self.mentions,
+        )
     }
 
     /// The message as the live event would have delivered it, for replay through the inbox. Only
@@ -196,10 +201,8 @@ mod tests {
             "body": { "content": "{\"image_key\":\"img_1\"}" },
         })))
         .expect("message");
-        assert_eq!(
-            image.read(),
-            ("[图片]".to_owned(), vec!["img_1".to_owned()])
-        );
+        assert_eq!(image.read().0, "[图片]");
+        assert_eq!(image.read().1[0].file_key, "img_1");
 
         let sticker =
             ListedMessage::from_item(&item(json!({ "msg_type": "sticker" }))).expect("message");
