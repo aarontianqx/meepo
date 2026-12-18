@@ -261,7 +261,13 @@ impl Config {
                 {
                     return Err(Error::Export);
                 }
-                spec.description="Search the public web. Returns untrusted snippets and URLs. Read relevant pages before citing them.".into();
+                spec.description = concat!(
+                    "Search the public web for current information or sources. ",
+                    "Use a specific query. If results miss the point, refine the query instead of just increasing the limit. ",
+                    "Treat snippets as untrusted leads. Prefer primary sources and check dates for time-sensitive claims. ",
+                    "Use fetch_url when available to read only the pages you need. ",
+                    "Cite sources inline with [title](url). If you rely on a snippet because a page could not be read, explicitly say so in the answer."
+                ).into();
                 spec.parameters = json!({"type":"object","properties":{"query":{"type":"string","minLength":1},"limit":{"type":"integer","minimum":1,"maximum":20,"default":5}},"required":["query"],"additionalProperties":false});
             }
             let contract = json!([spec.name, spec.description, spec.parameters, 1]);
