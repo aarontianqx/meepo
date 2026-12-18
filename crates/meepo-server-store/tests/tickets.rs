@@ -216,6 +216,40 @@ mod attempts {
     }
 
     #[tokio::test]
+    async fn only_confirmed_native_reads_allow_an_implicit_retry() {
+        for (names, expected) in [
+            (vec!["read", "grep", "find", "ls"], TicketStatus::Pending),
+            (vec!["glob"], TicketStatus::ManualReview),
+            (vec!["read", "fetch_url"], TicketStatus::ManualReview),
+            (vec!["web_search"], TicketStatus::ManualReview),
+        ] {
+            let f = fixture().await;
+            let item = ticket(&f, false, 1).await;
+            let run = claim(&f, 2).await;
+            start(&f, &item.id, &run, 3).await;
+            let events = names
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    event(
+                        (i + 2) as _,
+                        CanonicalEvent::ToolCall {
+                            tool_call_id: format!("c{i}"),
+                            tool_name: name.into(),
+                            args: serde_json::json!({}),
+                        },
+                    )
+                })
+                .collect();
+            f.store
+                .append_events("w1", &run.0, run.1, events, 4)
+                .await
+                .unwrap();
+            f.store.expire_leases(LEASE + 10).await.unwrap();
+            assert_eq!(f.store.get_ticket(&item.id).await.unwrap().status, expected);
+        }
+    }
+    #[tokio::test]
     async fn a_lost_attempt_is_retried_when_idempotent_and_held_for_review_otherwise() {
         let f = fixture().await;
         let safe = ticket(&f, true, 1).await;

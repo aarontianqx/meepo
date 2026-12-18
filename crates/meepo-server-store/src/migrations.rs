@@ -18,6 +18,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0010_inbound_inbox.sql"),
     include_str!("../migrations/0011_session_compactions.sql"),
     include_str!("../migrations/0012_compaction_markers.sql"),
+    include_str!("../migrations/0013_extensions.sql"),
+    include_str!("../migrations/0014_extension_queue.sql"),
 ];
 
 /// Applies every migration the database has not seen, tracked in `PRAGMA user_version`, and

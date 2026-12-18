@@ -38,7 +38,7 @@ struct Args {
 impl Tool for FindTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
-            name: "find".to_owned(),
+            name: meepo_protocol::tool::FIND.to_owned(),
             description: format!(
                 "Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to {DEFAULT_LIMIT} results or {}KB (whichever is hit first).",
                 MAX_BYTES / 1024

@@ -22,7 +22,7 @@ fn config_with(names: &[&str]) -> String {
         .iter()
         .map(|name| {
             format!(
-                "[mcp.{name}]\ncommand = \"{FIXTURE}\"\n[mcp.{name}.env]\nFIXTURE_FLAG = \"on\"\n"
+                "[mcp.{name}]\nallowTickets = true\ncommand = \"{FIXTURE}\"\n[mcp.{name}.env]\nFIXTURE_FLAG = \"on\"\n"
             )
         })
         .collect()
@@ -147,7 +147,7 @@ async fn a_ticket_attempt_passes_its_idempotency_key_to_the_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_edited_file_reaches_new_sessions_while_a_session_in_use_keeps_its_tools() {
+async fn an_edited_file_reaches_both_warm_and_cold_sessions() {
     let stack = Stack::start().await;
     let space = stack.space().await;
     let dir = tempfile::tempdir().unwrap();
@@ -208,10 +208,71 @@ async fn an_edited_file_reaches_new_sessions_while_a_session_in_use_keeps_its_to
     let warm_system = &systems[systems.len() - 2];
     let cold_system = &systems[systems.len() - 1];
     assert!(
-        !warm_system.contains("mcp__second__echo"),
-        "the session in use changed tools"
+        warm_system.contains("mcp__second__echo"),
+        "the warm session missed the new tools"
     );
     assert!(cold_system.contains("mcp__second__echo"));
     stop.cancel();
     worker.stop().await;
+}
+
+#[tokio::test]
+async fn streamable_http_search_validates_the_contract_and_prefers_structured_results() {
+    use axum::{
+        Json, Router,
+        response::{IntoResponse, Response},
+        routing::post,
+    };
+    async fn mcp(Json(request): Json<Value>) -> Response {
+        let result = match request["method"].as_str() {
+            Some("initialize") => {
+                json!({"protocolVersion":request["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"example","version":"1"}})
+            }
+            Some("tools/list") => {
+                json!({"tools":[{"name":"Search","description":"Search documents","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"}}}}]})
+            }
+            Some("tools/call") => {
+                assert_eq!(request["params"]["name"], "Search");
+                assert_eq!(request["params"]["arguments"]["limit"], 5);
+                json!({"content":[{"type":"text","text":"a second copy"}],"structuredContent":{"results":[{"title":"Example","url":"https://example.org/","snippet":"Sample"}],"truncated":false}})
+            }
+            _ => return axum::http::StatusCode::ACCEPTED.into_response(),
+        };
+        Json(json!({"jsonrpc":"2.0","id":request["id"],"result":result})).into_response()
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, Router::new().route("/mcp", post(mcp)))
+            .await
+            .unwrap()
+    });
+    let manifest = format!(
+        r#"
+ [mcp.docs]
+ url="http://{addr}/mcp"
+ exports=["Search"]
+ [mcp.docs.aliases]
+ Search="web_search"
+ "#
+    );
+    let file = WorkerFile::parse(&manifest, false).unwrap();
+    let live = LiveConfig::connect(settings_of(&file, None), Duration::from_secs(10))
+        .await
+        .unwrap();
+    let snapshot = live.lease(None);
+    let tool = &snapshot.generation[0];
+    let invoke = |args| tool.invoke("id", args, None, CancellationToken::new());
+    assert_eq!(
+        invoke(json!({"query":"example","limit":0})).await,
+        Err("invalid_arguments")
+    );
+    let result = invoke(json!({"query":"example"})).await.unwrap();
+    assert_eq!(result["results"][0]["title"], "Example");
+    assert!(!result.to_string().contains("second copy"));
+    let conflict = WorkerFile::parse(&manifest.replace("web_search", "find"), false).unwrap();
+    assert!(live.apply(settings_of(&conflict, None)).await.is_err());
+    live.apply(Default::default()).await.unwrap();
+    assert_eq!(invoke(json!({"query":"example"})).await, Err("revoked"));
+    server.abort();
 }

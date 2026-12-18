@@ -131,35 +131,35 @@ impl ServerTool for OrchestrationTool {
         });
         let (name, description, parameters, effect) = match self.op {
             Op::CronCreate => (
-                "CronCreate",
+                "schedule_create",
                 "Schedule a future wakeup of THIS session with a prompt, preserving this \
                  conversation's context. Use timing kind \"at\" for a one-shot wakeup and kind \
                  \"cron\" for a recurring wakeup. For independent background work that does not \
-                 need this context, use TicketCreate.",
+                 need this context, use ticket_create.",
                 json!({"type": "object", "required": ["prompt", "timing"], "properties": {
                     "prompt": {"type": "string", "description": "Prompt injected into this session when the schedule fires"},
                     "timing": timing}}),
                 ToolEffect::Write,
             ),
             Op::CronList => (
-                "CronList",
+                "schedule_list",
                 "List all schedules (wakeups) registered for this session.",
                 json!({"type": "object", "properties": {}}),
                 ToolEffect::Read,
             ),
             Op::CronDelete => (
-                "CronDelete",
+                "schedule_delete",
                 "Cancel a schedule previously created for this session.",
                 json!({"type": "object", "required": ["scheduleId"], "properties": {
                     "scheduleId": {"type": "string", "description": "ID of the schedule to cancel"}}}),
                 ToolEffect::Write,
             ),
             Op::TicketCreate => (
-                "TicketCreate",
+                "ticket_create",
                 "Create an independent background task with a self-contained objective \
                  (optionally scheduled via timing). It runs in a fresh context with no access to \
                  this conversation. Use for heavy multi-step work, PR-producing changes, or \
-                 recurring audits. In contrast, CronCreate wakes up THIS session and preserves \
+                 recurring audits. In contrast, schedule_create wakes up THIS session and preserves \
                  its context.",
                 json!({"type": "object", "required": ["objective"], "properties": {
                     "objective": {"type": "string", "description": "Self-contained objective; the ticket has no access to this conversation"},
@@ -170,6 +170,8 @@ impl ServerTool for OrchestrationTool {
             ),
         };
         ServerToolSpec {
+            binding: None,
+            upload: false,
             name: name.to_owned(),
             description: description.to_owned(),
             parameters,

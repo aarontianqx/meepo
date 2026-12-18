@@ -118,17 +118,17 @@ Everything this section and the main-stream rules above import (thread seeding, 
 
 _Rationale: The closing line matters: with a long context and no marker, models read the live message as one more background message and answer that nothing was asked. A warm worker cannot be pushed history between turns without a second channel that must stay consistent with the first; the next turn is the only moment the model reads anything, so riding in its prompt serves warm, cold and offline workers identically and cannot trigger an unintended turn. The transcript stays the single truth: delivery is a mark on the entry, not separate state._
 
-### Agent Outbound Messaging (`ImSend`)
+### Agent Outbound Messaging (`im_send`)
 
-The `ImSend` tool lets an agent send a text notification, a file or a native image. The server performs the post, so channel credentials never reach a worker.
+The `im_send` tool lets an agent send a text notification, a file or a native image. The server performs the post, so channel credentials never reach a worker.
 
 - **Tool signature**:
   ```ts
-  ImSend(params: ({ text: string } | { filePath: string; asImage?: boolean }) & { targetChatId?: string }): Promise<{ messageId: string; chatId: string }>;
+  im_send(params: ({ text: string } | { filePath: string; asImage?: boolean }) & { targetChatId?: string }): Promise<{ messageId: string; chatId: string }>;
   ```
 - **Destination**: Without `targetChatId`, the message goes to the caller's own window (under the thread's anchor message for a `thread` session, to the chat otherwise). An explicit current chat keeps that window. With another `targetChatId`, it goes to that chat's main stream, and the chat MUST be listed in `boundChatIds` of the caller's channel. A ticket run posts only to the window of its origin session and must omit `targetChatId`.
 - **Authorization**: The call needs the same running-run lease and resource match as the other tools (see the worker protocol); a run cannot post on behalf of a session or ticket it does not own.
-- **Prompt discipline**: The tool description tells the agent that its final answer already reaches the current conversation and `ImSend` is not for delivering it.
+- **Prompt discipline**: The tool description tells the agent that its final answer already reaches the current conversation and `im_send` is not for delivering it.
 - **Rate limit**: A session or ticket may post at most **20** messages per hour; further calls fail with a validation error.
 - **Idempotency**: The tool call supplies a retry key derived from the run and the tool call. A retried call returns the recorded result without posting again, and the key is also passed to the platform as the message's dedup id.
 
@@ -136,7 +136,7 @@ The worker accepts exactly one of nonblank `text` (at most 30,000 characters) or
 
 ### Recording a Bot Post Where It Lands
 
-The server records an `ImSend` post in the transcript of the session that owns the target window, so a person's reply to it reaches an agent that has seen it:
+The server records an `im_send` post in the transcript of the session that owns the target window, so a person's reply to it reaches an agent that has seen it:
 
 1. **Post, then record**: The platform accepts the post first. Only then are the outbound record and the target transcript entry committed together. A post the platform refuses leaves nothing behind, so no transcript ever mentions a message that was not sent.
 2. **Target session exists**: The entry is a history-only `message` from `<channel name> (bot)` carrying the platform message id, appended to the target session as history-only context for its next turn. It never starts a turn. A call into the caller's own window records nothing: the caller already holds the tool call and its result.
@@ -154,15 +154,15 @@ A message another app's bot posts in a bound group reaches the app only when the
 - **Noise bound**: A session records at most **30** live bot messages per hour; the rest are dropped.
 - **Trust**: Entries are context, not instructions, and the speaker is labelled as a bot so the model does not mistake it for a person or for itself.
 
-Messages this app posted without `ImSend` (for example through a command-line tool on the worker host) and messages posted while the long connection was down are not covered; the main-stream lookback recovers some of the latter.
+Messages this app posted without `im_send` (for example through a command-line tool on the worker host) and messages posted while the long connection was down are not covered; the main-stream lookback recovers some of the latter.
 
-## 6. Structured Questions (`AskUserQuestion`)
+## 6. Structured Questions (`ask_user_question`)
 
 An agent that needs a decision can ask the people in its window to choose, using a card, instead of describing options in prose and waiting for typed replies.
 
 - **Tool signature** (interactive sessions only; tickets have no window to ask in):
   ```ts
-  AskUserQuestion(params: {
+  ask_user_question(params: {
     question: string;                                      // ≤ 500 characters
     options: { label: string; description?: string }[];    // 2–6; label ≤ 40, description ≤ 100, labels distinct
     multiSelect?: boolean;                                 // default: single choice

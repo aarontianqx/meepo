@@ -19,6 +19,18 @@ pub type McpConfig = BTreeMap<String, ServerConfig>;
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServerConfig {
+    #[serde(default)]
+    pub spaces: Vec<String>,
+    #[serde(default)]
+    pub exports: Vec<String>,
+    #[serde(default)]
+    pub aliases: BTreeMap<String, String>,
+    #[serde(default)]
+    pub allow_tickets: bool,
+    pub authorization_env: Option<String>,
+    pub cwd: Option<std::path::PathBuf>,
+    #[serde(skip)]
+    pub isolated: bool,
     pub command: Option<String>,
     #[serde(default)]
     pub args: Vec<String>,

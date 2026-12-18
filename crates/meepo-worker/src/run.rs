@@ -114,6 +114,7 @@ pub struct AcceptedRun {
     tuning: Tuning,
     /// The MCP tools and default thinking level this run was started with.
     snapshot: Arc<Lease>,
+    extensions: Vec<meepo_extensions::Export>,
     contribution: Option<String>,
     server_tools: Vec<ServerToolSpec>,
 }
@@ -158,6 +159,26 @@ pub fn accept(
         }
     };
     let snapshot = env.live.lease(session_id.as_deref());
+    let extensions: Vec<_> = snapshot
+        .generation
+        .iter()
+        .filter(|e| {
+            !e.revoke.is_cancelled()
+                && (e.spaces.is_empty() || e.spaces.contains(&dispatch.space_id))
+                && (ticket_id.is_none() || e.tickets)
+        })
+        .cloned()
+        .collect();
+    let mut names = std::collections::HashSet::new();
+    for name in extensions
+        .iter()
+        .map(|e| e.spec.name.clone())
+        .chain(dispatch.server_tools.iter().map(|t| t.name.clone()))
+    {
+        if meepo_protocol::tool::LOCAL.contains(&name.as_str()) || !names.insert(name.clone()) {
+            return Err((RejectReason::Invalid, format!("duplicate tool {name}")));
+        }
+    }
     let tuning = tuning(&dispatch.model, snapshot.settings.thinking_level);
     let model = env
         .models
@@ -187,6 +208,7 @@ pub fn accept(
         image_input: dispatch.model.image_input,
         tuning,
         snapshot,
+        extensions,
         contribution,
         server_tools: dispatch.server_tools,
     })
@@ -276,7 +298,18 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             Err(error) => return failed(error, "transcript"),
         }
     }
-    let tools = tools(env, run, &task_dir, &ledger, &prepared.timezone);
+    let mut tools = tools(env, run, &task_dir, &ledger, &prepared.timezone);
+    let discovery = if run.snapshot.settings.tool_discovery {
+        let local = run.extensions.iter().map(|e| e.spec.name.clone());
+        let remote = run
+            .server_tools
+            .iter()
+            .filter(|s| s.binding.is_some())
+            .map(|s| s.name.clone());
+        meepo_agent::Discovery::defer(&mut tools, local.chain(remote))
+    } else {
+        None
+    };
     let mut catalog: Vec<_> = tools.values().map(|tool| tool.spec()).collect();
     catalog.sort_by(|a, b| a.name.cmp(&b.name));
     let delivery = match run.task {
@@ -311,6 +344,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
         Ok(agent) => agent,
         Err(error) => return failed(error.to_string(), "journal"),
     };
+    agent.set_discovery(discovery);
     handle.attach_steer(steer);
     // What the conversation already holds decides which project instructions are sent again.
     ledger.restore(agent.messages());
@@ -422,6 +456,12 @@ fn tools(
     .into_iter()
     .map(|tool| (tool.spec().name, tool))
     .collect();
+    if !run.snapshot.settings.disable_fetch {
+        tools.insert(
+            "fetch_url".into(),
+            Arc::new(Budgeted::new(Arc::new(meepo_tools::FetchUrl), task_dir)),
+        );
+    }
     // Tickets pass their key along so a repeated attempt is not a repeated effect.
     let key = match &run.task {
         Task::Ticket {
@@ -429,19 +469,13 @@ fn tools(
         } => Some(idempotency_key(ticket_id, *attempt)),
         Task::Session { .. } => None,
     };
-    for tool in run.snapshot.generation.tools(key.as_deref()) {
+    for mut export in run.extensions.iter().cloned() {
+        export.attempt = key.clone();
+        let tool = Arc::new(export);
         let spec = tool.spec();
-        if tools.contains_key(&spec.name) {
-            tracing::warn!(tool = %spec.name, "an MCP tool shares its name with a local tool and is ignored");
-            continue;
-        }
         tools.insert(spec.name, Arc::new(Budgeted::new(tool, task_dir)));
     }
     for declaration in &run.server_tools {
-        if tools.contains_key(&declaration.name) {
-            tracing::warn!(tool = %declaration.name, "a server tool shares its name with a local tool and is ignored");
-            continue;
-        }
         let proxy = ServerToolProxy {
             media: env.media.clone(),
             task_dir: task_dir.to_owned(),

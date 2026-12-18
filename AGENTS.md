@@ -34,7 +34,8 @@ meepo/
     meepo-agent/           # Agent loop, journal, model and tool contracts
     meepo-model-genai/     # The model contract on genai (the only crate that sees genai types)
     meepo-tools/           # Local workspace tools (read/write/edit/bash/grep/find/ls), AGENTS.md discovery and the output budget guard
-    meepo-mcp/             # Worker MCP host: config, ref-counted connection generations, MCP tools
+    meepo-extensions/      # Shared MCP and WebAssembly installations, guest SDK and invocation limits
+    meepo-mcp/             # MCP client: config, ref-counted connection generations, MCP tools
     meepo-worker/          # Worker daemon: connection supervisor, run executor, event channel
     meepo-e2e/             # End-to-end and fault-injection tests over real sockets (tests only)
   specs/                   # Specification charter (specs/README.md), architecture, features, and proposals

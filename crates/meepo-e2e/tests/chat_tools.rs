@@ -1,5 +1,5 @@
-//! The tools an agent in a chat uses to reach people: `ImSend` posts a message on its own
-//! initiative, `AskUserQuestion` puts a question card in the chat and wakes the agent with the
+//! The tools an agent in a chat uses to reach people: `im_send` posts a message on its own
+//! initiative, `ask_user_question` puts a question card in the chat and wakes the agent with the
 //! answer.
 #![allow(clippy::unwrap_used, clippy::expect_used)] // test helpers, not #[test] items
 
@@ -27,13 +27,17 @@ mod im_send {
             )]),
             reply(vec![call(
                 "no",
-                "ImSend",
+                "im_send",
                 json!({"filePath":"out/a.txt","targetChatId":"oc_stranger"}),
             )]),
-            reply(vec![call("yes", "ImSend", json!({"filePath":"out/a.txt"}))]),
+            reply(vec![call(
+                "yes",
+                "im_send",
+                json!({"filePath":"out/a.txt"}),
+            )]),
             reply(vec![call(
                 "pic",
-                "ImSend",
+                "im_send",
                 json!({"filePath":"out/a.txt","asImage":true}),
             )]),
             reply(vec![text("done")]),
@@ -73,7 +77,7 @@ mod im_send {
     async fn a_message_lands_in_the_conversation_the_agent_is_in() {
         let chat = chat(&["oc_group"]).await;
         let models = ScriptedModels::new(vec![
-            reply(vec![call("c1", "ImSend", json!({"text": "heads up"}))]),
+            reply(vec![call("c1", "im_send", json!({"text": "heads up"}))]),
             reply(vec![text("done")]),
         ]);
         let worker = chat.worker(&models);
@@ -103,7 +107,7 @@ mod im_send {
         let models = ScriptedModels::new(vec![
             reply(vec![call(
                 "c1",
-                "ImSend",
+                "im_send",
                 json!({"text": "psst", "targetChatId": "oc_stranger"}),
             )]),
             reply(vec![text("done")]),
@@ -127,7 +131,7 @@ mod im_send {
         let models = ScriptedModels::new(vec![
             reply(vec![call(
                 "c1",
-                "ImSend",
+                "im_send",
                 json!({"text": "release is out", "targetChatId": "oc_other"}),
             )]),
             reply(vec![text("posted")]),
@@ -198,7 +202,7 @@ mod ask_user_question {
         let models = ScriptedModels::new(vec![
             reply(vec![call(
                 "c1",
-                "AskUserQuestion",
+                "ask_user_question",
                 ask("Postgres", "SQLite"),
             )]),
             reply(vec![text("asked")]),
@@ -238,7 +242,7 @@ mod ask_user_question {
         let models = ScriptedModels::new(vec![
             reply(vec![call(
                 "c1",
-                "AskUserQuestion",
+                "ask_user_question",
                 ask("Postgres", "SQLite"),
             )]),
             reply(vec![text("asked")]),
@@ -276,7 +280,7 @@ mod ask_user_question {
         let mut args = ask("Postgres", "SQLite");
         args["timeoutMinutes"] = json!(1);
         let models = ScriptedModels::new(vec![
-            reply(vec![call("c1", "AskUserQuestion", args)]),
+            reply(vec![call("c1", "ask_user_question", args)]),
             reply(vec![text("asked")]),
             reply(vec![text("deciding myself")]),
         ]);
@@ -306,7 +310,7 @@ mod ask_user_question {
         args["multiSelect"] = json!(true);
         args["allowOther"] = json!(true);
         let models = ScriptedModels::new(vec![
-            reply(vec![call("c1", "AskUserQuestion", args)]),
+            reply(vec![call("c1", "ask_user_question", args)]),
             reply(vec![text("asked")]),
             reply(vec![text("noted")]),
         ]);
@@ -347,7 +351,7 @@ mod ask_user_question {
         let models = ScriptedModels::new(vec![
             reply(vec![call(
                 "c1",
-                "AskUserQuestion",
+                "ask_user_question",
                 ask("Postgres", "SQLite"),
             )]),
             reply(vec![text("asked")]),
@@ -373,7 +377,7 @@ mod ask_user_question {
         let models = ScriptedModels::new(vec![
             reply(vec![call(
                 "c1",
-                "AskUserQuestion",
+                "ask_user_question",
                 json!({"question": "Sure?", "options": [{"label": "yes"}]}),
             )]),
             reply(vec![text("fine")]),

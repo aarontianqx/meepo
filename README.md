@@ -120,8 +120,56 @@ timeoutSeconds = 60
 
 `MEEPO_MODEL=echo` swaps the model for a model-free echo, for smoke tests.
 
-- **Hot reload**: Editing `mcp` or `modelDefaults` reloads atomically for subsequent tickets and cold-started sessions; failed reloads retain the previous generation. Warm sessions keep their existing model and MCP tool leases until evicted or closed. Connection, identity, paths, tags, TTL, and slot capacity require a worker restart.
+- **Hot reload** applies changed tools to the next Run. Warm sessions retain their skill index and thinking defaults. Restart for identity, connection and directory changes.
 - **Local environment and retention**: Cold starts read skill frontmatter from the skills directory (default `<dataDir>/skills`, so personal `~/.agents` skills are not shared with chats unless you point it there). Task directories live at `<dataDir>/sessions/<sessionId>` and `<dataDir>/tickets/<ticketId>/attempt-N`; they are never reclaimed automatically, except that a session's directory (with its downloaded images under `attachments/`) is deleted when the session is closed. Each session's conversation journal (the exact context sent to the model, including reasoning) is appended under `<dataDir>/journals/<sessionId>.jsonl` and is not reclaimed automatically; keep it with the data directory when moving a worker. A session that moves to another worker, or whose journal is lost, continues with the context rebuilt from the server transcript. Oversized tool outputs are saved locally under `<taskDir>/.tool-output/` (`0600`) with a bounded preview sent to the model and server journal.
+
+## Optional tools
+
+Workers can read public pages by default with `fetch_url`. Set `fetch = false` under `[web]` to turn it off. Direct fetching ignores ambient proxy variables. Set `MEEPO_FETCH_PROXY` only for a trusted egress gateway enforcing public destinations. The experimental top-level Worker setting `toolDiscovery = true` defers extension declarations until requested.
+
+To offer a shared tool, start the server with `MEEPO_EXTENSIONS_CONFIG` pointing to a private TOML file. Installations are optional. Replace the example Space id and supply the authorization header in the server environment.
+
+```toml
+[mcp.catalog]
+url = "https://tools.example.org/mcp"
+authorizationEnv = "SEARCH_AUTHORIZATION"
+spaces = ["space_a"]
+exports = ["search"]
+allowTickets = false
+
+[mcp.catalog.aliases]
+search = "web_search"
+```
+
+A Space owner chooses the implementation in **Settings → Extensions**. Replace the file atomically to reload. Use an empty manifest to remove all grants. For stdio set an absolute `command`, an absolute `cwd`, and explicit `args` and `env` instead of the URL and authorization header. The server child receives only configured variables. Each Worker can independently use the same installation syntax in its own configuration file. Use distinct names for tools that will be active together.
+
+To build and test a standalone Rust component, run the following from the repository root.
+
+```sh
+rustup target add wasm32-wasip2
+cargo build --manifest-path crates/meepo-extensions/sdk/Cargo.toml --locked --release --target wasm32-wasip2 --example echo
+cargo test -p meepo-extensions --test component -- --include-ignored
+```
+
+Copy the example component from the SDK target directory beside the manifest. Relative paths resolve from the configuration file. Pin an approved component with `sha256` and change the manifest when updating the file.
+
+```toml
+[plugins.sample]
+path = "echo.wasm"
+spaces = ["space_a"]
+exports = ["echo"]
+memoryMiB = 32
+maxConcurrency = 8
+timeoutSeconds = 15
+
+[plugins.sample.http.echo]
+method = "POST"
+origin = "https://tools.example.org"
+path = "/echo"
+spaceCredential = true
+```
+
+Validate a server manifest with `cargo run -p meepo-extensions --example inspect -- /path/to/extensions.toml`. This connects to its MCP servers and starts configured children. To exercise the example locally, pipe `{"text":"hello"}` on stdin and append `plugin__sample__echo` to that command.
 
 ## Console and HTTP APIs
 

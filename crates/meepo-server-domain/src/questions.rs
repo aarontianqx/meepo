@@ -160,7 +160,7 @@ impl QuestionService {
         let now = self.clock.now_ms();
         if !self.limit.try_hit(&session.id, now) {
             return Err(DomainError::Validation(format!(
-                "AskUserQuestion limit reached: at most {QUESTIONS_PER_HOUR} questions per hour"
+                "ask_user_question limit reached: at most {QUESTIONS_PER_HOUR} questions per hour"
             )));
         }
 
@@ -550,14 +550,16 @@ fn card_uuid(key: &str) -> String {
     hex
 }
 
-/// The `AskUserQuestion` tool over the service.
+/// The `ask_user_question` tool over the service.
 pub struct AskUserQuestion(pub Arc<QuestionService>);
 
 #[async_trait]
 impl ServerTool for AskUserQuestion {
     fn spec(&self) -> ServerToolSpec {
         ServerToolSpec {
-            name: "AskUserQuestion".to_owned(),
+            binding: None,
+            upload: false,
+            name: "ask_user_question".to_owned(),
             description: "Ask the people in this conversation a multiple-choice question when you \
                 need a decision you cannot make yourself. The question is posted as a card with \
                 one button per option. After calling it, end your turn with at most one \

@@ -1,5 +1,6 @@
 //! Wires the store, the domain services and the transports into a running server.
 
+mod extensions;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -28,6 +29,8 @@ const QUESTION_SWEEP_EVERY: Duration = Duration::from_secs(5);
 pub struct Config {
     pub db_path: PathBuf,
     pub listen: SocketAddr,
+    /// Deployment-owned extension manifest, watched for atomic replacements.
+    pub extensions_config: Option<PathBuf>,
     /// A bearer token that signs in as the `admin` user.
     pub admin_token: Option<String>,
     /// Trusts `x-meepo-user-id` / `x-meepo-user-name` as the caller's identity. For a trusted
@@ -52,6 +55,8 @@ pub struct Config {
 /// Why the server could not start.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
+    #[error(transparent)]
+    Extensions(#[from] meepo_extensions::Error),
     #[error("cannot open the database: {0}")]
     Database(#[from] OpenError),
     #[error("cannot listen: {0}")]
@@ -120,13 +125,17 @@ pub async fn start_with_clock(
     if config.echo_tool {
         tools = tools.with_echo();
     }
-    let worker_api = Arc::new(WorkerApi::new(
+    let host =
+        extensions::Host::new(config.extensions_config, store.clone(), clock.clone()).await?;
+    let mut worker_api = WorkerApi::new(
         store.clone(),
         clock.clone(),
         tools,
         memory.clone(),
         config.heartbeat_sec,
-    ));
+    );
+    worker_api.extensions = Some(host.clone());
+    let worker_api = Arc::new(worker_api);
     let mut admins = config.admin_user_ids;
     if config.admin_token.is_some() {
         admins.push(ADMIN_USER.to_owned());
@@ -187,6 +196,7 @@ pub async fn start_with_clock(
     let addr = listener.local_addr()?;
     let mut tasks = spawn_background(state.clone(), shutdown.clone());
     tasks.push(feishu);
+    tasks.push(tokio::spawn(host.watch(shutdown.clone())));
     tasks.push(tokio::spawn(sweep_questions(questions, shutdown.clone())));
     let graceful = shutdown.clone();
     tasks.push(tokio::spawn(async move {

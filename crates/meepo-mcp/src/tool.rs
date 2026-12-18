@@ -73,13 +73,12 @@ impl Tool for McpTool {
     }
 }
 
-/// What the model reads of a result: the content blocks as JSON, or the structured content when
-/// there are none.
+/// Prefer structured content when the server also sends a text rendering.
 fn output(result: &CallToolResult) -> ToolOutput {
-    let value = if !result.content.is_empty() {
-        serde_json::to_string(&result.content)
-    } else if let Some(structured) = &result.structured_content {
+    let value = if let Some(structured) = &result.structured_content {
         serde_json::to_string(structured)
+    } else if !result.content.is_empty() {
+        serde_json::to_string(&result.content)
     } else {
         serde_json::to_string(result)
     };

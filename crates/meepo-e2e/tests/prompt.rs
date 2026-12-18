@@ -70,7 +70,7 @@ async fn a_session_freezes_its_identity_and_new_sessions_follow_the_space() {
     assert!(systems[0].contains("Your isolated working directory is "));
     assert!(systems[0].contains("Available tools:\n- "));
     assert!(systems[0].contains("\n- bash: "));
-    assert!(systems[0].contains("\n- MemoryWrite: "));
+    assert!(systems[0].contains("\n- memory_write: "));
     assert!(systems[2].contains("Timezone: Asia/Shanghai."));
     assert!(systems[2].contains("Space description: Release notes."));
     assert!(systems[2].contains("Space instructions:\nBe brief."));

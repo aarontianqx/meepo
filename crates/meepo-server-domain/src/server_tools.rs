@@ -58,7 +58,10 @@ impl ServerTools {
     }
 
     pub fn register(&mut self, tool: Arc<dyn ServerTool>) {
-        self.tools.insert(tool.spec().name, tool);
+        assert!(
+            self.tools.insert(tool.spec().name, tool).is_none(),
+            "duplicate native declaration"
+        );
     }
 
     pub fn get(&self, name: &str) -> Option<&Arc<dyn ServerTool>> {
@@ -81,6 +84,8 @@ struct Echo;
 impl ServerTool for Echo {
     fn spec(&self) -> ServerToolSpec {
         ServerToolSpec {
+            binding: None,
+            upload: false,
             name: "echo".to_owned(),
             description: "Returns its arguments unchanged.".to_owned(),
             parameters: json!({"type": "object"}),

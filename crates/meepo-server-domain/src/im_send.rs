@@ -1,4 +1,4 @@
-//! `ImSend`: the agent posts a message on its own initiative. The server performs the post,
+//! `im_send`: the agent posts a message on its own initiative. The server performs the post,
 //! so channel credentials never reach a worker, and keeps the transcript of the window the
 //! message lands in complete: people will reply to it, and the agent answering must have seen it.
 
@@ -24,7 +24,7 @@ const HOUR_MS: i64 = 60 * 60 * 1000;
 /// The longest message the tool posts, in characters.
 const MAX_TEXT_CHARS: usize = 30_000;
 
-/// The `ImSend` tool over the platforms that are online.
+/// The `im_send` tool over the platforms that are online.
 pub struct ImSend {
     store: Arc<dyn Store>,
     platforms: Arc<Platforms>,
@@ -67,7 +67,9 @@ struct Resolved {
 impl ServerTool for ImSend {
     fn spec(&self) -> ServerToolSpec {
         ServerToolSpec {
-            name: "ImSend".to_owned(),
+            binding: None,
+            upload: true,
+            name: "im_send".to_owned(),
             description: "Send either a text notification or one file (1 byte to 10 MiB). \
                 Use filePath to deliver an attachment and set asImage=true for a native picture. \
                 Your final text answer already reaches the current conversation automatically. \
@@ -151,7 +153,7 @@ impl ImSend {
         let target = self.resolve(ctx, target_chat).await?;
         if !self.limit.try_hit(&target.caller, self.clock.now_ms()) {
             return Err(DomainError::Validation(format!(
-                "ImSend limit reached: at most {POSTS_PER_HOUR} posts per hour"
+                "im_send limit reached: at most {POSTS_PER_HOUR} posts per hour"
             )));
         }
         // Post first and record after: a refused post leaves no phantom message in any

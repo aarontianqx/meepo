@@ -15,7 +15,7 @@ const KEY_CHARS: usize = 128;
 const DERIVED_TITLE_CHARS: usize = 80;
 
 /// The tools whose recorded calls prove an attempt changed nothing outside its own directory.
-const READ_ONLY_TOOLS: [&str; 5] = ["read", "grep", "find", "ls", "glob"];
+use meepo_protocol::tool::SAFE_RETRY as READ_ONLY_TOOLS;
 
 /// Checks and normalizes a ticket request.
 pub fn normalize_new_ticket(mut ticket: NewTicket) -> Result<NewTicket, DomainError> {
@@ -216,7 +216,7 @@ mod tests {
     #[test]
     fn a_memory_call_is_not_read_only() {
         assert_eq!(
-            retry_decision(1, false, true, ["MemoryRead"]),
+            retry_decision(1, false, true, ["memory_read"]),
             Retry::Review
         );
     }

@@ -89,6 +89,27 @@ export interface AbortResponse {
 export interface BindChatsResponse {
   saved: boolean;
 }
+export interface BindingInput {
+  alias: string;
+  clearCredential?: boolean;
+  credential?: string | null;
+  exportName?: string | null;
+  installationId?: string | null;
+  revision: number;
+}
+export interface BindingView {
+  alias: string;
+  averageMs: number;
+  averageQueueMs: number;
+  calls: number;
+  exportName: string | null;
+  failures: number;
+  hasKey: boolean;
+  installationId: string | null;
+  lastError: string | null;
+  revision: number;
+  truncated: number;
+}
 /**
  * A channel as every API shows it: never the secret.
  */
@@ -154,6 +175,20 @@ export interface ErrorDetail {
 }
 export interface ErrorPayload {
   error: ErrorDetail;
+}
+export interface ExtensionOption {
+  acceptsKey: boolean;
+  alias: string;
+  allowTickets: boolean;
+  exportName: string;
+  installationId: string;
+  source: string;
+  version: string;
+}
+export interface ExtensionView {
+  bindings: BindingView[];
+  degraded: boolean;
+  options: ExtensionOption[];
 }
 export interface HealthStatus {
   status: string;

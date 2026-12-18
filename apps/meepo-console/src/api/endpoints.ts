@@ -3,6 +3,8 @@
 import { MEMORY_MAX_ENTRIES } from './contract.generated';
 import type {
   AbortResponse,
+  BindingInput,
+  ExtensionView,
   BindChatsResponse,
   Channel,
   ChannelInput,
@@ -66,6 +68,9 @@ export const api = {
   switchBinding: (id: string, workerId: string) =>
     request<SpaceView>('POST', `${space(id)}/binding`, { workerId }),
   spaceUsage: (id: string) => request<SpaceUsage>('GET', `${space(id)}/usage`),
+  extensions: (id: string) => request<ExtensionView>('GET', space(id) + '/extensions'),
+  bindExtension: (id: string, input: BindingInput) =>
+    request<ExtensionView>('PUT', space(id) + '/extensions', input),
   spaceChannels: (id: string) => request<Channel[]>('GET', `${space(id)}/channels`),
   bindChats: (id: string, channelId: string, chatIds: string[]) =>
     request<BindChatsResponse>('PUT', `${space(id)}/channels/${enc(channelId)}/chats`, { chatIds }),

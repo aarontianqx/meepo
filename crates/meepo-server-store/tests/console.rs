@@ -215,3 +215,88 @@ async fn the_first_worker_binds_the_space_and_an_explicit_switch_needs_an_enroll
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn extension_credentials_are_owner_managed_and_bound_to_one_space_and_installation() {
+    use meepo_server_domain::extensions::{BindingInput, ExtensionStore};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let store = open(&path).await;
+    let choose = |revision, id: &str, key: Option<&str>| BindingInput {
+        alias: "lookup".into(),
+        revision,
+        installation_id: Some(id.into()),
+        export_name: Some("search".into()),
+        credential: key.map(str::to_owned),
+        clear_credential: false,
+    };
+    let mut ids = vec![];
+    for user in ["first", "second"] {
+        let space = store
+            .create_space(
+                user,
+                NewSpace {
+                    name: user.into(),
+                    ..Default::default()
+                },
+                0,
+            )
+            .await
+            .unwrap();
+        let value = format!("sample-{user}");
+        assert!(
+            store
+                .select(&space.id, "outsider", choose(0, "docs", Some(&value)), 1)
+                .await
+                .is_err()
+        );
+        store
+            .select(&space.id, user, choose(0, "docs", Some(&value)), 2)
+            .await
+            .unwrap();
+        let view = store.selections(&space.id, false).await.unwrap();
+        assert!(view[0].view.has_key && view[0].key.is_none());
+        assert_eq!(
+            store.selections(&space.id, true).await.unwrap()[0]
+                .key
+                .as_deref(),
+            Some(value.as_str())
+        );
+        ids.push(space.id);
+    }
+    let db = Connection::open(&path).unwrap();
+    let ciphertext: Vec<u8> = db
+        .query_row(
+            "SELECT credential FROM extension_bindings WHERE space_id=?",
+            [&ids[0]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_ne!(ciphertext, b"sample-first");
+    db.execute(
+        "UPDATE extension_bindings SET credential=? WHERE space_id=?",
+        rusqlite::params![ciphertext, ids[1]],
+    )
+    .unwrap();
+    assert!(store.selections(&ids[1], true).await.is_err());
+    store
+        .select(&ids[0], "first", choose(1, "other", None), 3)
+        .await
+        .unwrap();
+    assert!(
+        store.selections(&ids[0], true).await.unwrap()[0]
+            .key
+            .is_none()
+    );
+    store.delete_space(&ids[0]).await.unwrap();
+    assert!(store.selections(&ids[0], false).await.unwrap().is_empty());
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM extension_changes WHERE space_id=?",
+            [&ids[0]],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}

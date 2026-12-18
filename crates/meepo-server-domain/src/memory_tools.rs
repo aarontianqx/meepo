@@ -90,27 +90,27 @@ impl ServerTool for MemoryTool {
         let limit = json!({"type": "number"});
         let (name, description, parameters, effect) = match self.op {
             Op::List => (
-                "MemoryList",
+                "memory_list",
                 "List current memory metadata, without entry content.",
                 json!({"type": "object", "properties": {"prefix": prefix, "limit": limit}}),
                 ToolEffect::Read,
             ),
             Op::Search => (
-                "MemorySearch",
+                "memory_search",
                 "Search current space memory by literal substring, including Chinese. Returns metadata and bounded snippets.",
                 json!({"type": "object", "required": ["query"],
                        "properties": {"query": {"type": "string"}, "prefix": prefix, "limit": limit}}),
                 ToolEffect::Read,
             ),
             Op::Read => (
-                "MemoryRead",
+                "memory_read",
                 "Read current memory and revision. Optional UTF-8 byte offset/limit or tail; maximum 32 KB.",
                 json!({"type": "object", "required": ["path"], "properties": {
                     "path": path, "offset": {"type": "number"}, "limit": limit, "tail": {"type": "number"}}}),
                 ToolEffect::Read,
             ),
             Op::Write => (
-                "MemoryWrite",
+                "memory_write",
                 "Write curated, durable knowledge. Read first, pass expected_revision to prevent overwriting concurrent edits; 0 creates. Do not store secrets or transient chat.",
                 json!({"type": "object", "required": ["path", "description", "content", "expected_revision"],
                        "properties": {
@@ -123,7 +123,7 @@ impl ServerTool for MemoryTool {
                 ToolEffect::Write,
             ),
             Op::Delete => (
-                "MemoryDelete",
+                "memory_delete",
                 "Delete obsolete memory using its current revision.",
                 json!({"type": "object", "required": ["path", "expected_revision"],
                        "properties": {"path": path, "expected_revision": {"type": "number"}}}),
@@ -131,6 +131,8 @@ impl ServerTool for MemoryTool {
             ),
         };
         ServerToolSpec {
+            binding: None,
+            upload: false,
             name: name.to_owned(),
             description: description.to_owned(),
             parameters,

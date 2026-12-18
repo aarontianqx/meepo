@@ -64,6 +64,14 @@
   - Queued runs and pending tickets carry no credentials; a model key is decrypted when the run is claimed and travels only inside that `run.dispatch` frame over the worker's socket.
   - Channel `appSecret`s and IM tenant access tokens never leave the server. The [media endpoints](worker-protocol.md#media-endpoints) verify the worker token and live lease for both directions. The server checks that the attachment belongs to a persisted input of the run before downloading at most `10 MiB` via a cached, credential-fingerprinted tenant token (refreshed at 10% remaining lifetime capped at 60s, invalidated on HTTP 401).
 
+### 1.8 Server tool installations
+
+Deployment administrators grant a list of Spaces and exports for each installation. The Space owner selects one installation and export for each visible alias. A Space can disable the selection without uninstalling the component. A deployment without a manifest offers no extensions. Native names remain reserved across both hosts, including when the corresponding native capability is off.
+
+A manifest groups installations by transport, `mcp` or `plugins`. Each has a unique installation id, `spaces`, `exports`, optional `aliases` keyed by original export, and `allowTickets` (default false). Server installations require nonempty lists. The [shared tool contract](worker-data-plane.md#extension-contract) defines declaration validation and execution limits. The server uses an explicit environment and absolute working directory for stdio. The model and Console cannot install code or change the destination. Secrets stay on the host. A Space authorization value can be supplied only to HTTPS component targets explicitly accepting it. It replaces the deployment default header on those targets. Rotating or clearing it cancels earlier bindings for that alias.
+
+The server validates a candidate before publishing it. An invalid initial manifest prevents startup. A failed update keeps the last working generation, exposes degraded status, and excludes withdrawn grants. On each dispatch, resolve only enabled, authorized exports for the stored Space and task kind. Keep the resulting handles alive for the Run and epoch. Switching implementations leaves the old Run pinned. Removing an authorization or disabling an alias cancels affected handles and refuses further calls. Reclaim handles after the Run ends or loses its epoch. An unavailable handle fails closed after restart. A replacement with the same name cannot resume the old invocation.
+
 ## 2. Atomic Cross-Entity Transactions
 
 Domain services compute state transitions, while persistence ports commit multi-entity mutations atomically so crashes or concurrent requests never leave orphaned runs, duplicate transcripts, or lost receipts.
@@ -105,4 +113,4 @@ Query bounds: incremental session event reads (`seq > afterSeq`) return at most 
 - **Single-replica assumptions**: In-process timers, SQLite write serialization, in-memory console stream grants (`30s` TTL), and per-space webhook rate counters (`60/min`) assume a single `meepo-server` instance.
 - **Worker readiness barrier**: The server sends no `run.dispatch` to a connection before its `worker.ready`; workers also gate locally.
 - **Webhook rate limit**: A fixed one-minute window per space held in memory; a restart resets the counters.
-- **Tool rate limits**: `ImSend` (20 posts per hour per session or ticket) and `AskUserQuestion` (10 questions per hour per session) use in-memory sliding windows that a restart resets.
+- **Tool rate limits**: `im_send` (20 posts per hour per session or ticket) and `ask_user_question` (10 questions per hour per session) use in-memory sliding windows that a restart resets.

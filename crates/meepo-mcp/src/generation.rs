@@ -82,6 +82,10 @@ impl Generation {
         Generation::assemble(services, tools)
     }
 
+    pub fn exports(&self) -> impl Iterator<Item = &str> {
+        self.tools.iter().map(|t| t.remote_name.as_str())
+    }
+
     fn assemble(services: Vec<Service>, tools: Vec<Remote>) -> Result<Generation, McpError> {
         let mut seen = BTreeSet::new();
         for tool in &tools {
@@ -135,12 +139,21 @@ async fn connect_one(
         let service = match server.transport(name)? {
             Transport::Stdio { command, args, env } => {
                 let mut process = tokio::process::Command::new(command);
+                if let Some(dir) = &server.cwd {
+                    process.current_dir(dir);
+                }
                 process
                     .args(args)
                     .env_clear()
-                    .envs(std::env::vars().filter(|(key, _)| !key.starts_with("MEEPO_")))
+                    .envs(
+                        std::env::vars()
+                            .filter(|(key, _)| !server.isolated && !key.starts_with("MEEPO_")),
+                    )
                     .envs(env);
-                let transport = TokioChildProcess::new(process)
+                let (transport, _) = TokioChildProcess::builder(process)
+                    .max_line_length(1024 * 1024)
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
                     .map_err(|error| fail(format!("cannot start `{command}`: {error}")))?;
                 ().serve(transport).await.map_err(|e| fail(e.to_string()))?
             }
@@ -153,9 +166,16 @@ async fn connect_one(
                         .map_err(|e| fail(format!("header value of `{key}`: {e}")))?;
                     custom.insert(key, value);
                 }
-                let config =
-                    StreamableHttpClientTransportConfig::with_uri(url).custom_headers(custom);
-                let transport = StreamableHttpClientTransport::from_config(config);
+                let config = StreamableHttpClientTransportConfig::with_uri(url)
+                    .custom_headers(custom)
+                    .max_sse_event_size(1024 * 1024)
+                    .max_json_response_size(1024 * 1024)
+                    .max_error_response_size(4096);
+                let client = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .map_err(|_| fail("HTTP client unavailable".into()))?;
+                let transport = StreamableHttpClientTransport::with_client(client, config);
                 ().serve(transport).await.map_err(|e| fail(e.to_string()))?
             }
         };

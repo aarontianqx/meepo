@@ -109,7 +109,7 @@ mod handshake {
         let mut worker = RawWorker::open(stack.addr(), Some("not-a-token"))
             .await
             .unwrap();
-        let failure = worker.hello(WORKER, (2, 2)).await.unwrap_err();
+        let failure = worker.hello(WORKER, (3, 3)).await.unwrap_err();
         assert_eq!(failure.reason, "unauthorized");
     }
 
@@ -131,7 +131,7 @@ mod handshake {
     }
 
     #[tokio::test]
-    async fn a_protocol_range_without_version_two_is_refused() {
+    async fn a_protocol_range_without_version_three_is_refused() {
         let stack = Stack::start().await;
         let space = stack.space().await;
         let mut worker = RawWorker::open(stack.addr(), Some(&space.token))
@@ -149,7 +149,7 @@ mod handshake {
         let mut worker = RawWorker::open(stack.addr(), Some(&space.token))
             .await
             .unwrap();
-        worker.hello(WORKER, (2, 2)).await.unwrap();
+        worker.hello(WORKER, (3, 3)).await.unwrap();
         worker
             .call(
                 "run.reconcile",
@@ -387,7 +387,7 @@ mod reconcile {
         let mut worker = RawWorker::open(s.stack.addr(), Some(&s.space.token))
             .await
             .unwrap();
-        worker.hello(WORKER, (2, 2)).await.unwrap();
+        worker.hello(WORKER, (3, 3)).await.unwrap();
         let verdict = worker
             .call(
                 "run.reconcile",
@@ -458,4 +458,97 @@ mod reconcile {
         .await;
         assert_eq!(verdict["invalid"], json!([s.run_id]));
     }
+}
+
+#[tokio::test]
+async fn a_server_extension_is_space_scoped_event_gated_and_revocable() {
+    let stack = Stack::start().await;
+    let space = stack.space().await;
+    let other = stack
+        .console
+        .post("/api/spaces", json!({"name":"other"}))
+        .await;
+    let path = format!("/api/spaces/{}/extensions", space.id);
+    let other_path = format!("/api/spaces/{}/extensions", other["id"].as_str().unwrap());
+    let stack = stack
+        .restart_after(|db| {
+            let dir = db.parent().unwrap();
+            std::fs::write(
+                dir.join("extensions.toml"),
+                format!(
+                    r#"
+[mcp.demo]
+command = "{}"
+cwd = "{}"
+spaces = ["{}"]
+exports = ["echo"]
+[mcp.demo.aliases]
+echo = "repeat_text"
+"#,
+                    env!("CARGO_BIN_EXE_mcp-fixture"),
+                    dir.display(),
+                    space.id
+                ),
+            )
+            .unwrap();
+        })
+        .await;
+    let input =
+        json!({"alias":"repeat_text","installationId":"demo","exportName":"echo","revision":0});
+    assert_eq!(stack.console.get(&other_path).await["options"], json!([]));
+    assert_eq!(
+        stack
+            .console
+            .attempt(reqwest::Method::PUT, &other_path, input.clone())
+            .await
+            .0,
+        400
+    );
+    let selected = stack.console.put(&path, input.clone()).await;
+    assert_eq!(selected["bindings"][0]["revision"], 1);
+    assert_eq!(
+        stack
+            .console
+            .attempt(reqwest::Method::PUT, &path, input)
+            .await
+            .0,
+        409
+    );
+    let mut worker = RawWorker::open(stack.addr(), Some(&space.token))
+        .await
+        .unwrap();
+    worker.greet(WORKER).await;
+    let run = stack.console.send(&space.session_id, "go").await;
+    let d = worker.accept_dispatch().await;
+    let epoch = d["dispatchEpoch"].as_u64().unwrap();
+    let spec = d["serverTools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "repeat_text")
+        .unwrap();
+    assert_eq!(spec["binding"]["source"], "mcp");
+    let mut p = json!({"runId":run,"dispatchEpoch":epoch,"name":"repeat_text","bindingId":spec["binding"]["id"],"args":{"text":"hello"},"idempotencyKey":"k"});
+    worker
+        .append(&run, epoch, vec![(1, started(WORKER))])
+        .await
+        .unwrap();
+    worker.call("tool.call", p.clone()).await.unwrap_err();
+    worker.append(&run,epoch,vec![(2,json!({"type":"tool_call","toolCallId":"k","toolName":"repeat_text","args":p["args"]}))]).await.unwrap();
+    let first = worker.call("tool.call", p.clone()).await.unwrap();
+    assert!(first.to_string().contains("hello"));
+    assert_eq!(first, worker.call("tool.call", p.clone()).await.unwrap());
+    assert_eq!(stack.console.get(&path).await["bindings"][0]["calls"], 1);
+    p["args"]["text"] = "different".into();
+    worker.call("tool.call", p.clone()).await.unwrap_err();
+    stack
+        .console
+        .put(&path, json!({"alias":"repeat_text","revision":1}))
+        .await;
+    p["args"]["text"] = "hello".into();
+    assert_eq!(
+        worker.call("tool.call", p).await.unwrap_err().reason,
+        "fenced"
+    );
+    stack.server.stop().await;
 }

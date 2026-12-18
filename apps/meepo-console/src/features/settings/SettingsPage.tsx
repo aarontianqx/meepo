@@ -4,6 +4,7 @@ import { spaceHref, type SectionProps } from '../../app/router';
 import { useSpace } from '../../app/context';
 import { Page, PageHeader, Tabs } from '../../ui/Misc';
 import { AgentSettings } from './AgentSettings';
+import { ExtensionSettings } from './ExtensionSettings';
 import { ChatSettings } from './ChatSettings';
 import { GeneralSettings } from './GeneralSettings';
 import { MemberSettings } from './MemberSettings';
@@ -12,6 +13,7 @@ import { WebhookSettings } from './WebhookSettings';
 const TABS = [
   { id: 'general', label: 'General' },
   { id: 'agent', label: 'Agent' },
+  { id: 'extensions', label: 'Extensions' },
   { id: 'chats', label: 'Chats' },
   { id: 'members', label: 'Members' },
   { id: 'webhook', label: 'Webhook' },
@@ -39,6 +41,7 @@ export function SettingsPage({ item }: SectionProps): React.JSX.Element {
       <Page narrow>
         {tab === 'general' ? <GeneralSettings /> : null}
         {tab === 'agent' ? <AgentSettings /> : null}
+        {tab === 'extensions' ? <ExtensionSettings /> : null}
         {tab === 'chats' ? <ChatSettings /> : null}
         {tab === 'members' ? <MemberSettings /> : null}
         {tab === 'webhook' ? <WebhookSettings /> : null}

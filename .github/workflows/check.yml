@@ -1,6 +1,5 @@
 name: Check
-# Temporarily manual-only to avoid spending GitHub Actions minutes; validation runs on the
-# deploy-host deployment host. Restore `on: [push, pull_request]` to re-enable.
+# Run manually while the project is in development.
 on: workflow_dispatch
 jobs:
   check:
@@ -16,6 +15,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - run: rustup target add wasm32-wasip2
+      - run: cargo build --locked --manifest-path crates/meepo-extensions/sdk/Cargo.toml --target wasm32-wasip2 --release --example echo
+      - run: cargo test --locked -p meepo-extensions --test component -- --include-ignored
       - run: pnpm build
   # The first release targets macOS and Linux; Rust tests run on both.
   rust:

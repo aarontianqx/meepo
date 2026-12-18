@@ -199,7 +199,7 @@ pub enum DispatchResult {
     },
 }
 
-/// Query parameters for a binary ImSend call. Only the basename is sent as file metadata.
+/// Query parameters for a binary im_send call. Only the basename is sent as file metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct UploadParams {

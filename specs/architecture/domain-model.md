@@ -189,7 +189,7 @@ Keyed uniquely by `(spaceId, path)`:
 
 ### BotPost
 
-A message the bot posted on its own initiative through `ImSend`, recorded after the platform accepted it. Primary key `idempotencyKey` (the caller's retry key).
+A message the bot posted on its own initiative through `im_send`, recorded after the platform accepted it. Primary key `idempotencyKey` (the caller's retry key).
 
 | Field                | Type      | Constraints & Semantics                                                                                         |
 | -------------------- | --------- | --------------------------------------------------------------------------------------------------------------- |
@@ -206,7 +206,7 @@ Recording a post and appending its entry to the target session's transcript is o
 
 ### Question
 
-A structured question an agent asked through `AskUserQuestion`. Its status and answer change together and several people may answer at once, so it is an entity of its own rather than state replayed from events.
+A structured question an agent asked through `ask_user_question`. Its status and answer change together and several people may answer at once, so it is an entity of its own rather than state replayed from events.
 
 | Field                                              | Type      | Constraints & Semantics                                                                                        |
 | -------------------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------- |
@@ -240,6 +240,12 @@ At most one question per session is `open`: opening a question supersedes the pr
   - `createdAt`, `startedAt?`, `completedAt?`.
 - **ToolReceipt** (`primary key (runId, idempotencyKey)`): The first result of a write-effect server tool call; a repeated key returns it instead of running the tool again. Kept with the run.
 - **RunEvent** (`primary key (runId, seq)`): Non-delta worker events (`run_started`, `tool_call`, `tool_result`, `assistant_text`, `context_note`, terminal events) persisted for ticket execution replay and lease-expiry tool inspection.
+
+### Extension selection and calls
+
+- A Space has at most one selection per `(spaceId, alias)`. Its monotonic revision survives disabling. An enabled row has an installation id and original export. A disabled row has neither. An optional encrypted authorization value is bound to the Space and alias. Saving atomically checks ownership and revision, updates the row and appends a change record with actor, timestamp, revision and selected identity. Switching installations clears the former credential.
+- Each external server call has a unique `(runId, callId)`, opaque binding id, alias and start time. Its acknowledged Run event supplies the exact argument object. Completion stores elapsed milliseconds, queue time, truncation status and either JSON output or a bounded error code. A reservation left unfinished across a restart becomes `outcome_unknown`. A repeated request must never start the external operation again.
+- Selections and changes follow Space deletion. Call records follow Run deletion. Credentials and authorization headers are excluded from change records, model declarations and IM status.
 
 ### Reliability Inboxes, Queues, and Retention Summary
 

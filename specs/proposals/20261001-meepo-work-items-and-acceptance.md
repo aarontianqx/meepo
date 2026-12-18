@@ -39,32 +39,30 @@ W 编号保留用于关联[设计讨论](20260928-meepo-v2-design-brainstorm.md)
 - ticket 存储测试（原 TypeScript 实现）：迁移与持久化；worker `agent/__tests__` 覆盖工具/slot/取消/模型/媒体/MCP。
 - Feishu transport 测试覆盖路由、回调授权、卡片序列/分页、输入去重与重试。CI 工作流已配置，未声称远端 CI 已运行。
 
-
 ## 3. 真实场景验收
 
 主要执行于 2026-09-30，2026-10-01 补过一次真实群消息 smoke。测试主体 TestBot，群为 测试群，模型 `kimi-k3-example-highspeed`。没有使用飞书网页登录态，没有替换 lark-cli 登录。这些是历史执行证据，不代表每轮代码/文档修改后重测。
 
-| 场景                       | 验收结果                                                                                                             |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| 群 @bot → 回复             | 通过                                                                           |
-| 中文记忆读写检索           | 通过 命中“重试”                                                                |
-| Console 修改 → ticket 读取 | 通过；ticket 读取 revision 2，并验证幂等键/回执/轨迹                                |
-| 忙时三条消息               | 合并到 run，另外两条 run 为 merged                                                  |
-| 图像                       | 消息 `om_xxxxxxxx`，正确识别红方块和蓝圆                                                                                   |
-| Mailbox                    | 原窗口收到测试回复                                                                                                         |
-| 冷恢复                     | 消息 `om_xxxxxxxx`，恢复图像、工具历史及当前记忆                                                                           |
-| 定时唤醒                   | schedule 完成                                                                       |
-| Webhook                    | 成员鉴权 ticket；bearer ticket 见 MCP 行                                            |
-| 长卡片                     | 脚本生成超过 30,000 字符内容，产生两张卡片，序列单调，无 API 错误                                                          |
-| 执行中 server SIGKILL      | run 的 worker 保持任务，重连后继续；随后 `/new` 中断                                |
-| `/new`                     | 消息 `om_xxxxxxxx`，旧会话关闭、日程取消、新 main 与确认 outbox 正常                                                       |
-| MCP                        | session 和 ticket 真实调用 stdio `mcp__qa__echo`；bearer ticket 同时调用 MemoryRead |
-| 双 worker 换绑与绑回       | main 两次中断并迁移输入；thread 保持原 worker 并完成。两 worker 不等于两 bot                                               |
-| Console 修订冲突           | revision 2 草稿与服务器 revision 3 冲突时保存被拒，保留草稿；Reload 后显示 revision 3                                      |
-| 引用消息                   | run 的输入包含 quoted_message sender/body，读取 revision 3                          |
-| 用量                       | API/页面显示 provider 报告的 input/output tokens 和报告覆盖；没有 cost 数据时不推算费用                                    |
-| 10 月 1 日 smoke           | run 完成，MemoryRead 后回复 `REVIEW_1001_OK`，card replied=true、pending=0          |
-
+| 场景                       | 验收结果                                                                                |
+| -------------------------- | --------------------------------------------------------------------------------------- |
+| 群 @bot → 回复             | 通过                                                                                    |
+| 中文记忆读写检索           | 通过 命中“重试”                                                                         |
+| Console 修改 → ticket 读取 | 通过；ticket 读取 revision 2，并验证幂等键/回执/轨迹                                    |
+| 忙时三条消息               | 合并到 run，另外两条 run 为 merged                                                      |
+| 图像                       | 消息 `om_xxxxxxxx`，正确识别红方块和蓝圆                                                |
+| Mailbox                    | 原窗口收到测试回复                                                                      |
+| 冷恢复                     | 消息 `om_xxxxxxxx`，恢复图像、工具历史及当前记忆                                        |
+| 定时唤醒                   | schedule 完成                                                                           |
+| Webhook                    | 成员鉴权 ticket；bearer ticket 见 MCP 行                                                |
+| 长卡片                     | 脚本生成超过 30,000 字符内容，产生两张卡片，序列单调，无 API 错误                       |
+| 执行中 server SIGKILL      | run 的 worker 保持任务，重连后继续；随后 `/new` 中断                                    |
+| `/new`                     | 消息 `om_xxxxxxxx`，旧会话关闭、日程取消、新 main 与确认 outbox 正常                    |
+| MCP                        | session 和 ticket 真实调用 stdio `mcp__qa__echo`；bearer ticket 同时调用 MemoryRead     |
+| 双 worker 换绑与绑回       | main 两次中断并迁移输入；thread 保持原 worker 并完成。两 worker 不等于两 bot            |
+| Console 修订冲突           | revision 2 草稿与服务器 revision 3 冲突时保存被拒，保留草稿；Reload 后显示 revision 3   |
+| 引用消息                   | run 的输入包含 quoted_message sender/body，读取 revision 3                              |
+| 用量                       | API/页面显示 provider 报告的 input/output tokens 和报告覆盖；没有 cost 数据时不推算费用 |
+| 10 月 1 日 smoke           | run 完成，MemoryRead 后回复 `REVIEW_1001_OK`，card replied=true、pending=0              |
 
 先前 smoke 使用的空间 effort 为 low；用户此后指定真实模型测试用 high。F11 真实验收已将测试空间设置为 high，并使用新 ticket 执行；没有将此前 low 测试改记成 high 验收。
 

@@ -1,0 +1,8 @@
+package meepo:plugin@1.0.0;
+
+world tool-plugin {
+    import request: func(target: string, body: string) -> result<string, string>;
+    export api-version: func() -> u32;
+    export describe: func() -> string;
+    export call: func(name: string, args: string) -> result<string, string>;
+}

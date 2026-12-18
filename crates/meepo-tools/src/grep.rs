@@ -48,7 +48,7 @@ struct Args {
 impl Tool for GrepTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
-            name: "grep".to_owned(),
+            name: meepo_protocol::tool::GREP.to_owned(),
             description: format!(
                 "Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to {DEFAULT_LIMIT} matches or {}KB (whichever is hit first). Long lines are truncated to {MAX_MATCH_LINE} chars.",
                 MAX_BYTES / 1024

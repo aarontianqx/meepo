@@ -8,6 +8,7 @@ mod chat_context;
 mod console;
 mod cron;
 mod dispatch;
+pub mod extensions;
 mod housekeeping;
 mod im;
 mod im_send;

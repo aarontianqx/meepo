@@ -89,7 +89,7 @@ mod attempts {
         );
         let system = models.systems.lock().unwrap()[0].clone();
         assert!(system.contains("background ticket"));
-        assert!(!system.contains("CronCreate"));
+        assert!(!system.contains("schedule_create"));
         let first = models.seen.lock().unwrap()[0].clone();
         let meepo_agent::Message::User { parts } = &first[0] else {
             panic!("the attempt does not open with the objective");
@@ -480,16 +480,16 @@ mod agent_tools {
         let models = ScriptedModels::new(vec![
             reply(vec![call(
                 "c1",
-                "CronCreate",
+                "schedule_create",
                 json!({"prompt": "check the deploy",
                        "timing": {"kind": "at", "at": "1970-01-01T01:00:00+00:00"}}),
             )]),
             reply(vec![call(
                 "c2",
-                "TicketCreate",
+                "ticket_create",
                 json!({"objective": "write the report"}),
             )]),
-            reply(vec![call("c3", "CronList", json!({}))]),
+            reply(vec![call("c3", "schedule_list", json!({}))]),
             reply(vec![text("scheduled")]),
         ]);
         let worker = TestWorker::start(
@@ -531,7 +531,7 @@ mod agent_tools {
         let models = ScriptedModels::new(vec![
             reply(vec![call(
                 "c1",
-                "CronCreate",
+                "schedule_create",
                 json!({"prompt": "late", "timing": {"kind": "at", "at": "1969-12-31T00:00:00Z"}}),
             )]),
             reply(vec![text("noted")]),

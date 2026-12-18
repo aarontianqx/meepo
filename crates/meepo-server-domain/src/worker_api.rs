@@ -34,6 +34,7 @@ const SNAPSHOT_PAGE_BYTES: usize = 512 * 1024;
 pub struct WorkerApi {
     store: Arc<dyn WorkerStore>,
     clock: Arc<dyn Clock>,
+    pub extensions: Option<Arc<dyn crate::extensions::ExtensionHost>>,
     tools: ServerTools,
     memory: Arc<MemoryService>,
     heartbeat_sec: u32,
@@ -48,6 +49,7 @@ impl WorkerApi {
         heartbeat_sec: u32,
     ) -> WorkerApi {
         WorkerApi {
+            extensions: None,
             store,
             clock,
             tools,
@@ -172,7 +174,7 @@ impl WorkerApi {
         self.execute_tool(worker_id, params, None).await
     }
 
-    /// Binary ImSend uses the same run gate and write receipts as socket tool calls.
+    /// Binary im_send uses the same run gate and write receipts as socket tool calls.
     pub async fn send_attachment(
         &self,
         params: meepo_protocol::dispatch::UploadParams,
@@ -186,9 +188,10 @@ impl WorkerApi {
         self.execute_tool(
             &params.worker_id,
             ToolCallParams {
+                binding_id: None,
                 run_id: params.run_id,
                 dispatch_epoch: params.dispatch_epoch,
-                name: "ImSend".into(),
+                name: "im_send".into(),
                 idempotency_key: params.idempotency_key,
                 args: serde_json::Value::Null,
             },
@@ -203,6 +206,15 @@ impl WorkerApi {
         params: ToolCallParams,
         upload: Option<(Option<String>, crate::Upload)>,
     ) -> Result<ToolCallResult, DomainError> {
+        if params.binding_id.is_some() {
+            let host = self
+                .extensions
+                .as_ref()
+                .ok_or_else(|| DomainError::Validation("extensions unavailable".into()))?;
+            return Ok(ToolCallResult {
+                result: host.invoke(worker_id, &params).await?,
+            });
+        }
         let tool = self
             .tools
             .get(&params.name)
@@ -433,13 +445,15 @@ impl WorkerApi {
             .store
             .claim_runs(worker_id, self.lease_ms(), now)
             .await?;
-        claimed
-            .into_iter()
-            .map(|c| {
-                let tools = self.tools.specs_for(c.ticket.is_some());
-                build_dispatch(c, tools, now)
-            })
-            .collect()
+        let mut dispatches = Vec::new();
+        for c in claimed {
+            let mut tools = self.tools.specs_for(c.ticket.is_some());
+            if let Some(host) = &self.extensions {
+                tools.extend(host.dispatch(&c.run).await?);
+            }
+            dispatches.push(build_dispatch(c, tools, now)?);
+        }
+        Ok(dispatches)
     }
 
     /// The worker answered a dispatch with `rejected`.

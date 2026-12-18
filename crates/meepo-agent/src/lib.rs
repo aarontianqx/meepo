@@ -5,6 +5,8 @@
 //! WebSockets or the control plane. The worker maps its events onto protocol events.
 
 mod agent;
+mod discovery;
+pub use discovery::Discovery;
 mod journal;
 mod message;
 mod model;

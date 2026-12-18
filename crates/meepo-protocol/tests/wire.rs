@@ -219,7 +219,7 @@ mod golden {
     #[test]
     fn hello() {
         let params = serde_json::from_value::<HelloParams>(json!({
-            "protocol": {"min": 2, "max": 2}, "workerId": "w1", "hostname": "h", "os": "linux",
+            "protocol": {"min": 3, "max": 3}, "workerId": "w1", "hostname": "h", "os": "linux",
             "arch": "aarch64", "tags": ["gpu"], "capacity": {"maxSlots": 4}, "version": "0.1.0",
             "features": []
         }))

@@ -16,6 +16,10 @@ name = "meepo-server"
 path = "src/main.rs"
 
 [dependencies]
+async-trait.workspace=true
+serde_json.workspace=true
+meepo-protocol.workspace=true
+meepo-extensions.workspace = true
 anyhow.workspace = true
 meepo-core.workspace = true
 meepo-feishu.workspace = true

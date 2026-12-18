@@ -17,6 +17,7 @@ export const keys = {
   myEnrollments: 'enrollments:mine',
   members: (spaceId: string) => `members:${spaceId}`,
   usage: (spaceId: string) => `usage:${spaceId}`,
+  extensions: (id: string) => 'extensions:' + id,
   spaceChannels: (spaceId: string) => `space-channels:${spaceId}`,
   memory: (spaceId: string) => `memory:${spaceId}`,
   modelOptions: 'model-options',

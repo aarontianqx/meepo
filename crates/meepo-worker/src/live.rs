@@ -1,10 +1,4 @@
-//! The settings a worker can change while it runs (`mcp` and `modelDefaults`) and who sees which
-//! version of them.
-//!
-//! A reload publishes a new [`Snapshot`]. Tickets and sessions that start cold take the latest;
-//! a session that already ran keeps the snapshot it started with until it has been idle past the
-//! session TTL or is closed, so its tools and prompt prefix do not change under it. The skill
-//! index is read when a lease starts and follows the same rule.
+//! Each run owns a stable catalog. Only session skills and reasoning defaults survive a reload.
 
 use std::collections::HashMap;
 use std::ops::Deref;
@@ -12,7 +6,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use meepo_mcp::{Generation, McpConfig, McpError};
+use meepo_extensions::{Config, Error, Export};
+use meepo_mcp::McpConfig;
 use meepo_protocol::reasoning::ReasoningEffort;
 
 use crate::skills;
@@ -20,14 +15,55 @@ use crate::skills;
 /// What a reload replaces.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Settings {
+    pub disable_fetch: bool,
     pub mcp: McpConfig,
+    pub tool_discovery: bool,
+    pub plugins: meepo_extensions::Plugins,
     pub thinking_level: Option<ReasoningEffort>,
 }
 
+impl Settings {
+    // Remove authorizations independently of a candidate that may fail discovery.
+    fn permits(&self, e: &Export) -> bool {
+        let id = &e.installation;
+        let Some((spaces, names, tickets, aliases)) = (match e.source {
+            "mcp" => self
+                .mcp
+                .get(id)
+                .map(|c| (&c.spaces, &c.exports, c.allow_tickets, &c.aliases)),
+            _ => self
+                .plugins
+                .get(id)
+                .map(|c| (&c.spaces, &c.exports, c.allow_tickets, &c.aliases)),
+        }) else {
+            return false;
+        };
+        (spaces.is_empty() || (!e.spaces.is_empty() && e.spaces.iter().all(|s| spaces.contains(s))))
+            && (names.is_empty() || names.contains(&e.original))
+            && (!e.tickets || tickets)
+            && aliases
+                .get(&e.original)
+                .is_none_or(|alias| alias == &e.spec.name)
+    }
+
+    async fn load(&self) -> Result<Vec<Export>, Error> {
+        let tools = Config {
+            plugins: self.plugins.clone(),
+            mcp: self.mcp.clone(),
+        }
+        .load(std::path::Path::new("."), false)
+        .await?;
+        let mut names = std::collections::HashSet::new();
+        if tools.iter().any(|e| !names.insert(&e.spec.name)) {
+            return Err(Error::Export);
+        }
+        Ok(tools)
+    }
+}
 /// One published version of the settings with the connections that belong to it.
 pub struct Snapshot {
     pub settings: Settings,
-    pub generation: Generation,
+    pub generation: Vec<Export>,
 }
 
 /// What a run sees of the live configuration: a snapshot and the skill index of its start.
@@ -46,7 +82,8 @@ impl Deref for Lease {
 }
 
 struct Pin {
-    lease: Arc<Lease>,
+    thinking_level: Option<ReasoningEffort>,
+    skills: Option<String>,
     last_used: Instant,
 }
 
@@ -64,18 +101,15 @@ impl LiveConfig {
         LiveConfig::with(
             Snapshot {
                 settings: Settings::default(),
-                generation: Generation::empty(),
+                generation: Vec::new(),
             },
             session_ttl,
         )
     }
 
     /// Connects the servers of `settings`; fails if any of them does.
-    pub async fn connect(
-        settings: Settings,
-        session_ttl: Duration,
-    ) -> Result<LiveConfig, McpError> {
-        let generation = Generation::connect(&settings.mcp).await?;
+    pub async fn connect(settings: Settings, session_ttl: Duration) -> Result<LiveConfig, Error> {
+        let generation = settings.load().await?;
         Ok(LiveConfig::with(
             Snapshot {
                 settings,
@@ -100,8 +134,7 @@ impl LiveConfig {
         self
     }
 
-    /// The lease a run uses. A session keeps the one it started with while it stays active; a
-    /// ticket, or a session starting cold, gets the latest settings and a fresh skill index.
+    /// Refresh tools at the run boundary while retaining a warm session's skills and effort.
     pub fn lease(&self, session_id: Option<&str>) -> Arc<Lease> {
         let now = Instant::now();
         if let Some(session_id) = session_id {
@@ -109,7 +142,16 @@ impl LiveConfig {
             pins.retain(|_, pin| now.duration_since(pin.last_used) < self.session_ttl);
             if let Some(pin) = pins.get_mut(session_id) {
                 pin.last_used = now;
-                return pin.lease.clone();
+                let current = lock(&self.current).clone();
+                let mut settings = current.settings.clone();
+                settings.thinking_level = pin.thinking_level;
+                return Arc::new(Lease {
+                    snapshot: Arc::new(Snapshot {
+                        settings,
+                        generation: current.generation.clone(),
+                    }),
+                    skills: pin.skills.clone(),
+                });
             }
         }
         let lease = Arc::new(Lease {
@@ -120,7 +162,8 @@ impl LiveConfig {
             lock(&self.pins).insert(
                 session_id.to_owned(),
                 Pin {
-                    lease: lease.clone(),
+                    thinking_level: lease.settings.thinking_level,
+                    skills: lease.skills.clone(),
                     last_used: now,
                 },
             );
@@ -133,6 +176,11 @@ impl LiveConfig {
         lock(&self.pins).remove(session_id);
     }
 
+    pub(crate) fn needs_reload(&self, wanted: &Settings) -> bool {
+        let state = lock(&self.current);
+        state.settings != *wanted || state.generation.iter().any(|e| e.revoke.is_cancelled())
+    }
+
     /// The settings new leases get.
     pub fn settings(&self) -> Settings {
         lock(&self.current).settings.clone()
@@ -140,12 +188,20 @@ impl LiveConfig {
 
     /// Makes `settings` the current ones. The MCP servers are reconnected only when they
     /// changed, and a failure leaves the current snapshot as it was.
-    pub async fn apply(&self, settings: Settings) -> Result<(), McpError> {
+    pub async fn apply(&self, settings: Settings) -> Result<(), Error> {
         let current = lock(&self.current).clone();
-        let generation = if settings.mcp == current.settings.mcp {
+        for e in &current.generation {
+            if !settings.permits(e) {
+                e.revoke.cancel();
+            }
+        }
+        let generation = if !current.generation.iter().any(|e| e.revoke.is_cancelled())
+            && settings.plugins == current.settings.plugins
+            && settings.mcp == current.settings.mcp
+        {
             current.generation.clone()
         } else {
-            Generation::connect(&settings.mcp).await?
+            settings.load().await?
         };
         *lock(&self.current) = Arc::new(Snapshot {
             settings,

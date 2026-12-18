@@ -102,6 +102,7 @@ pub struct Agent {
     tools: HashMap<String, Arc<dyn Tool>>,
     /// Sorted by name, so the request prefix is byte-stable and the provider cache stays warm.
     tool_specs: Vec<ToolSpec>,
+    discovery: Option<Arc<crate::Discovery>>,
     settings: AgentSettings,
     usage: Usage,
     journal: Journal,
@@ -138,6 +139,7 @@ impl Agent {
             model,
             tools,
             tool_specs,
+            discovery: None,
             settings,
             usage: Usage::default(),
             journal,
@@ -149,6 +151,10 @@ impl Agent {
         };
         agent.answer_unresolved_tool_calls();
         Ok((agent, steer_tx))
+    }
+
+    pub fn set_discovery(&mut self, discovery: Option<Arc<crate::Discovery>>) {
+        self.discovery = discovery;
     }
 
     /// Lets `hook` add to the note that replaces compacted history.
@@ -288,6 +294,9 @@ impl Agent {
             }
         });
         let outputs = join_all(running).await;
+        if let Some(search) = &self.discovery {
+            search.expand(&mut self.tools, &mut self.tool_specs);
+        }
         let mut pictures = Vec::new();
         for ((id, _, _), output) in calls.into_iter().zip(outputs) {
             if !output.images.is_empty() {

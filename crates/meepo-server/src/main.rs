@@ -19,6 +19,7 @@ async fn main() -> Result<()> {
             .unwrap_or_else(|_| "127.0.0.1:8080".to_owned())
             .parse()
             .context("MEEPO_LISTEN must be host:port")?,
+        extensions_config: std::env::var_os("MEEPO_EXTENSIONS_CONFIG").map(Into::into),
         admin_token: env("MEEPO_ADMIN_TOKEN").ok().filter(|t| !t.is_empty()),
         allow_header_identity: flag("MEEPO_ALLOW_INSECURE_HEADER_AUTH"),
         admin_user_ids: env("MEEPO_ADMIN_USER_IDS")

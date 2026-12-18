@@ -8,6 +8,7 @@ mod channel;
 mod db;
 mod enrollment;
 mod error;
+mod extensions;
 mod im;
 mod member;
 mod memory;

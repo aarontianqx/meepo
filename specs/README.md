@@ -89,7 +89,7 @@ Read these to understand system boundaries, data schemas, protocols, and structu
 2. [**Domain Model**](architecture/domain-model.md) — Canonical logical entities, field constraints, uniqueness rules, and retention policies.
 3. [**Server Control Plane**](architecture/server-control-plane.md) — Control-plane subsystems, cross-entity atomic transactions, authentication/encryption, and background loops.
 4. [**Control Plane API**](architecture/control-plane-api.md) — External HTTP REST routes, webhook ingestion, Console WebSocket streaming, and error contracts.
-5. [**Worker Data Plane**](architecture/worker-data-plane.md) — Runner lifecycle, directory/media isolation, built-in local tools, MCP hot-reload, model resolution, and compaction.
+5. [**Worker Data Plane**](architecture/worker-data-plane.md) — Runner lifecycle, directory/media isolation, built-in local tools, MCP and WebAssembly extensions, web access, model resolution, and compaction.
 6. [**Worker Protocol**](architecture/worker-protocol.md) — Versioned `/ws/worker` JSON-RPC framing, handshake/reconciliation, sequenced event ACKs, and lease fencing.
 7. [**Backend Layering**](architecture/backend-layering.md) — Dependency direction, consumer-owned ports, composition root discipline, and monorepo enforcement.
 

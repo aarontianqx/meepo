@@ -171,16 +171,16 @@ mod agent {
         let models = ScriptedModels::new(vec![
             reply(vec![call(
                 "c0",
-                "MemoryRead",
+                "memory_read",
                 json!({"path": "ops/oncall"}),
             )]),
             reply(vec![call(
                 "c1",
-                "MemoryWrite",
+                "memory_write",
                 json!({"path": "ops/oncall", "description": "Who is on call",
                        "content": "Alice this week", "keywords": ["pager"], "expected_revision": 0}),
             )]),
-            reply(vec![call("c2", "MemorySearch", json!({"query": "alice"}))]),
+            reply(vec![call("c2", "memory_search", json!({"query": "alice"}))]),
             reply(vec![text("noted")]),
         ]);
         let worker = TestWorker::start(

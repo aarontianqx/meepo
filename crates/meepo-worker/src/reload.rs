@@ -8,7 +8,7 @@ use meepo_protocol::reasoning::ReasoningEffort;
 use tokio_util::sync::CancellationToken;
 
 use crate::live::{LiveConfig, Settings};
-use crate::worker_file::{WorkerFile, is_json};
+use crate::worker_file::WorkerFile;
 
 /// How often the file is looked at.
 pub const POLL: Duration = Duration::from_secs(2);
@@ -21,6 +21,9 @@ const RETRY_REJECTED: Duration = Duration::from_secs(30);
 pub fn settings_of(file: &WorkerFile, thinking_pin: Option<ReasoningEffort>) -> Settings {
     Settings {
         mcp: file.mcp.clone(),
+        tool_discovery: file.tool_discovery,
+        plugins: file.plugins.clone(),
+        disable_fetch: file.web.fetch == Some(false),
         thinking_level: thinking_pin.or(file.model_defaults.thinking_level),
     }
 }
@@ -49,7 +52,7 @@ pub async fn watch(
         {
             continue;
         }
-        let file = match WorkerFile::parse(&text, is_json(&path)) {
+        let file = match WorkerFile::parse_at(&text, &path) {
             Ok(file) => file,
             Err(error) => {
                 tracing::warn!(%error, "worker configuration rejected; keeping the previous settings");
@@ -58,7 +61,7 @@ pub async fn watch(
             }
         };
         let wanted = settings_of(&file, thinking_pin);
-        if wanted == live.settings() {
+        if !live.needs_reload(&wanted) {
             rejected = None;
             continue;
         }

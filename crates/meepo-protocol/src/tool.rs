@@ -4,12 +4,48 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub const READ: &str = "read";
+pub const FIND: &str = "find";
+pub const LS: &str = "ls";
+pub const GREP: &str = "grep";
+pub const SAFE_RETRY: [&str; 4] = [READ, GREP, FIND, LS];
+pub const LOCAL: [&str; 8] = [READ, GREP, FIND, LS, "write", "edit", "bash", "fetch_url"];
+pub fn reserved(name: &str) -> bool {
+    LOCAL.contains(&name)
+        || matches!(
+            name,
+            "im_send"
+                | "ticket_create"
+                | "ask_user_question"
+                | "schedule_create"
+                | "schedule_list"
+                | "schedule_delete"
+                | "memory_read"
+                | "memory_list"
+                | "memory_search"
+                | "memory_write"
+                | "memory_delete"
+                | "tool_search"
+        )
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionBinding {
+    pub id: String,
+    pub source: String,
+    pub installation_id: String,
+    pub export_name: String,
+    pub generation: String,
+    pub contract_digest: String,
+}
+
 /// Whether a tool changes state; writes are made idempotent by the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolEffect {
     Read,
     Write,
+    External,
 }
 
 /// Which runs may call a tool.
@@ -30,6 +66,8 @@ pub struct ServerToolSpec {
     pub parameters: Value,
     pub effect: ToolEffect,
     pub availability: ToolAvailability,
+    pub upload: bool,
+    pub binding: Option<ExtensionBinding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -39,6 +77,7 @@ pub struct ToolCallParams {
     pub dispatch_epoch: u32,
     pub name: String,
     pub args: Value,
+    pub binding_id: Option<String>,
     /// The model's tool call id; a retry reuses it and gets the first result back.
     pub idempotency_key: String,
 }

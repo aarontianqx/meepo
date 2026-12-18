@@ -28,7 +28,7 @@ Deleting an entry marks its storage row `deleted = true` while **retaining `(spa
 
 _Rationale: Preserving monotonic revisions across delete-and-recreate prevents a delayed write holding an old pre-deletion `expected_revision` (e.g., `revision = 2`) from silently clobbering a newly recreated entry at the same path._
 
-**No multi-version history**: Only the latest body is stored in `MemoryEntry`. Auditability comes from `updatedBy` metadata and session/ticket canonical event logs (which record every `MemoryWrite` / `MemoryDelete` tool call).
+**No multi-version history**: Only the latest body is stored in `MemoryEntry`. Auditability comes from `updatedBy` metadata and session/ticket canonical event logs (which record every `memory_write` / `memory_delete` tool call).
 
 ## 2. Deterministic Memory Map (Prompt Suffix)
 
@@ -42,9 +42,9 @@ At cold start (`prompt.prepare`), the server builds a compact directory summary 
 
 _Rationale: Appending a deterministic, directory-only map at the tail of the prompt gives the agent immediate awareness of what topics exist in the space while keeping warm-turn prompt prefixes stable and preventing answers based on stale inline text._
 
-## 3. Retrieval Contract (`MemorySearch`)
+## 3. Retrieval Contract (`memory_search`)
 
-`MemorySearch` performs **literal/trigram substring matching** (explicitly _not_ vector/semantic similarity) across `path`, `description`, `keywords`, and `content` for non-deleted entries in `spaceId` (optionally filtered by `prefix`):
+`memory_search` performs **literal/trigram substring matching** (explicitly _not_ vector/semantic similarity) across `path`, `description`, `keywords`, and `content` for non-deleted entries in `spaceId` (optionally filtered by `prefix`):
 
 - **CJK and short-query support**: Substring matching works uniformly across English identifiers and Chinese phrases without word-segmentation gaps — queries of `≥ 3` characters use trigram full-text indexing (SQLite FTS5 `tokenize='trigram'`, mappable to `pg_trgm` on PostgreSQL), while `1–2` character queries (such as `"重试"`) fall back to exact substring `LIKE` matching so two-character Chinese terms are reliably found.
 - **Deterministic ranking**: Results sort by:
@@ -57,16 +57,16 @@ _Rationale: Appending a deterministic, directory-only map at the tail of the pro
 
 All five tools are available identically in interactive sessions and tickets, backed by the same `MemoryService` domain rules as the Console HTTP endpoints:
 
-| Agent Tool     | HTTP Equivalent                                       | Parameters & Limits                                                                                                               | Output                                                                                     |
-| -------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `MemoryList`   | `GET /api/memory?spaceId&prefix&limit`                | `prefix?`, `limit?` (default `100`, max `500`)                                                                                    | `MemoryMetadata[]` (`content` omitted), ordered `pinned DESC, path ASC`.                   |
-| `MemorySearch` | `GET /api/memory/search?spaceId&q&prefix&limit`       | `query`/`q` (`1–200` chars), `prefix?`, `limit?` (default `20`, max `100`)                                                        | `MemorySearchHit[]` (`MemoryMetadata` + `matched_fields[]` + `snippets[]`).                |
-| `MemoryRead`   | `GET /api/memory/<path>?spaceId&offset&limit&tail`    | `path`, mutually exclusive UTF-8 byte `offset?`+`limit?` or `tail?` (window capped at `32 KiB` / `32,768` bytes)                  | Entry with UTF-8 codepoint-aligned `content` slice + `{ offset, nextOffset, totalBytes }`. |
-| `MemoryWrite`  | `PUT /api/memory/<path>?spaceId`                      | `path`, `description`, `content` (`≤ 64 KiB`), `keywords?` (omit preserves existing; `[]` clears), `pinned?`, `expected_revision` | Updated `MemoryMetadata` with incremented `revision`.                                      |
-| `MemoryDelete` | `DELETE /api/memory/<path>?spaceId&expected_revision` | `path`, `expected_revision`                                                                                                       | `{ deleted: true, revision }` (tombstoned).                                                |
+| Agent Tool      | HTTP Equivalent                                       | Parameters & Limits                                                                                                               | Output                                                                                     |
+| --------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `memory_list`   | `GET /api/memory?spaceId&prefix&limit`                | `prefix?`, `limit?` (default `100`, max `500`)                                                                                    | `MemoryMetadata[]` (`content` omitted), ordered `pinned DESC, path ASC`.                   |
+| `memory_search` | `GET /api/memory/search?spaceId&q&prefix&limit`       | `query`/`q` (`1–200` chars), `prefix?`, `limit?` (default `20`, max `100`)                                                        | `MemorySearchHit[]` (`MemoryMetadata` + `matched_fields[]` + `snippets[]`).                |
+| `memory_read`   | `GET /api/memory/<path>?spaceId&offset&limit&tail`    | `path`, mutually exclusive UTF-8 byte `offset?`+`limit?` or `tail?` (window capped at `32 KiB` / `32,768` bytes)                  | Entry with UTF-8 codepoint-aligned `content` slice + `{ offset, nextOffset, totalBytes }`. |
+| `memory_write`  | `PUT /api/memory/<path>?spaceId`                      | `path`, `description`, `content` (`≤ 64 KiB`), `keywords?` (omit preserves existing; `[]` clears), `pinned?`, `expected_revision` | Updated `MemoryMetadata` with incremented `revision`.                                      |
+| `memory_delete` | `DELETE /api/memory/<path>?spaceId&expected_revision` | `path`, `expected_revision`                                                                                                       | `{ deleted: true, revision }` (tombstoned).                                                |
 
-The HTTP and RPC interfaces answer a read of a missing path with the domain error `not_found`. The agent's `MemoryRead` tool turns that one case into an ordinary result, `{ found: false, message }`, because "nothing stored yet" is a normal answer for an agent probing memory and a thrown tool error makes models retry or apologize; every other error still fails the tool call, and `not_found` on write or delete stays an error.
+The HTTP and RPC interfaces answer a read of a missing path with the domain error `not_found`. The agent's `memory_read` tool turns that one case into an ordinary result, `{ found: false, message }`, because "nothing stored yet" is a normal answer for an agent probing memory and a thrown tool error makes models retry or apologize; every other error still fails the tool call, and `not_found` on write or delete stays an error.
 
-`MemoryRead` slices strictly on valid UTF-8 character boundaries (advancing `start` past continuation bytes and trimming incomplete trailing sequences before `end`), guaranteeing multi-byte characters are never corrupted across paged reads.
+`memory_read` slices strictly on valid UTF-8 character boundaries (advancing `start` past continuation bytes and trimming incomplete trailing sequences before `end`), guaranteeing multi-byte characters are never corrupted across paged reads.
 
 Domain error codes: `not_found` (`404`), `revision_conflict` (`409`, returning `currentRevision` so callers can reload and reconcile), `invalid_path` (`400`), `invalid_prefix` (`400`), `content_too_large` (`400`), and `too_many_entries` (`400`).

@@ -33,7 +33,7 @@ struct Args {
 impl Tool for LsTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
-            name: "ls".to_owned(),
+            name: meepo_protocol::tool::LS.to_owned(),
             description: format!(
                 "List directory contents. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to {DEFAULT_LIMIT} entries or {}KB (whichever is hit first).",
                 MAX_BYTES / 1024

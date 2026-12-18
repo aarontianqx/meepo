@@ -30,6 +30,7 @@ pub fn console_contract() -> Value {
         .into_generator();
     register!(
         response,
+        meepo_server_domain::extensions::ExtensionView,
         HealthStatus,
         crate::error::ErrorPayload,
         super::response::TokenResponse,
@@ -69,6 +70,7 @@ pub fn console_contract() -> Value {
     let mut request = SchemaSettings::draft2020_12().into_generator();
     register!(
         request,
+        meepo_server_domain::extensions::BindingInput,
         NewSpace,
         SpaceUpdate,
         ModelChoice,

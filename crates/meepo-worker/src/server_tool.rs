@@ -33,6 +33,7 @@ impl Tool for ServerToolProxy {
 
     async fn call(&self, call_id: &str, args: Value, cancel: CancellationToken) -> ToolOutput {
         let params = ToolCallParams {
+            binding_id: self.declaration.binding.as_ref().map(|b| b.id.clone()),
             run_id: self.run_id.clone(),
             dispatch_epoch: self.epoch,
             name: self.declaration.name.clone(),
@@ -42,7 +43,7 @@ impl Tool for ServerToolProxy {
             idempotency_key: call_id.to_owned(),
         };
         let invoke = async {
-            if params.name == "ImSend" && params.args.get("filePath").is_some() {
+            if self.declaration.upload && params.args.get("filePath").is_some() {
                 self.media.send(&params, &self.task_dir).await
             } else {
                 self.link

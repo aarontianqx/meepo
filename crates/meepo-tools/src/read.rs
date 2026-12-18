@@ -43,7 +43,7 @@ struct Args {
 impl Tool for ReadTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
-            name: "read".to_owned(),
+            name: meepo_protocol::tool::READ.to_owned(),
             description: format!(
                 "Read the contents of a file. Supports text files and images (jpg, png, gif, webp; large images are downscaled). For text files, output is truncated to {MAX_LINES} lines or {}KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
                 MAX_BYTES / 1024

@@ -15,6 +15,7 @@ publish = false
 meepo-agent = { path = "crates/meepo-agent" }
 meepo-core = { path = "crates/meepo-core" }
 meepo-mcp = { path = "crates/meepo-mcp" }
+meepo-extensions = { path = "crates/meepo-extensions" }
 meepo-model-genai = { path = "crates/meepo-model-genai" }
 meepo-protocol = { path = "crates/meepo-protocol" }
 meepo-tools = { path = "crates/meepo-tools" }

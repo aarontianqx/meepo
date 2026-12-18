@@ -115,6 +115,8 @@ impl Stack {
         let config = Config {
             db_path: dir.path().join("meepo.db"),
             listen: "127.0.0.1:0".parse().unwrap(),
+            extensions_config: Some(dir.path().join("extensions.toml"))
+                .filter(|path| path.exists()),
             admin_token: Some(ADMIN_TOKEN.to_owned()),
             allow_header_identity: true,
             admin_user_ids: vec![],

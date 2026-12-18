@@ -11,6 +11,8 @@ use serde::Deserialize;
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerFile {
+    #[serde(default)]
+    pub web: Web,
     pub server_url: Option<String>,
     pub enrollment_token: Option<String>,
     pub data_dir: Option<PathBuf>,
@@ -24,6 +26,16 @@ pub struct WorkerFile {
     pub model_defaults: ModelDefaults,
     #[serde(default)]
     pub mcp: McpConfig,
+    #[serde(default)]
+    pub tool_discovery: bool,
+    #[serde(default)]
+    pub plugins: meepo_extensions::Plugins,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Web {
+    pub fetch: Option<bool>,
 }
 
 /// What the worker uses when neither the space nor the model chooses.
@@ -51,7 +63,7 @@ impl WorkerFile {
     /// Reads the file at `path`; a missing file is an empty configuration.
     pub fn read(path: &Path) -> Result<WorkerFile, FileError> {
         match std::fs::read_to_string(path) {
-            Ok(text) => WorkerFile::parse(&text, is_json(path)),
+            Ok(text) => WorkerFile::parse_at(&text, path),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(WorkerFile::default()),
             Err(source) => Err(FileError::Read {
                 path: path.to_owned(),
@@ -60,6 +72,15 @@ impl WorkerFile {
         }
     }
 
+    pub(crate) fn parse_at(text: &str, path: &Path) -> Result<Self, FileError> {
+        let mut file = Self::parse(text, is_json(path))?;
+        if let Some(base) = path.parent() {
+            for plugin in file.plugins.values_mut() {
+                plugin.path = base.join(&plugin.path);
+            }
+        }
+        Ok(file)
+    }
     /// Parses `text` as JSON or TOML and checks the MCP servers.
     pub fn parse(text: &str, json: bool) -> Result<WorkerFile, FileError> {
         let file: WorkerFile = if json {

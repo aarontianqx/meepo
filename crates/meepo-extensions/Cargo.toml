@@ -1,0 +1,26 @@
+[package]
+name = "meepo-extensions"
+description = "Shared tool discovery, policy and component execution"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+meepo-mcp.workspace = true
+meepo-agent.workspace = true
+meepo-protocol.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+wasmtime = { version = "=51.0.2", default-features = false, features = ["runtime", "component-model", "cranelift", "async", "std", "anyhow"] }
+
+[lints]
+workspace = true

@@ -52,7 +52,7 @@ pub enum ConfigError {
     #[error(transparent)]
     File(#[from] FileError),
     #[error("cannot connect the MCP servers: {0}")]
-    Mcp(#[from] meepo_mcp::McpError),
+    Extension(#[from] meepo_extensions::Error),
 }
 
 impl WorkerConfig {

@@ -16,6 +16,7 @@ name = "meepo-worker"
 path = "src/main.rs"
 
 [dependencies]
+meepo-extensions.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 futures.workspace = true
