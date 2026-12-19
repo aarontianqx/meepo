@@ -112,8 +112,10 @@ async fn a_turn_calls_a_server_tool_through_a_real_provider_protocol() {
         stack.console.event_types(&run_id).await,
         [
             "run_started",
+            "run_metric",
             "tool_call",
             "tool_result",
+            "run_metric",
             "assistant_text",
             "run_completed"
         ]

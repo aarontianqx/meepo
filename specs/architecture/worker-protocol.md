@@ -1,10 +1,10 @@
 # Worker Protocol
 
-> **Scope**: Defines wire protocol version **3** of the `/ws/worker` channel between `meepo-worker` (client) and `meepo-server` — framing, handshake and reconciliation, request and notification contracts, durable event sequencing, fencing, leases, and payload bounds.
+> **Scope**: Defines wire protocol version **4** of the `/ws/worker` channel between `meepo-worker` (client) and `meepo-server` — framing, handshake and reconciliation, request and notification contracts, durable event sequencing, fencing, leases, and payload bounds.
 
 ## 1. Transport and Framing
 
-A worker keeps one outbound WebSocket to `/ws/worker` (`wss://` across untrusted networks) negotiated with the subprotocol `meepo.worker.v3`. The enrollment token travels in the upgrade request as `Authorization: Bearer <token>`; an upgrade without it is refused with HTTP 401. The server stores only the SHA-256 of the token.
+A worker keeps one outbound WebSocket to `/ws/worker` (`wss://` across untrusted networks) negotiated with the subprotocol `meepo.worker.v4`. The enrollment token travels in the upgrade request as `Authorization: Bearer <token>`; an upgrade without it is refused with HTTP 401. The server stores only the SHA-256 of the token.
 
 The channel is symmetric JSON-RPC 2.0 over text frames (one JSON object per frame, at most **1 MiB**). Either side may send requests and notifications; ids are integers or strings and unique per sender and connection.
 
@@ -37,7 +37,7 @@ Worker                                              Server
   │── worker.heartbeat (every heartbeatSec) ─────────►│ renew leases of the listed runs
 ```
 
-- **Version negotiation**: `worker.hello` carries `protocol: { min, max }`; the server answers with the version both speak or fails with `validation`. Version 3 is the only version.
+- **Version negotiation**: `worker.hello` carries `protocol: { min, max }`; the server answers with the version both speak or fails with `validation`. Version 4 is the only version.
 - **Token binding**: A token belongs permanently to the first `workerId` that uses it, and a `workerId` to one token. The server re-checks the token on **every** request, so revocation takes effect immediately and a revoked worker's socket is closed.
 - **One socket per worker**: A new `worker.hello` for a `workerId` replaces the older socket, which is closed; frames still arriving on it fail with `unauthorized`.
 - **Ready before dispatch**: The server sends no `run.dispatch` before `worker.ready`. _Rationale: the worker must first apply the reconciliation verdict, otherwise a dispatch could race with the abort of a run it still holds._
@@ -49,13 +49,13 @@ Worker                                              Server
 | Method               | Params                                                                                                                               | Result                                                                                                                              |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `worker.hello`       | `protocol{min,max}`, `workerId`, `hostname`, `os` (`darwin\|linux`), `arch`, `tags[]`, `capacity{maxSlots}`, `version`, `features[]` | `protocol`, `spaceIds[]`, `heartbeatSec`, `limits{frameBytes, eventsBatchMax, eventsBatchBytes, maxUnackedEvents, maxUnackedBytes}` |
-| `run.reconcile`      | `active[{runId, dispatchEpoch}]`, `recentlyFinished[]`                                                                               | `valid[]`, `invalid[]`, `ackedThrough{runId: seq}`                                                                                  |
+| `run.reconcile`      | `active[{runId, dispatchEpoch}]`, `recentlyFinished[]`                                                                               | `valid[]`, `invalid[]`, `ackedThrough{runId: seq}`, `remainingMs{runId: milliseconds}`                                              |
 | `worker.ready`       | `{}`                                                                                                                                 | `{ accepted: true }`                                                                                                                |
 | `worker.heartbeat`   | `activeSlots`, `activeRunIds[]`                                                                                                      | `{}`                                                                                                                                |
-| `events.append`      | `runId`, `dispatchEpoch`, `events[{seq, event}]`                                                                                     | `{ ackedThrough }`                                                                                                                  |
+| `events.append`      | `runId`, `dispatchEpoch`, `events[{seq, event}]`                                                                                     | `{ ackedThrough, remainingMs? }`                                                                                                    |
 | `tool.call`          | `runId`, `dispatchEpoch`, `name`, `args`, `idempotencyKey`, `bindingId?`                                                             | `{ result }`                                                                                                                        |
 | `prompt.prepare`     | `runId`, `dispatchEpoch`                                                                                                             | `base`, `timezone`, `memoryMap?{text, version}`                                                                                     |
-| `prompt.record`      | `runId`, `dispatchEpoch`, `snapshot{base, memoryMap?, systemPrompt, tools[{name, description}]}`                                     | `{}`                                                                                                                                |
+| `prompt.record`      | `runId`, `dispatchEpoch`, `snapshot{base, memoryMap?, currentMemoryVersion?, systemPrompt, tools[{name, description}]}`              | `{}`                                                                                                                                |
 | `session.snapshot`   | `runId`, `dispatchEpoch`, `afterSeq?` (default `0`), `limit?` (default `50`, at most `500`)                                          | `{ entries[{seq, type, payload, timestamp, runId?}], hasMore, compaction?{coversThroughSeq, summary} }`                             |
 | `session.compaction` | `runId`, `dispatchEpoch`, `coversThroughSeq`, `summary`, `degraded`, `instructionMarkers?`                                           | `{}`                                                                                                                                |
 
@@ -81,6 +81,7 @@ Both `prompt.*` requests need a `running` run under the caller's worker, epoch a
 
 - Lifecycle: `run_started { workerId, sessionId?, ticketId? }` (always first), and exactly one terminal event: `run_completed { resultSummary?, usage? }`, `run_failed { error, code? }`, `run_merged { mergedIntoRunId }` or `run_dropped`.
 - Content: `assistant_text { content }`, `tool_call { toolCallId, toolName, args }`, `tool_result { toolCallId, result, isError }`, `context_note { content }`.
+- Accounting uses `run_metric { activity, measurement }` with activity `model`, `summary`, `rebuild`, `retry` or `repeating`. Measurements include disjoint token counts `input`, `output`, `cacheRead`, `cacheWrite`, nullable `estimated`, `window`, `after` in tokens, a `degraded` flag and `elapsedMs` since execution began. They share canonical sequencing and never become conversation messages. The terminal total includes cached inputs once and replaces provisional totals. A missing report is unknown.
 
 `run.delta { runId, channel: text\|thinking\|tool, … }` streams fragments for live rendering. It is never acknowledged, never replayed and never stored: the canonical event that follows is the truth.
 
@@ -126,7 +127,7 @@ Both endpoints use HTTP on the worker channel's origin, with the same TLS policy
 
 ## 8. Current Implementation Notes
 
-- The optional dispatch field `timeoutSeconds` is reserved. The server leaves it unset and the worker imposes no whole-run deadline through it. Lease expiry and individual tool deadlines apply independently.
+- At claim, freeze `timeoutSeconds` for the attempt. Interactive runs default to no deadline and omit the field. Ticket attempts default to 7,200 seconds. When the first `run_started` commits, persist `deadlineAt = now + 1000 × timeoutSeconds`. Cap lease renewals at this instant. Start acknowledgements (including replay) and reconciliation include only the remaining milliseconds for timed runs. The worker subtracts transport time by measuring from request submission on a monotonic clock. Reconnection can only shorten this budget. The server rejects late work and settles expired runs with `timeout` even without a connection. Queue time before execution is excluded.
 - The server dispatches `wait` only. The worker accepts `run.steer`, but the server does not send it. See [delivery modes](../features/interactive-session.md#delivery-modes).
 - For tickets, `run_started` identifies the ticket instead of a session. The worker reports at most 2,000 characters of the closing text as `resultSummary`.
 - Reasoning parts of an assistant message stay worker-local; they are not events yet.

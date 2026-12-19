@@ -96,6 +96,7 @@ impl Summarizer<'_> {
                 self.effort,
                 summary.as_deref(),
                 chunk,
+                u64::from(self.context_window),
                 self.cancel,
             )
             .await;

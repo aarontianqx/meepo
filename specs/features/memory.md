@@ -32,7 +32,7 @@ _Rationale: Preserving monotonic revisions across delete-and-recreate prevents a
 
 ## 2. Deterministic Memory Map (Prompt Suffix)
 
-During `prompt.prepare` the server omits the map if there are no active entries. Otherwise it supplies a directory summary without entry bodies. The [prompt refresh rules](prompt-and-context.md#2-three-tier-refresh-timing) govern when the snapshot changes.
+During `prompt.prepare` the server omits the map if there are no active entries. Otherwise it supplies a directory summary without entry bodies. The [prompt refresh rules](prompt-and-context.md#2-three-tier-refresh-timing) govern when the snapshot changes. The worker pins even an empty directory until cold start, expiry, reset or rebind. On a different observed version (including deletion), add one `<memory-update>` hint to the next user input. Mark it delivered only after recording the input. Live lookup remains authoritative.
 
 1. Read up to `500` active entries ordered deterministically by `pinned DESC, path ASC`.
 2. Group entries by their first path segment (`dir = path.split('/')[0]`) in first-encounter order, counting entries per `dir` and collecting unique `keywords` in first-encounter order.

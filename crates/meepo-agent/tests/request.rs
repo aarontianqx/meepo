@@ -226,3 +226,48 @@ mod failures {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_visible_stream_is_never_reissued() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Scripted::new(vec![vec![
+        (0, ModelEvent::TextDelta("partial".into())),
+        (125000, assistant(vec![text("late")])),
+    ]]);
+    let (mut agent, _) = Agent::resume(
+        model.clone(),
+        tools(no_cancellations()),
+        &dir.path().join("j"),
+        8192,
+        settings(),
+    )
+    .unwrap();
+    assert_eq!(
+        agent.run_turn("q", CancellationToken::new(), |_| {}).await,
+        Outcome::Failed("model_stream_idle".into())
+    );
+    assert_eq!(model.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_packet_timeout_releases_the_stream_for_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Scripted::new(vec![
+        vec![(190000, assistant(vec![text("late")]))],
+        vec![(0, assistant(vec![text("good")]))],
+    ]);
+    let (mut agent, _) = Agent::resume(
+        model.clone(),
+        tools(no_cancellations()),
+        &dir.path().join("j"),
+        8192,
+        settings(),
+    )
+    .unwrap();
+    assert_eq!(
+        agent.run_turn("q", CancellationToken::new(), |_| {}).await,
+        Outcome::Completed
+    );
+    assert_eq!(agent.final_answer(), Some("good"));
+    assert_eq!(model.requests.lock().unwrap().len(), 2);
+}

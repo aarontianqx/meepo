@@ -1,6 +1,9 @@
 //! The turn loop: model request, tool execution, journal.
 
 mod compaction;
+mod request;
+use crate::journal::Reported;
+use request::request_model;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -59,7 +62,20 @@ pub enum AgentEvent {
         journal_entries: usize,
     },
     /// Older history was replaced by `note`; the last `kept` messages stay verbatim.
-    Compacted { note: Message, kept: usize },
+    Compacted {
+        note: Message,
+        kept: usize,
+        before: u64,
+        after: u64,
+        degraded: bool,
+        usage: Usage,
+    },
+    Measured {
+        estimated: u64,
+        window: u64,
+        usage: Usage,
+    },
+    Repeating,
     /// A truncated stream is being requested again.
     Retried,
 }
@@ -68,6 +84,7 @@ pub enum AgentEvent {
 /// the next step until it returns, which is how a caller makes events durable before work goes on.
 #[async_trait]
 pub trait EventSink: Send {
+    fn input_recorded(&mut self) {}
     async fn emit(&mut self, event: AgentEvent);
 }
 
@@ -109,15 +126,13 @@ pub struct Agent {
     messages: Vec<Message>,
     context_window_tokens: u64,
     steer: mpsc::UnboundedReceiver<String>,
-    /// What the last complete response said the context held; none after a resume or compaction.
+    final_answer: Option<String>,
+    /// Indices of the current goal and steering, distinct from tool pictures.
+    pinned: Vec<usize>,
+    stagnant: u8,
+    last_step: Option<(String, u8)>,
     reported: Option<Reported>,
     carry_over: Option<Arc<dyn CarryOver>>,
-}
-
-/// The context size a model response reported, and how many messages it covered.
-struct Reported {
-    tokens: u64,
-    messages: usize,
 }
 
 impl Agent {
@@ -131,7 +146,7 @@ impl Agent {
         context_window_tokens: u64,
         settings: AgentSettings,
     ) -> Result<(Agent, mpsc::UnboundedSender<String>), JournalError> {
-        let (journal, messages) = Journal::open(journal_path)?;
+        let (mut journal, messages) = Journal::open(journal_path)?;
         let (steer_tx, steer) = mpsc::unbounded_channel();
         let mut tool_specs: Vec<ToolSpec> = tools.values().map(|tool| tool.spec()).collect();
         tool_specs.sort_by(|a, b| a.name.cmp(&b.name));
@@ -142,14 +157,18 @@ impl Agent {
             discovery: None,
             settings,
             usage: Usage::default(),
+            reported: journal.reported.take(),
             journal,
             messages,
             context_window_tokens,
             steer,
-            reported: None,
+            final_answer: None,
+            pinned: Vec::new(),
+            stagnant: 0,
+            last_step: None,
             carry_over: None,
         };
-        agent.answer_unresolved_tool_calls();
+        agent.answer_unresolved_tool_calls()?;
         Ok((agent, steer_tx))
     }
 
@@ -165,6 +184,10 @@ impl Agent {
     /// Tokens spent by the turns this value has run.
     pub fn usage(&self) -> Usage {
         self.usage
+    }
+
+    pub fn final_answer(&self) -> Option<&str> {
+        self.final_answer.as_deref()
     }
 
     /// The conversation as the next model request will see it.
@@ -202,22 +225,43 @@ impl Agent {
         cancel: CancellationToken,
         mut sink: impl EventSink,
     ) -> Outcome {
-        self.compact_if_needed(&cancel, &mut sink).await;
-        self.record(message);
+        self.pinned.clear();
+        self.stagnant = 0;
+        self.last_step = None;
+        self.final_answer = None;
+        if let Err(error) = self.pin(message) {
+            return journal_failure(error);
+        }
+        sink.input_recorded();
+        let mut replan = false;
         loop {
-            // Safe point: steering becomes a user message before the next model request.
             while let Ok(steering) = self.steer.try_recv() {
-                self.record(Message::user_text(&steering));
+                if let Err(error) = self.pin(Message::user_text(&steering)) {
+                    return journal_failure(error);
+                }
             }
             if cancel.is_cancelled() {
                 return Outcome::Cancelled;
             }
-            let request = self.request_of(self.messages.clone());
+            let (estimated, cap) = match self.budget(&cancel, &mut sink, replan).await {
+                Ok(plan) => plan,
+                Err(outcome) => return outcome,
+            };
+            if !self.steer.is_empty() {
+                continue;
+            }
+            let mut request = self.request_of(self.messages.clone());
+            request.max_output = Some(cap);
             let (assistant, usage, stop) =
                 match request_model(self.model.as_ref(), &request, &cancel, &mut sink).await {
                     Ok(response) => response,
+                    Err(Outcome::Failed(reason)) if reason == "context_overflow" && !replan => {
+                        replan = true;
+                        continue;
+                    }
                     Err(outcome) => return outcome,
                 };
+            replan = false;
             self.usage += usage;
             // A response cut at the limit may end inside a tool call; its calls are dropped so no
             // call stays unanswered, and the turn fails instead of acting on half a message.
@@ -230,13 +274,29 @@ impl Agent {
                 .into_iter()
                 .map(|(id, name, args)| (id.to_owned(), name.to_owned(), args.clone()))
                 .collect();
-            self.record(assistant.clone());
-            if stop == Stop::End {
-                self.reported = Some(Reported {
-                    tokens: usage.input + usage.cache_read + usage.cache_write + usage.output,
-                    messages: self.messages.len(),
-                });
+            let input = usage.input + usage.cache_read + usage.cache_write;
+            self.reported = (stop == Stop::End && input > 0).then(|| Reported {
+                tokens: input + usage.output,
+                messages: self.messages.len() + 1,
+                identity: self.identity(),
+            });
+            if let Err(error) = self
+                .journal
+                .append_response(&assistant, self.reported.clone())
+            {
+                return journal_failure(error);
             }
+            if calls.is_empty() && stop == Stop::End {
+                let text = assistant.assistant_text();
+                self.final_answer = (!text.trim().is_empty()).then_some(text);
+            }
+            self.messages.push(assistant.clone());
+            sink.emit(AgentEvent::Measured {
+                estimated,
+                window: self.context_window_tokens,
+                usage,
+            })
+            .await;
             sink.emit(AgentEvent::Assistant {
                 message: assistant,
                 usage,
@@ -254,7 +314,12 @@ impl Agent {
                 }
                 continue;
             }
-            self.run_tools(calls, &cancel, &mut sink).await;
+            if cancel.is_cancelled() {
+                return Outcome::Cancelled;
+            }
+            if let Err(error) = self.run_tools(calls, &cancel, &mut sink).await {
+                return journal_failure(error);
+            }
             if cancel.is_cancelled() {
                 return Outcome::Cancelled;
             }
@@ -277,7 +342,7 @@ impl Agent {
         calls: Vec<(String, String, Value)>,
         cancel: &CancellationToken,
         sink: &mut impl EventSink,
-    ) {
+    ) -> Result<(), JournalError> {
         let tool_cancel = cancel.child_token();
         let running = calls.iter().map(|(id, name, args)| {
             let tool = self.tools.get(name).cloned();
@@ -298,6 +363,25 @@ impl Agent {
             search.expand(&mut self.tools, &mut self.tool_specs);
         }
         let mut pictures = Vec::new();
+        let repeated = if calls.iter().any(|(_, name, _)| name == "wait_agent")
+            || outputs.iter().any(|o| !o.images.is_empty())
+        {
+            self.last_step = None;
+            false
+        } else {
+            use sha2::{Digest, Sha256};
+            let mut digest = Sha256::new();
+            for ((_, name, args), out) in calls.iter().zip(&outputs) {
+                digest.update(format!("{name}:{args}:{}:{}", out.is_error, out.text));
+            }
+            let key = format!("{:x}", digest.finalize());
+            let count = match self.last_step.take() {
+                Some((prev, count)) if prev == key => count.saturating_add(1),
+                _ => 1,
+            };
+            self.last_step = Some((key, count));
+            count == 3
+        };
         for ((id, _, _), output) in calls.into_iter().zip(outputs) {
             if !output.images.is_empty() {
                 pictures.push((id.clone(), output.images));
@@ -307,7 +391,7 @@ impl Agent {
                 parts: vec![Part::Text { text: output.text }],
                 is_error: output.is_error,
             };
-            self.record(message.clone());
+            self.record(message.clone())?;
             sink.emit(AgentEvent::ToolResult {
                 message,
                 journal_entries: self.journal.entries(),
@@ -324,37 +408,62 @@ impl Agent {
                 mime: image.mime,
                 data: image.data,
             }));
-            self.record(Message::User { parts });
+            self.record(Message::User { parts })?;
         }
+        if repeated {
+            self.record(Message::user_text("<system_note>Repeated calls produced identical results. Change approach or report what is blocking progress.</system_note>"))?;
+            sink.emit(AgentEvent::Repeating).await;
+        }
+        Ok(())
     }
 
-    fn answer_unresolved_tool_calls(&mut self) {
-        let Some(last) = self.messages.last() else {
-            return;
-        };
-        let unanswered: Vec<String> = last
-            .tool_calls()
-            .into_iter()
-            .map(|(id, _, _)| id.to_owned())
-            .collect();
+    fn answer_unresolved_tool_calls(&mut self) -> Result<(), JournalError> {
+        let mut answered = std::collections::HashSet::new();
+        let mut unanswered = Vec::new();
+        for message in self.messages.iter().rev() {
+            match message {
+                Message::ToolResult { call, .. } => {
+                    answered.insert(call.as_str());
+                }
+                Message::Assistant { .. } => {
+                    unanswered = message
+                        .tool_calls()
+                        .into_iter()
+                        .filter(|(id, _, _)| !answered.contains(id))
+                        .map(|(id, _, _)| id.to_owned())
+                        .collect();
+                    break;
+                }
+                _ => break,
+            }
+        }
         for id in unanswered {
             self.record(Message::ToolResult {
                 call: id,
                 parts: vec![Part::Text {
-                    text: UNKNOWN_OUTCOME.to_owned(),
+                    text: UNKNOWN_OUTCOME.into(),
                 }],
                 is_error: true,
-            });
+            })?;
         }
+        Ok(())
     }
 
-    /// Journals then keeps the message. A failed journal write is logged and never stops a run.
-    fn record(&mut self, message: Message) {
-        if let Err(error) = self.journal.append_message(&message) {
-            tracing::warn!(%error, "journal write failed");
-        }
-        self.messages.push(message);
+    fn pin(&mut self, message: Message) -> Result<(), JournalError> {
+        self.pinned.push(self.messages.len());
+        self.record(message)
     }
+
+    fn record(&mut self, message: Message) -> Result<(), JournalError> {
+        self.journal.append_message(&message)?;
+        self.messages.push(message);
+        Ok(())
+    }
+}
+
+fn journal_failure(error: JournalError) -> Outcome {
+    tracing::warn!(%error,"journal write failed");
+    Outcome::Failed("journal_write_failed".into())
 }
 
 /// The same message without its tool calls.
@@ -368,56 +477,5 @@ fn without_tool_calls(message: Message) -> Message {
             origin,
         },
         other => other,
-    }
-}
-
-/// One model request, retried while the failure is transient; the response or the turn's
-/// outcome.
-async fn request_model(
-    model: &dyn ModelClient,
-    request: &ModelRequest,
-    cancel: &CancellationToken,
-    sink: &mut impl EventSink,
-) -> Result<(Message, Usage, Stop), Outcome> {
-    let mut retries = 0;
-    let mut stream = model.stream(request.clone());
-    loop {
-        let failure = tokio::select! {
-            () = cancel.cancelled() => return Err(Outcome::Cancelled), // dropping `stream` cancels
-            event = stream.recv() => match event {
-                Some(ModelEvent::TextDelta(text)) => {
-                    sink.emit(AgentEvent::TextDelta(text)).await;
-                    continue;
-                }
-                Some(ModelEvent::ReasoningDelta(text)) => {
-                    sink.emit(AgentEvent::ReasoningDelta(text)).await;
-                    continue;
-                }
-                Some(ModelEvent::Done { message, usage, stop }) => return Ok((message, usage, stop)),
-                Some(ModelEvent::Failed(error)) => error,
-                None => ModelError::Truncated,
-            },
-        };
-        let delay = match failure {
-            ModelError::Fatal(reason) => return Err(Outcome::Failed(reason)),
-            ModelError::Truncated => Duration::ZERO,
-            ModelError::Retryable { reason, after } => {
-                let delay = after.unwrap_or(RETRY_BACKOFF[retries.min(MAX_REQUEST_RETRIES - 1)]);
-                if delay > MAX_RETRY_DELAY {
-                    return Err(Outcome::Failed(reason));
-                }
-                delay
-            }
-        };
-        if retries == MAX_REQUEST_RETRIES {
-            return Err(Outcome::Failed("model request kept failing".to_owned()));
-        }
-        retries += 1;
-        sink.emit(AgentEvent::Retried).await;
-        tokio::select! {
-            () = cancel.cancelled() => return Err(Outcome::Cancelled),
-            () = tokio::time::sleep(delay) => {}
-        }
-        stream = model.stream(request.clone());
     }
 }

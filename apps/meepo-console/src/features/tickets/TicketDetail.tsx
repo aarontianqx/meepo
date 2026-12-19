@@ -1,3 +1,4 @@
+import { RunDetails } from '../transcript/RunDetails';
 // One ticket: outcome, review controls, brief, and every attempt with its event trace.
 
 import { MAX_TICKET_ATTEMPTS, type Ticket, type TicketAttempt } from '../../api/contract.generated';
@@ -340,6 +341,7 @@ function AttemptCard({
       {reason && run.status === 'failed' ? <div className='attempt-reason'>{reason}</div> : null}
       {open ? (
         <div className='attempt-body'>
+          <RunDetails runs={[run]} />
           {items.length === 0 ? (
             <div className='muted' style={{ padding: 16 }}>
               No events recorded for this attempt.

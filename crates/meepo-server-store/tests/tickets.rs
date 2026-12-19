@@ -600,3 +600,41 @@ mod schedules {
         ));
     }
 }
+
+#[tokio::test]
+async fn timeout_never_retries_and_only_unconfirmed_writes_require_review() {
+    for (tool, expected) in [
+        ("read", TicketStatus::Failed),
+        ("write", TicketStatus::ManualReview),
+    ] {
+        let mut f = fixture().await;
+        f.store = f.store.with_timeouts(None, 1);
+        let session = f.store.create_session(&f.space.id, "u1", 0).await.unwrap();
+        let mut input = new_ticket(&f, true);
+        input.origin_session_id = Some(session.id.clone());
+        let t = f.store.create_ticket(input, None, 1).await.unwrap();
+        let run = claim(&f, 2).await;
+        start(&f, &t.id, &run, 3).await;
+        f.store
+            .append_events(
+                "w1",
+                &run.0,
+                run.1,
+                vec![event(
+                    2,
+                    CanonicalEvent::ToolCall {
+                        tool_name: tool.into(),
+                        tool_call_id: "c".into(),
+                        args: serde_json::json!({}),
+                    },
+                )],
+                4,
+            )
+            .await
+            .unwrap();
+        assert_eq!(f.store.expire_leases(1003).await.unwrap().len(), 1);
+        assert!(f.store.expire_leases(1004).await.unwrap().is_empty());
+        assert_eq!(f.store.get_ticket(&t.id).await.unwrap().status, expected);
+        assert_eq!(f.store.session_runs(&session.id).await.unwrap().len(), 1);
+    }
+}

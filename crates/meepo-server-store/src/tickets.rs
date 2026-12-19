@@ -487,6 +487,11 @@ pub(crate) fn fail_held_run(
     message: &str,
     now: i64,
 ) -> Result<(), StoreError> {
+    let expired:bool=conn.query_row("SELECT deadline_at IS NOT NULL AND deadline_at<=?2 AND lease_expires_at>=deadline_at FROM runs WHERE id=?1",params![run.id,now],|r|r.get(0))?;
+    if expired {
+        fail_run(conn, run, "timeout", "Run deadline exceeded", now)?;
+        return attempt_timeout(conn, run, now);
+    }
     fail_run(conn, run, code, message, now)?;
     let Some(ticket_id) = &run.ticket_id else {
         return Ok(());
@@ -526,4 +531,42 @@ pub(crate) fn fail_held_run(
         }
     }
     Ok(())
+}
+
+/// A deadline never starts an automatic retry. Only unresolved writes need review.
+pub(crate) fn attempt_timeout(conn: &Connection, run: &Run, now: i64) -> Result<(), StoreError> {
+    let Some(id) = &run.ticket_id else {
+        return Ok(());
+    };
+    let mut calls = conn.prepare(
+        "SELECT json_extract(c.event,'$.toolName') FROM run_events c
+        WHERE c.run_id=?1 AND json_extract(c.event,'$.type')='tool_call'
+        AND NOT EXISTS(SELECT 1 FROM run_events r WHERE r.run_id=c.run_id AND r.seq>c.seq
+          AND json_extract(r.event,'$.type')='tool_result'
+          AND json_extract(r.event,'$.toolCallId')=json_extract(c.event,'$.toolCallId'))",
+    )?;
+    let mut unknown = false;
+    for name in calls.query_map([&run.id], |r| r.get::<_, String>(0))? {
+        unknown |= !meepo_protocol::tool::SAFE_RETRY.contains(&name?.as_str());
+    }
+    let message = if unknown {
+        "Run timed out. A tool outcome is unknown."
+    } else {
+        "Run timed out."
+    };
+    if unknown && run.attempt < meepo_core::MAX_TICKET_ATTEMPTS {
+        if conn.execute("UPDATE tickets SET status='manual_review',assigned_worker_id=NULL,result_summary=?2,updated_at=?3 WHERE id=?1 AND status IN ('claimed','running') AND attempt=?4",params![id,message,now,run.attempt])?>0{
+            report(conn,id,now)?;
+        }
+        Ok(())
+    } else {
+        settle(
+            conn,
+            run,
+            TicketStatus::Failed,
+            "timeout",
+            Some(message),
+            now,
+        )
+    }
 }

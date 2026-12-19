@@ -32,6 +32,8 @@ MEEPO_CONSOLE_DIST=apps/meepo-console/dist cargo run --release -p meepo-server
 | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `MEEPO_SECRET_KEY` (required)        | 64 hex characters; encrypts provider and channel secrets stored in the database                                                               |
 | `MEEPO_DB`                           | SQLite file (default `meepo.db`)                                                                                                              |
+| `MEEPO_TURN_TIMEOUT_SECONDS`         | Positive seconds per interactive run. Omit for unlimited duration.                                                                            |
+| `MEEPO_TICKET_TIMEOUT_SECONDS`       | Positive seconds per running ticket attempt, default `7200`. Deploy the server and workers together when changing protocol versions.          |
 | `MEEPO_LISTEN`                       | `host:port` to listen on (default `127.0.0.1:8080`); expose it only behind a trusted network or an authenticating reverse proxy               |
 | `MEEPO_ADMIN_TOKEN`                  | Bearer token that identifies the platform admin                                                                                               |
 | `MEEPO_ALLOW_INSECURE_HEADER_AUTH=1` | Trust `x-meepo-user-id` / `x-meepo-user-name` as the caller's identity (default user `dev-user`); trusted networks and local development only |

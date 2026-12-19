@@ -33,6 +33,7 @@ import type {
   RemoveMemberResponse,
   RevokeResponse,
   RunView,
+  RunActivity,
   Schedule,
   ScheduleBody,
   ScheduleItem,
@@ -108,6 +109,7 @@ export const api = {
   getSession: (id: string) => request<Session>('GET', `/api/sessions/${enc(id)}`),
   sessionEvents: (id: string, afterSeq: number) =>
     request<SessionEvent[]>('GET', `/api/sessions/${enc(id)}/events?afterSeq=${afterSeq}`),
+  runActivity: (id: string) => request<RunActivity[]>('GET', `/api/runs/${enc(id)}/activity`),
   sessionRuns: (id: string) => request<RunView[]>('GET', `/api/sessions/${enc(id)}/runs`),
   streamToken: (id: string) =>
     request<TokenResponse>('POST', `/api/sessions/${enc(id)}/stream-token`),

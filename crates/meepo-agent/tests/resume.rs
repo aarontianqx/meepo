@@ -140,11 +140,11 @@ mod damaged_journal {
     fn an_unknown_format_version_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.jsonl");
-        let line = r#"{"v":2,"entry":{"type":"message","message":{"role":"user","parts":[]}}}"#;
+        let line = r#"{"v":99,"entry":{"type":"message","message":{"role":"user","parts":[]}}}"#;
         std::fs::write(&path, format!("{line}\n")).unwrap();
         assert!(matches!(
             Journal::open(&path),
-            Err(JournalError::UnsupportedVersion { line: 1, found: 2 })
+            Err(JournalError::UnsupportedVersion { line: 1, found: 99 })
         ));
     }
 }

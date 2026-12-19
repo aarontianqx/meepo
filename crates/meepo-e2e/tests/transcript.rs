@@ -151,9 +151,9 @@ async fn a_first_turn_has_nothing_to_rebuild() {
 async fn a_long_history_is_summarized_once_and_the_summary_is_reused() {
     const TURNS: usize = 60;
     let stack = Stack::start().await;
-    // A window of 8192 tokens summarizes what a worker holds beyond 16 KiB, 2 KiB at a time.
-    let space = stack.space_with_window(8192).await;
-    let long = "x".repeat(400);
+    // Exercise the cold prefix independently of the additional live catalog budget.
+    let space = stack.space_with_window(16384).await;
+    let long = "x".repeat(650);
     let models_a = ScriptedModels::new(
         (0..TURNS)
             .map(|_| reply(vec![text(&long)]))
@@ -233,8 +233,8 @@ async fn a_summary_carries_the_instructions_of_the_projects_it_replaced() {
     let notes = project.path().join("notes.txt");
 
     let stack = Stack::start().await;
-    let space = stack.space_with_window(8192).await;
-    let long = "x".repeat(400);
+    let space = stack.space_with_window(16384).await;
+    let long = "x".repeat(650);
     // The project is touched in the first turn only; everything after it pushes that turn out.
     let mut script = vec![
         reply(vec![call("c1", "read", json!({"path": notes}))]),

@@ -124,6 +124,7 @@ impl WorkerApi {
             )
             .await?;
         Ok(ReconcileResult {
+            remaining_ms: outcome.remaining_ms,
             valid: outcome.valid,
             invalid: outcome.invalid,
             acked_through: outcome.acked_through,
@@ -151,8 +152,7 @@ impl WorkerApi {
         worker_id: &str,
         params: AppendParams,
     ) -> Result<AppendResult, DomainError> {
-        let acked_through = self
-            .store
+        self.store
             .append_events(
                 worker_id,
                 &params.run_id,
@@ -160,8 +160,7 @@ impl WorkerApi {
                 params.events,
                 self.clock.now_ms(),
             )
-            .await?;
-        Ok(AppendResult { acked_through })
+            .await
     }
 
     /// Runs a server-hosted tool for a run that holds a live lease. Write tools are idempotent

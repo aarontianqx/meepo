@@ -2,6 +2,8 @@
 
 > **Scope**: Specifies the information architecture, role-based capabilities, per-section behavior, live transcript observation, emergency mailbox injection, ticket manual-review resolution, and optimistic conflict handling of `meepo-console`. Endpoint wire contracts live in [Control Plane API](../architecture/control-plane-api.md).
 
+Run details in a conversation or ticket attempt show the last input against its window separately from cumulative use. The selected run exposes cache reads and writes, estimates, compression cost and reduction, partial history warnings, retries and terminal reason. Load these records only on expansion and refresh active runs.
+
 ## 1. Purpose, Audience, and Explicit Non-Goals
 
 `meepo-console` is a single-page web application (served directly by `meepo-server`) providing **configuration management, execution observability, and operational intervention** for the people who run a Space.

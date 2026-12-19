@@ -148,8 +148,8 @@ async fn project_instructions_are_sent_once_across_runs_of_a_session() {
 #[tokio::test]
 async fn compaction_carries_project_instructions_into_the_note() {
     let stack = Stack::start().await;
-    // 4,096 tokens is the smallest window a model may declare: compaction starts near 3,300.
-    let space = stack.space_with_window(4096).await;
+    // Leave room for the full catalog. The previous answer alone will cross the soft limit.
+    let space = stack.space_with_window(16000).await;
     let models = ScriptedModels::new(vec![
         reply(vec![call(
             "c1",
@@ -157,8 +157,8 @@ async fn compaction_carries_project_instructions_into_the_note() {
             json!({"command": "mkdir -p proj/.git && echo 'be brief' > proj/AGENTS.md && echo data > proj/f.txt"}),
         )]),
         reply(vec![call("c2", "read", json!({"path": "proj/f.txt"}))]),
-        reply(vec![text(&"a".repeat(8_000))]),
-        reply(vec![text("ok")]),
+        reply(vec![text(&"a".repeat(54000))]),
+        reply(vec![text("PROJECT SUMMARY")]),
         reply(vec![text("SUMMARY OF EARLIER WORK")]),
         reply(vec![text("final")]),
     ]);
@@ -170,16 +170,16 @@ async fn compaction_carries_project_instructions_into_the_note() {
     worker.connected().await;
 
     let mut runs = vec![];
-    for prompt in ["set up", &"b".repeat(8_000), "go on"] {
+    for prompt in ["set up", "go on"] {
         let run = stack.console.send(&space.session_id, prompt).await;
         stack.console.wait_for_status(&run, "completed").await;
         runs.push(run);
     }
 
-    // The sixth request is the third run's own: its first message is the compaction note.
+    // The sixth request is the second run's own: its first message is the compaction note.
     let (count, first) = {
         let seen = models.seen.lock().unwrap();
-        (seen.len(), seen[5][0].clone())
+        (seen.len(), seen.last().unwrap()[0].clone())
     };
     assert_eq!(count, 6);
     let meepo_agent::Message::User { parts } = &first else {
@@ -195,7 +195,7 @@ async fn compaction_carries_project_instructions_into_the_note() {
     );
     assert!(text.contains("be brief"));
 
-    let events = stack.console.events(&runs[2]).await;
+    let events = stack.console.events(&runs[1]).await;
     assert!(
         events
             .iter()

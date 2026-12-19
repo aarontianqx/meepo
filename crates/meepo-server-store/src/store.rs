@@ -14,12 +14,17 @@ use crate::secret::SecretKey;
 /// The control-plane database.
 #[derive(Clone)]
 pub struct SqliteStore {
+    pub(crate) timeouts: (Option<u32>, u32),
     pub(crate) db: Db,
     /// Seals provider keys before they are written and opens them when a run is dispatched.
     pub(crate) secrets: Arc<SecretKey>,
 }
 
 impl SqliteStore {
+    pub fn with_timeouts(mut self, turn: Option<u32>, ticket: u32) -> Self {
+        self.timeouts = (turn, ticket);
+        self
+    }
     /// Opens the database at `path`, migrating it to the current schema. Provider keys are
     /// encrypted with `secrets`.
     pub async fn open(
@@ -32,6 +37,7 @@ impl SqliteStore {
             .await
             .map_err(OpenError::from_tx)?;
         Ok(SqliteStore {
+            timeouts: (None, 7200),
             db,
             secrets: Arc::new(secrets),
         })

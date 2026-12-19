@@ -12,6 +12,31 @@ pub struct Usage {
     pub output_tokens: u64,
 }
 
+/// Incremental accounting stays on the Run even if the caller stops it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Activity {
+    Model,
+    Summary,
+    Rebuild,
+    Retry,
+    Repeating,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Measurement {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub estimated: Option<u64>,
+    pub window: Option<u64>,
+    pub after: Option<u64>,
+    pub degraded: bool,
+    pub elapsed_ms: u64,
+}
+
 /// A durable record of what happened in a run. Streaming deltas are not events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
@@ -40,6 +65,10 @@ pub enum CanonicalEvent {
         tool_call_id: String,
         result: Value,
         is_error: bool,
+    },
+    RunMetric {
+        activity: Activity,
+        measurement: Measurement,
     },
     ContextNote {
         content: String,
@@ -93,6 +122,8 @@ pub struct AppendParams {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AppendResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_ms: Option<u64>,
     /// Highest sequence now durable for the run; duplicates of lower ones are skipped silently.
     pub acked_through: u64,
 }

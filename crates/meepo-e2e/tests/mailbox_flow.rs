@@ -29,7 +29,12 @@ mod message_to_run {
 
         assert_eq!(
             stack.console.event_types(&run_id).await,
-            ["run_started", "assistant_text", "run_completed"]
+            [
+                "run_started",
+                "run_metric",
+                "assistant_text",
+                "run_completed"
+            ]
         );
         let events = stack.console.transcript(&space.session_id).await;
         let transcript: Vec<(&str, &str)> = events
@@ -116,19 +121,21 @@ mod server_tools {
             stack.console.event_types(&run_id).await,
             [
                 "run_started",
+                "run_metric",
                 "tool_call",
                 "tool_result",
+                "run_metric",
                 "assistant_text",
                 "run_completed"
             ]
         );
         let events = stack.console.events(&run_id).await;
-        let result = events[2]["event"]["result"].as_str().unwrap();
+        let result = events[3]["event"]["result"].as_str().unwrap();
         assert!(
             result.contains("\"echo\"") && result.contains('7'),
             "{result}"
         );
-        assert_eq!(events[2]["event"]["isError"], false);
+        assert_eq!(events[3]["event"]["isError"], false);
         worker.stop().await;
     }
 }

@@ -174,8 +174,10 @@ impl Worker {
             active: self.registry.active(),
             recently_finished: self.registry.recently_finished(),
         };
+        let sent = tokio::time::Instant::now();
         let verdict = peer.request::<Reconcile>(&reconcile).await?;
         self.registry.abort_runs(&verdict.invalid);
+        self.registry.tighten(sent, verdict.remaining_ms);
         peer.request::<Ready>(&Empty {}).await?;
         self.link.connect(peer.clone());
         *delay = self.config.reconnect_initial;

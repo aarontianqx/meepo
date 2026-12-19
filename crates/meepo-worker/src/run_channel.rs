@@ -35,6 +35,8 @@ struct Queue {
 
 /// Sends one run's events in order and tells when each is durable.
 pub struct RunChannel {
+    deadline: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
+    pub fenced: tokio_util::sync::CancellationToken,
     run_id: String,
     epoch: u32,
     link: Arc<Link>,
@@ -44,11 +46,37 @@ pub struct RunChannel {
 }
 
 impl RunChannel {
+    pub fn tighten(&self, sent: tokio::time::Instant, ms: u64) {
+        let Some(end) = sent.checked_add(Duration::from_millis(ms)) else {
+            return;
+        };
+        self.deadline.send_if_modified(|current| {
+            if current.is_some_and(|old| old <= end) {
+                return false;
+            }
+            *current = Some(end);
+            true
+        });
+    }
+
+    pub async fn expired(&self) {
+        let mut rx = self.deadline.subscribe();
+        loop {
+            let end = *rx.borrow_and_update();
+            tokio::select! {
+                _=rx.changed()=>{},
+                ()=async {if let Some(end)=end{tokio::time::sleep_until(end).await}else{std::future::pending().await}}=>return,
+            }
+        }
+    }
+
     pub fn new(run_id: String, epoch: u32, link: Arc<Link>) -> RunChannel {
         RunChannel {
             run_id,
             epoch,
             link,
+            deadline: tokio::sync::watch::channel(None).0,
+            fenced: tokio_util::sync::CancellationToken::new(),
             queue: Mutex::new(Queue {
                 next_seq: 1,
                 unacked: VecDeque::new(),
@@ -77,7 +105,11 @@ impl RunChannel {
             queue.next_seq += 1;
             queue.unacked.push_back(SequencedEvent { seq, event });
         }
-        let result = self.flush(&mut queue).await;
+        let result = tokio::select! {
+            biased;
+            ()=self.fenced.cancelled()=>Err(AppendFailure::Fenced),
+            result=self.flush(&mut queue)=>result,
+        };
         if result.is_err() {
             self.failed.store(true, Ordering::SeqCst);
         }
@@ -108,8 +140,14 @@ impl RunChannel {
                 dispatch_epoch: self.epoch,
                 events: batch,
             };
+            let sent = tokio::time::Instant::now();
             match self.link.request_durable::<EventsAppend>(&params).await {
-                Ok(result) => drop_acked(queue, result.acked_through),
+                Ok(result) => {
+                    if let Some(ms) = result.remaining_ms {
+                        self.tighten(sent, ms);
+                    }
+                    drop_acked(queue, result.acked_through);
+                }
                 Err(error) => match error.reason() {
                     Some(ErrorReason::Fenced) => return Err(AppendFailure::Fenced),
                     Some(ErrorReason::SequenceGap) => {

@@ -1,6 +1,7 @@
 //! The contract between the loop and a model provider.
 
 use std::ops::AddAssign;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -79,6 +80,7 @@ pub enum ModelError {
     },
     /// The stream ended without a terminal event; retrying is safe.
     Truncated,
+    ContextOverflow,
     /// The request cannot succeed as sent.
     Fatal(String),
 }
@@ -86,6 +88,8 @@ pub enum ModelError {
 /// One event of a streaming response.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModelEvent {
+    /// A non-text chunk (such as streamed tool arguments) made progress.
+    Progress,
     TextDelta(String),
     ReasoningDelta(String),
     /// The complete assistant message, assembled by the provider adapter.
@@ -99,5 +103,15 @@ pub enum ModelEvent {
 
 /// A streaming model. Dropping the receiver cancels the request.
 pub trait ModelClient: Send + Sync {
+    /// Non-secret identity for validating usage estimates across turns.
+    fn identity(&self) -> String {
+        std::any::type_name::<Self>().into()
+    }
+
+    /// A shared limit for model streams, never held between requests.
+    fn permits(&self) -> Option<Arc<tokio::sync::Semaphore>> {
+        None
+    }
+
     fn stream(&self, request: ModelRequest) -> mpsc::Receiver<ModelEvent>;
 }

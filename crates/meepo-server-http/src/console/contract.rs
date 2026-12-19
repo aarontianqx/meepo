@@ -51,6 +51,7 @@ pub fn console_contract() -> Value {
         Session,
         SessionItem,
         SessionEvent,
+        super::sessions::RunActivity,
         RunView,
         PostedTurn,
         Ticket,

@@ -126,9 +126,17 @@ async fn run_with_chaos(seed: u64) {
 
     let mut expected_types = vec!["run_started".to_owned()];
     for _ in 0..TOOL_ROUNDS {
-        expected_types.extend(["tool_call".to_owned(), "tool_result".to_owned()]);
+        expected_types.extend([
+            "run_metric".to_owned(),
+            "tool_call".to_owned(),
+            "tool_result".to_owned(),
+        ]);
     }
-    expected_types.extend(["assistant_text".to_owned(), "run_completed".to_owned()]);
+    expected_types.extend([
+        "run_metric".to_owned(),
+        "assistant_text".to_owned(),
+        "run_completed".to_owned(),
+    ]);
     assert_eq!(
         stack.console.event_types(&run_id).await,
         expected_types,

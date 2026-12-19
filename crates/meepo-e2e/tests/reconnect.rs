@@ -35,7 +35,7 @@ mod cut_connection {
 
         // The tool result is durable and the model is now held back.
         eventually("the tool result to be stored", || async {
-            stack.console.event_types(&run_id).await.len() == 3
+            stack.console.event_types(&run_id).await.len() == 4
         })
         .await;
         proxy.cut();
@@ -46,8 +46,10 @@ mod cut_connection {
             stack.console.event_types(&run_id).await,
             [
                 "run_started",
+                "run_metric",
                 "tool_call",
                 "tool_result",
+                "run_metric",
                 "assistant_text",
                 "run_completed"
             ]
@@ -59,7 +61,7 @@ mod cut_connection {
             .iter()
             .map(|event| event["seq"].as_u64().unwrap())
             .collect();
-        assert_eq!(seqs, [1, 2, 3, 4, 5]);
+        assert_eq!(seqs, [1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(
             proxy.connections(),
             2,
@@ -96,7 +98,7 @@ mod cut_connection {
         proxy.mute_downstream(true);
         gate.notify_one();
         eventually("the reply to be stored", || async {
-            stack.console.event_types(&run_id).await.len() == 2
+            stack.console.event_types(&run_id).await.len() == 3
         })
         .await;
         proxy.cut();
@@ -105,7 +107,12 @@ mod cut_connection {
         stack.console.wait_for_status(&run_id, "completed").await;
         assert_eq!(
             stack.console.event_types(&run_id).await,
-            ["run_started", "assistant_text", "run_completed"]
+            [
+                "run_started",
+                "run_metric",
+                "assistant_text",
+                "run_completed"
+            ]
         );
         let replies = stack
             .console
@@ -152,13 +159,13 @@ mod cut_connection {
         proxy.mute_downstream(true);
         gate.notify_one();
         eventually("the tool_call to be stored", || async {
-            stack.console.event_types(&run_id).await.len() == 2
+            stack.console.event_types(&run_id).await.len() == 3
         })
         .await;
         tokio::time::sleep(Duration::from_millis(800)).await;
         assert_eq!(
             stack.console.event_types(&run_id).await,
-            ["run_started", "tool_call"],
+            ["run_started", "run_metric", "tool_call"],
             "the tool must wait for the acknowledgement of its call"
         );
 
@@ -169,8 +176,10 @@ mod cut_connection {
             stack.console.event_types(&run_id).await,
             [
                 "run_started",
+                "run_metric",
                 "tool_call",
                 "tool_result",
+                "run_metric",
                 "assistant_text",
                 "run_completed"
             ]

@@ -22,6 +22,7 @@ pub struct Registry {
     finished: Mutex<VecDeque<String>>,
     draining: AtomicBool,
     tasks: TaskTracker,
+    tails: Mutex<HashMap<String, tokio::sync::oneshot::Receiver<()>>>,
 }
 
 impl Registry {
@@ -34,6 +35,7 @@ impl Registry {
             finished: Mutex::new(VecDeque::new()),
             draining: AtomicBool::new(false),
             tasks: TaskTracker::new(),
+            tails: Mutex::default(),
         })
     }
 
@@ -61,12 +63,62 @@ impl Registry {
         }
     }
 
+    pub fn tighten(
+        &self,
+        sent: tokio::time::Instant,
+        limits: std::collections::BTreeMap<String, u64>,
+    ) {
+        let runs = self.lock_runs();
+        for (id, ms) in limits {
+            if let Some(run) = runs.get(&id) {
+                run.channel.tighten(sent, ms);
+            }
+        }
+    }
+
+    // Reserve in control-message order, before spawning. Dropping the sender releases exactly
+    // the next generation, even if tasks are first polled in the opposite order.
+    fn reserve(
+        &self,
+        id: &str,
+    ) -> impl std::future::Future<Output = tokio::sync::oneshot::Sender<()>> + Send + use<> {
+        let (done, rx) = tokio::sync::oneshot::channel();
+        let prev = {
+            let mut tails = self.tails.lock().unwrap_or_else(PoisonError::into_inner);
+            tails.retain(|_, rx| {
+                matches!(
+                    rx.try_recv(),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                )
+            });
+            tails.insert(id.to_owned(), rx)
+        };
+        async move {
+            if let Some(mut prev) = prev
+                && tokio::time::timeout(std::time::Duration::from_secs(5), &mut prev)
+                    .await
+                    .is_err()
+            {
+                tracing::warn!(
+                    "Session directory still in use after grace period, keeping it reserved"
+                );
+                let _ = prev.await;
+            }
+            done
+        }
+    }
+
     fn start(self: &Arc<Self>, run: AcceptedRun) {
         let handle = run.handle.clone();
         self.lock_runs()
             .insert(handle.run_id.clone(), handle.clone());
+        let gate = handle.session_id.as_ref().map(|id| self.reserve(id));
         let registry = self.clone();
         self.tasks.spawn(async move {
+            let _generation = match gate {
+                Some(ready) => Some(ready.await),
+                None => None,
+            };
             // A slot is free in normal operation: the server claims no more than the capacity.
             let permit = registry.slots.acquire().await;
             execute(&registry.env, run).await;
@@ -138,8 +190,26 @@ impl Registry {
             run.abort();
         }
         self.env.live.release(session_id);
-        let _ = std::fs::remove_file(journal_path(&self.env.data_dir, session_id));
-        let _ = std::fs::remove_dir_all(session_dir(&self.env.data_dir, session_id));
+        let gate = self.reserve(session_id);
+        let root = self.env.data_dir.clone();
+        let id = session_id.to_owned();
+        self.tasks.spawn(async move {
+            let generation = gate.await;
+            let _ = tokio::task::spawn_blocking(move || {
+                let _generation = generation;
+                for result in [
+                    std::fs::remove_file(journal_path(&root, &id)),
+                    std::fs::remove_dir_all(session_dir(&root, &id)),
+                ] {
+                    if let Err(error) = result
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        tracing::warn!(%error,"session cleanup left residual files");
+                    }
+                }
+            })
+            .await;
+        });
     }
 
     /// Refuses new dispatches and stops the runs; each reports `cancelled` if it still can.

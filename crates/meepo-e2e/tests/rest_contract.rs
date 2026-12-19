@@ -66,7 +66,9 @@ impl Ids {
         match value {
             Value::String(_) if matches!(key, Some("token")) => Value::String("<token>".to_owned()),
             // A cron schedule's next fire follows the wall clock, not the server's test clock.
-            Value::Number(_) if key == Some("nextFireAt") => json!(0),
+            Value::Number(_) if matches!(key, Some("nextFireAt" | "elapsedMs" | "estimated")) => {
+                json!(0)
+            }
             Value::String(text) => Value::String(self.rewrite(&text)),
             Value::Array(items) => {
                 Value::Array(items.into_iter().map(|v| self.normalize(v, key)).collect())

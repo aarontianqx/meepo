@@ -1,3 +1,4 @@
+import { RunDetails } from '../transcript/RunDetails';
 // One conversation: header, live transcript, run controls and the console note composer.
 
 import type { SessionItem } from '../../api/contract.generated';
@@ -127,6 +128,7 @@ export function ConversationDetail({ session }: { session: SessionItem }): React
         </div>
       </div>
 
+      {runs.data?.length ? <RunDetails key={session.id} runs={runs.data} /> : null}
       <div className='transcript-wrap'>
         <div ref={ref} className='transcript-scroll'>
           {stream.state === 'error' && !stream.historyLoaded ? (

@@ -41,6 +41,8 @@ Agent tool / Console / HTTP / Webhook / Schedule
 
 ### Attempt Retry Eligibility (`maxAttempts = 3`)
 
+Each attempt has a separate execution deadline, normally two hours from start. Expiry atomically fails the run and reports the ticket outcome to the origin. Never auto-retry a timeout. An unresolved potentially mutating tool requires manual review while attempts remain, otherwise fail with an unknown-outcome warning.
+
 When a worker's execution lease expires mid-attempt (`TxExpire`), Meepo never blindly replays potentially side-effectful operations:
 
 1. **Never started (`run.startedAt === undefined`)**: Safe to auto-retry (`pending`).

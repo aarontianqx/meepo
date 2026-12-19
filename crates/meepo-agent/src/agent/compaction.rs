@@ -57,130 +57,267 @@ enum Summary {
     Cancelled,
 }
 
+fn count(messages: &[Message]) -> u64 {
+    messages.iter().map(|m| m.approx_tokens() + 4).sum()
+}
+
+fn is_picture(message: &Message) -> bool {
+    matches!(message,Message::User{parts} if matches!(parts.first(),Some(Part::Text{text}) if text.starts_with("[Images returned by tool call ")) && parts.iter().any(|p|matches!(p,Part::Image{..})))
+}
+
+fn groups(messages: &[Message]) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut i = 0;
+    while i < messages.len() {
+        let start = i;
+        i += 1;
+        if !messages[start].tool_calls().is_empty() {
+            while messages
+                .get(i)
+                .is_some_and(|m| matches!(m, Message::ToolResult { .. }) || is_picture(m))
+            {
+                i += 1;
+            }
+        }
+        ranges.push(start..i);
+    }
+    ranges
+}
+
 impl Agent {
-    /// Replaces the older part of the history when the context nears the window.
-    ///
-    /// A summary that cannot be produced (the provider fails, the answer is empty or hit its
-    /// token cap) does not leave the context to overflow: the recent tail stays and the rest is
-    /// dropped with a note saying so.
-    pub(super) async fn compact_if_needed(
+    pub(super) fn identity(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(self.model.identity());
+        h.update(format!(
+            "{:?}{}{:?}",
+            self.settings, self.context_window_tokens, self.tool_specs
+        ));
+        format!("{:x}", h.finalize())
+    }
+
+    fn fixed(&self) -> u64 {
+        let bytes = self.settings.system.len()
+            + self
+                .tool_specs
+                .iter()
+                .map(|t| t.name.len() + t.description.len() + t.parameters.to_string().len() + 48)
+                .sum::<usize>();
+        bytes.div_ceil(4) as u64
+    }
+
+    fn estimate(&self) -> u64 {
+        let full = self.fixed() + count(&self.messages);
+        self.reported
+            .as_ref()
+            .filter(|r| r.messages <= self.messages.len() && r.identity == self.identity())
+            .map_or(full, |r| {
+                full.max(r.tokens + count(&self.messages[r.messages..]))
+            })
+    }
+
+    pub(super) async fn budget(
         &mut self,
         cancel: &CancellationToken,
         sink: &mut impl EventSink,
-    ) {
-        if self.estimated_tokens() * 100 <= self.context_window_tokens * COMPACT_ABOVE_PERCENT {
-            return;
-        }
-        let cut = self.cut_index();
-        if cut == 0 {
-            return;
-        }
-        let (body, kept) = match self.summarize(cut, cancel).await {
-            Summary::Cancelled => return, // compact on a later turn instead
-            Summary::Text(summary) => (
-                format!("[Summary of earlier events]\n{summary}"),
-                self.messages.len() - cut,
-            ),
-            Summary::Failed => self.fallback(cut),
-        };
-        let retained_from = self.messages.len() - kept;
-        let carried = self.carried(&self.messages[retained_from..]).await;
-        let body = match carried {
-            Some(carried) => format!("{body}\n\n{carried}"),
-            None => body,
-        };
-        let note = Message::user_text(&format!("<system_note>{body}</system_note>"));
-        if let Err(error) = self.journal.append_compaction(&note, kept) {
-            tracing::warn!(%error, "journal write failed");
-        }
-        let tail = self.messages.split_off(self.messages.len() - kept);
-        self.messages = std::iter::once(note.clone()).chain(tail).collect();
-        self.reported = None;
-        sink.emit(AgentEvent::Compacted { note, kept }).await;
-    }
-
-    /// The context size: what the last complete response reported (it covers the system prompt
-    /// and the tool declarations) plus the messages after it, never less than the messages alone.
-    pub(super) fn estimated_tokens(&self) -> u64 {
-        let all: u64 = self.messages.iter().map(Message::approx_tokens).sum();
-        match &self.reported {
-            Some(reported) => {
-                let after: u64 = self.messages[reported.messages..]
+        force: bool,
+    ) -> Result<(u64, u32), Outcome> {
+        let w = self.context_window_tokens;
+        let mut input = self.estimate();
+        let soft = w * COMPACT_ABOVE_PERCENT / 100;
+        let safety = w / 20;
+        let floor = u64::from(self.settings.max_output).min(if self.settings.effort.is_some() {
+            1024
+        } else {
+            64
+        });
+        if force || input >= soft {
+            let before = input;
+            let rigid = self.fixed()
+                + self
+                    .pinned
                     .iter()
-                    .map(Message::approx_tokens)
-                    .sum();
-                (reported.tokens + after).max(all)
+                    .map(|i| self.messages[*i].approx_tokens() + 4)
+                    .sum::<u64>();
+            if rigid + safety + floor > w {
+                return Err(exhausted(rigid, w));
             }
-            None => all,
+            self.compact(cancel, sink, before, force).await?;
+            input = self.estimate();
+            self.stagnant = if input >= before {
+                self.stagnant + 1
+            } else {
+                0
+            };
+            if self.stagnant >= 2 || (force && input >= before) {
+                return Err(exhausted(input, w));
+            }
         }
+        let available = w.saturating_sub(input + safety);
+        if available < floor {
+            return Err(exhausted(input, w));
+        }
+        Ok((
+            input,
+            u64::from(self.settings.max_output).min(available) as u32,
+        ))
     }
 
-    /// Start of the tail to keep: about 20% of the window, never starting on a tool result so no
-    /// call is separated from its result.
-    fn cut_index(&self) -> usize {
-        let budget = self.context_window_tokens * KEEP_PERCENT / 100;
-        let mut kept_tokens = 0;
+    async fn compact(
+        &mut self,
+        cancel: &CancellationToken,
+        sink: &mut impl EventSink,
+        before: u64,
+        force: bool,
+    ) -> Result<(), Outcome> {
+        let w = self.context_window_tokens;
+        let ranges = groups(&self.messages);
+        let mut tail = w * if force { 5 } else { KEEP_PERCENT } / 100;
         let mut cut = self.messages.len();
-        for (index, message) in self.messages.iter().enumerate().rev() {
-            kept_tokens += message.approx_tokens();
-            if kept_tokens > budget {
+        for range in ranges.iter().rev() {
+            let cost = count(&self.messages[range.clone()]);
+            if cost > tail || range.start == 0 {
                 break;
             }
-            cut = index;
+            tail -= cost;
+            cut = range.start;
         }
-        while cut > 0 && matches!(self.messages.get(cut), Some(Message::ToolResult { .. })) {
-            cut -= 1;
-        }
-        cut
-    }
-
-    /// One request over the messages before `cut`, which is below the window by construction and so needs
-    /// no chunking.
-    async fn summarize(&mut self, cut: usize, cancel: &CancellationToken) -> Summary {
-        let conversation = conversation_text(&self.messages[..cut]);
-        let (summary, usage) = request_summary(
-            self.model.as_ref(),
-            self.settings.effort,
-            None,
-            &conversation,
-            cancel,
-        )
-        .await;
-        self.usage += usage;
-        summary
-    }
-
-    /// What replaces the history when summarizing failed: the tail when it fits the budget, else
-    /// an excerpt of the latest conversation text. Returns the note body and how many messages
-    /// stay verbatim.
-    fn fallback(&self, cut: usize) -> (String, usize) {
-        let budget = self.context_window_tokens * KEEP_PERCENT / 100;
-        let tail = &self.messages[cut..];
-        let tail_tokens: u64 = tail.iter().map(Message::approx_tokens).sum();
-        const DROPPED: &str = "Earlier context was dropped because it could not be summarized.";
-        if !tail.is_empty() && tail_tokens <= budget {
-            return (DROPPED.to_owned(), tail.len());
-        }
-        // One indivisible tool group or message is larger than the budget: show the end of it.
-        let text = conversation_text(&self.messages);
-        let excerpt = last_bytes(&text, EXCERPT_BYTES);
-        (
-            format!("{DROPPED}\n[Incomplete recent-history excerpt]\n{excerpt}"),
-            0,
-        )
-    }
-
-    async fn carried(&self, retained: &[Message]) -> Option<String> {
-        let hook = self.carry_over.clone()?;
-        let retained = retained.to_vec();
-        match tokio::task::spawn_blocking(move || hook.carry_over(&retained)).await {
-            Ok(carried) => carried,
-            Err(error) => {
-                tracing::warn!(%error, "carrying over failed");
-                None
+        // Keep explicitly pinned inputs out of the summarizer even on repeated compactions.
+        let mut pins = Vec::new();
+        let mut chunks = Vec::new();
+        let mut chunk = String::new();
+        let limit = (w as usize * 5 / 2).max(1);
+        let mut degraded = self.journal.degraded;
+        for range in ranges.into_iter().take_while(|r| r.end <= cut) {
+            if self.pinned.contains(&range.start) {
+                pins.push(self.messages[range.start].clone());
+                continue;
+            }
+            let text = conversation_text(&self.messages[range]);
+            if !chunk.is_empty() && chunk.len() + text.len() + 2 > limit {
+                chunks.push(std::mem::take(&mut chunk));
+            }
+            if !chunk.is_empty() {
+                chunk.push_str("\n\n");
+            }
+            if text.len() > limit {
+                degraded = true;
+                chunk.push_str("[Oversized step excerpt]\n");
+                chunk.push_str(last_bytes(&text, limit.saturating_sub(32)));
+            } else {
+                chunk.push_str(&text);
             }
         }
+        if !chunk.is_empty() {
+            chunks.push(chunk);
+        }
+        if chunks.is_empty() {
+            return Ok(());
+        }
+        let mut spent = Usage::default();
+        let mut summary = None;
+        for chunk in &chunks {
+            let (result, usage) = request_summary(
+                self.model.as_ref(),
+                self.settings.effort,
+                summary.as_deref(),
+                chunk,
+                w,
+                cancel,
+            )
+            .await;
+            spent += usage;
+            self.usage += usage;
+            match result {
+                Summary::Cancelled => return Err(Outcome::Cancelled),
+                Summary::Text(text) => summary = Some(text),
+                Summary::Failed => {
+                    summary = None;
+                    degraded = true;
+                    break;
+                }
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(Outcome::Cancelled);
+        }
+        let mut body = match summary {
+            Some(text) => format!("[Summary of earlier events]\n{text}"),
+            None => {
+                let mut text =
+                    "Earlier context was dropped because it could not be summarized.".to_owned();
+                if cut > 0 && count(&self.messages[cut - 1..cut]) > w * KEEP_PERCENT / 100 {
+                    text.push_str("\n[Incomplete recent-history excerpt]\n");
+                    text.push_str(last_bytes(
+                        chunks.last().map_or("", String::as_str),
+                        EXCERPT_BYTES.min(w as usize / 2),
+                    ));
+                }
+                text
+            }
+        };
+        if degraded {
+            body.push_str("\n[Earlier material may be incomplete.]");
+        }
+        let kept = self.messages.len() - cut;
+        if let Some(carried) = self.carried(&self.messages[cut..]).await? {
+            body.push_str("\n\n");
+            body.push_str(&carried);
+        }
+        let note = Message::user_text(&format!("<system_note>{body}</system_note>"));
+        let mut prefix = vec![note.clone()];
+        prefix.extend(pins);
+        let after = self.fixed() + count(&prefix) + count(&self.messages[cut..]);
+        if after >= w - w / 20 {
+            return Err(exhausted(after, w));
+        }
+        if after >= before {
+            return Ok(());
+        }
+        if cancel.is_cancelled() {
+            return Err(Outcome::Cancelled);
+        }
+        self.journal
+            .append_compaction(prefix.clone(), kept, degraded)
+            .map_err(super::journal_failure)?;
+        self.pinned = (1..prefix.len())
+            .chain(
+                self.pinned
+                    .iter()
+                    .filter(|i| **i >= cut)
+                    .map(|i| prefix.len() + i - cut),
+            )
+            .collect();
+        prefix.extend(self.messages.drain(cut..));
+        self.messages = prefix;
+        self.reported = None;
+        sink.emit(AgentEvent::Compacted {
+            note,
+            kept,
+            before,
+            after,
+            degraded,
+            usage: spent,
+        })
+        .await;
+        Ok(())
     }
+
+    async fn carried(&self, retained: &[Message]) -> Result<Option<String>, Outcome> {
+        let Some(hook) = self.carry_over.clone() else {
+            return Ok(None);
+        };
+        let retained = retained.to_vec();
+        tokio::task::spawn_blocking(move || hook.carry_over(&retained))
+            .await
+            .map_err(|_| Outcome::Failed("project instructions unavailable".into()))
+    }
+}
+
+fn exhausted(input: u64, window: u64) -> Outcome {
+    Outcome::Failed(format!(
+        "context_exhausted: estimated {input} input tokens in a {window} token window. Reduce attachments or split the task."
+    ))
 }
 
 /// Why a summary was not produced.
@@ -199,9 +336,11 @@ pub async fn summarize_chunk(
     effort: Option<Effort>,
     previous: Option<&str>,
     conversation: &str,
+    window: u64,
     cancel: &CancellationToken,
 ) -> (Result<String, SummaryError>, Usage) {
-    let (summary, usage) = request_summary(model, effort, previous, conversation, cancel).await;
+    let (summary, usage) =
+        request_summary(model, effort, previous, conversation, window, cancel).await;
     let result = match summary {
         Summary::Text(text) => Ok(text),
         Summary::Failed => Err(SummaryError::Failed),
@@ -210,13 +349,13 @@ pub async fn summarize_chunk(
     (result, usage)
 }
 
-/// The summary request and its token usage. Nothing caps the output: a reasoning model must not
-/// spend a fixed budget on thinking and have nothing left to answer with.
+/// Reserve room for the summary itself, including reasoning.
 async fn request_summary(
     model: &dyn ModelClient,
     effort: Option<Effort>,
     previous: Option<&str>,
     conversation: &str,
+    window: u64,
     cancel: &CancellationToken,
 ) -> (Summary, Usage) {
     let earlier = previous.map_or_else(String::new, |summary| {
@@ -232,8 +371,15 @@ async fn request_summary(
         ))],
         tools: vec![],
         effort,
-        max_output: None,
+        max_output: Some((window / 5).clamp(1, 8192) as u32),
     };
+    if count(&request.messages)
+        + (request.system.len() / 4) as u64
+        + u64::from(request.max_output.unwrap_or(0))
+        > window
+    {
+        return (Summary::Failed, Usage::default());
+    }
     let (message, usage, stop) = match request_model(model, &request, cancel, &mut Silent).await {
         Ok(response) => response,
         Err(Outcome::Cancelled) => return (Summary::Cancelled, Usage::default()),

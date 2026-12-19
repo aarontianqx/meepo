@@ -325,6 +325,7 @@ impl WorkerStore for SqliteStore {
         let (active, finished) = (active.to_vec(), recently_finished.to_vec());
         self.write(move |tx| {
             let mut outcome = Reconciled {
+                remaining_ms: BTreeMap::new(),
                 valid: vec![],
                 invalid: vec![],
                 acked_through: BTreeMap::new(),
@@ -333,7 +334,13 @@ impl WorkerStore for SqliteStore {
             for report in &active {
                 reported.insert(report.run_id.clone());
                 match load_run(tx, &report.run_id) {
-                    Ok(run) if owns(&run, &worker_id, report.dispatch_epoch) => {
+                    Ok(run)
+                        if owns(&run, &worker_id, report.dispatch_epoch)
+                            && run.lease_expires_at > now =>
+                    {
+                        if let Some(ms) = remaining(tx, &run.id, now)? {
+                            outcome.remaining_ms.insert(run.id.clone(), ms);
+                        }
                         outcome.acked_through.insert(run.id.clone(), run.acked_seq);
                         outcome.valid.push(run.id);
                     }
@@ -387,10 +394,10 @@ impl WorkerStore for SqliteStore {
             for run_id in run_ids {
                 tx.execute(
                     &format!(
-                        "UPDATE runs SET lease_expires_at = ?3 WHERE id = ?1 AND worker_id = ?2 \
+                        "UPDATE runs SET lease_expires_at = min(?3,coalesce(deadline_at,?3)) WHERE id = ?1 AND worker_id = ?2 AND lease_expires_at > ?4 \
                          AND status IN {HELD}"
                     ),
-                    params![run_id, worker_id, now + lease_ms],
+                    params![run_id, worker_id, now + lease_ms,now],
                 )?;
             }
             Ok(())
@@ -405,7 +412,7 @@ impl WorkerStore for SqliteStore {
         epoch: u32,
         events: Vec<SequencedEvent>,
         now: i64,
-    ) -> Result<u64, DomainError> {
+    ) -> Result<meepo_protocol::events::AppendResult, DomainError> {
         let (worker_id, run_id) = (worker_id.to_owned(), run_id.to_owned());
         self.write(move |tx| {
             let run = load_run(tx, &run_id)?;
@@ -419,6 +426,7 @@ impl WorkerStore for SqliteStore {
                 project_event(tx, &run, &sequenced.event, now)?;
                 match &sequenced.event {
                     CanonicalEvent::RunStarted { .. } => {
+                        tx.execute("UPDATE runs SET deadline_at=?2+1000*timeout_seconds, lease_expires_at=min(lease_expires_at,?2+1000*timeout_seconds) WHERE id=?1 AND timeout_seconds IS NOT NULL AND deadline_at IS NULL",params![run_id,now])?;
                         if let Some(session_id) = &run.session_id {
                             tx.execute(
                                 "UPDATE sessions SET bound_worker_id = COALESCE(bound_worker_id, ?2) WHERE id = ?1",
@@ -429,6 +437,9 @@ impl WorkerStore for SqliteStore {
                             attempt_started(tx, ticket_id, now)?;
                         }
                     }
+                    CanonicalEvent::RunMetric {measurement:m,..} if [m.input,m.output,m.cache_read,m.cache_write].iter().any(|v|*v>0)=>{
+                        tx.execute("UPDATE runs SET input_tokens=COALESCE(input_tokens,0)+?2, output_tokens=COALESCE(output_tokens,0)+?3 WHERE id=?1",params![run_id,int(m.input.saturating_add(m.cache_read).saturating_add(m.cache_write)),int(m.output)])?;
+                    }
                     CanonicalEvent::RunCompleted { usage, result_summary } => {
                         if let Some(usage) = usage {
                             tx.execute(
@@ -438,6 +449,7 @@ impl WorkerStore for SqliteStore {
                         }
                         attempt_completed(tx, &run, result_summary.as_deref(), now)?;
                     }
+                    CanonicalEvent::RunFailed{code:Some(code),..} if code=="timeout"=>crate::tickets::attempt_timeout(tx,&run,now)?,
                     CanonicalEvent::RunFailed { error, .. } => {
                         attempt_errored(tx, &run, error, now)?;
                     }
@@ -454,7 +466,7 @@ impl WorkerStore for SqliteStore {
                     params![run_id, plan.status.as_str(), int(plan.acked_through), plan.error_code, now],
                 )?;
             }
-            Ok(plan.acked_through)
+            Ok(meepo_protocol::events::AppendResult{acked_through:plan.acked_through,remaining_ms: if events.iter().any(|e|matches!(e.event,CanonicalEvent::RunStarted{..})){remaining(tx,&run_id,now)?}else{None}})
         })
         .await
     }
@@ -770,6 +782,7 @@ impl WorkerStore for SqliteStore {
         lease_ms: i64,
         now: i64,
     ) -> Result<Vec<ClaimedRun>, DomainError> {
+        let (turn_timeout, ticket_timeout) = self.timeouts;
         let worker_id = worker_id.to_owned();
         let secrets = self.secrets.clone();
         self.write(move |tx| {
@@ -859,6 +872,7 @@ impl WorkerStore for SqliteStore {
                     params![run.id, worker_id, now + lease_ms, now],
                 )?;
                 claimed.push(ClaimedRun {
+            timeout_seconds:None,
                     run: load_run(tx, &run.id)?,
                     model,
                     ticket: None,
@@ -868,6 +882,10 @@ impl WorkerStore for SqliteStore {
             let free = free.saturating_sub(u32::try_from(claimed.len()).unwrap_or(u32::MAX));
             if free > 0 {
                 claim_tickets(tx, &secrets, &worker_id, &worker_tags, free, lease_ms, now, &mut claimed)?;
+            }
+            for claim in &mut claimed {
+                claim.timeout_seconds=if claim.ticket.is_some(){Some(ticket_timeout)}else{turn_timeout};
+                tx.execute("UPDATE runs SET timeout_seconds=?2 WHERE id=?1",params![claim.run.id,claim.timeout_seconds])?;
             }
             Ok(claimed)
         })
@@ -1044,6 +1062,7 @@ fn claim_tickets(
             ],
         )?;
         claimed.push(ClaimedRun {
+            timeout_seconds: None,
             run: load_run(tx, &run_id)?,
             model,
             ticket: Some(TicketBrief {
@@ -1099,4 +1118,14 @@ fn enrollment_space_ids(conn: &Connection, enrollment_id: &str) -> Result<Vec<St
     )?;
     let rows = statement.query_map([enrollment_id], |row| row.get(0))?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn remaining(conn: &rusqlite::Connection, id: &str, now: i64) -> Result<Option<u64>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT max(0,deadline_at-?2) FROM runs WHERE id=?1",
+            params![id, now],
+            |r| r.get::<_, Option<i64>>(0),
+        )?
+        .map(i64::unsigned_abs))
 }

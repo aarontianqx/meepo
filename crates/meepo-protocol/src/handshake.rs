@@ -89,6 +89,7 @@ pub struct ReconcileParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconcileResult {
+    pub remaining_ms: BTreeMap<String, u64>,
     /// Runs the worker still owns and may keep executing.
     pub valid: Vec<String>,
     /// Runs the worker must abort: the server fenced or finished them.

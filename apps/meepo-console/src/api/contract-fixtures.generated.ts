@@ -333,7 +333,7 @@ export const fixtures = {
       "workerId": "w_6",
       "status": "completed",
       "dispatchEpoch": 1,
-      "ackedSeq": 3,
+      "ackedSeq": 4,
       "usage": {
         "inputTokens": 10,
         "outputTokens": 1
@@ -356,7 +356,7 @@ export const fixtures = {
     "workerId": "w_6",
     "status": "completed",
     "dispatchEpoch": 1,
-    "ackedSeq": 3,
+    "ackedSeq": 4,
     "usage": {
       "inputTokens": 10,
       "outputTokens": 1
@@ -479,7 +479,7 @@ export const fixtures = {
       "workerId": "w_6",
       "status": "completed",
       "dispatchEpoch": 1,
-      "ackedSeq": 3,
+      "ackedSeq": 4,
       "usage": {
         "inputTokens": 10,
         "outputTokens": 1
@@ -500,6 +500,26 @@ export const fixtures = {
         },
         {
           "seq": 2,
+          "type": "run_metric",
+          "payload": {
+            "measurement": {
+              "input": 10,
+              "output": 1,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "estimated": 0,
+              "window": 100000,
+              "after": null,
+              "degraded": false,
+              "elapsedMs": 0
+            },
+            "activity": "model"
+          },
+          "timestamp": 1000000,
+          "runId": "run_11"
+        },
+        {
+          "seq": 3,
           "type": "assistant_text",
           "payload": {
             "content": "the build is green"
@@ -508,7 +528,7 @@ export const fixtures = {
           "runId": "run_11"
         },
         {
-          "seq": 3,
+          "seq": 4,
           "type": "run_completed",
           "payload": {
             "usage": {

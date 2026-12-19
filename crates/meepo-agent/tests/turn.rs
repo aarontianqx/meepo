@@ -194,7 +194,7 @@ mod steering_and_retry {
     }
 
     #[tokio::test]
-    async fn a_stream_without_a_terminal_event_is_retried() {
+    async fn a_stream_with_visible_partial_text_is_not_retried() {
         let dir = tempfile::tempdir().unwrap();
         let model = Scripted::new(vec![
             vec![(0, ModelEvent::TextDelta("par".to_owned()))], // ends without Done
@@ -216,7 +216,10 @@ mod steering_and_retry {
                 }
             })
             .await;
-        assert_eq!((outcome, retried), (Outcome::Completed, 1));
+        assert_eq!(
+            (outcome, retried),
+            (Outcome::Failed("incomplete_stream".into()), 0)
+        );
     }
 }
 

@@ -31,6 +31,7 @@ pub async fn record(
     run_id: &str,
     epoch: u32,
     prepared: &PrepareResult,
+    current_memory_version: Option<String>,
     system_prompt: &str,
     tools: &[ToolSpec],
 ) {
@@ -38,6 +39,7 @@ pub async fn record(
         run_id: run_id.to_owned(),
         dispatch_epoch: epoch,
         snapshot: PromptSnapshot {
+            current_memory_version,
             base: prepared.base.clone(),
             memory_map: prepared.memory_map.clone(),
             system_prompt: system_prompt.to_owned(),

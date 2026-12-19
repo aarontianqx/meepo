@@ -50,6 +50,8 @@ pub struct PromptSnapshot {
     pub base: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_map: Option<MemoryMap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_memory_version: Option<String>,
     pub system_prompt: String,
     pub tools: Vec<ToolSummary>,
 }

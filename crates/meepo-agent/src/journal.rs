@@ -10,7 +10,14 @@ use serde::{Deserialize, Serialize};
 use crate::message::Message;
 
 /// Version written into every line; reading any other version is refused.
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Reported {
+    pub tokens: u64,
+    pub messages: usize,
+    pub identity: String,
+}
 
 /// A journal could not be read or written.
 #[derive(Debug, thiserror::Error)]
@@ -33,10 +40,12 @@ pub enum JournalError {
 enum Entry {
     Message {
         message: Message,
+        reported: Option<Reported>,
     },
-    /// Replaces everything so far with `summary` plus the last `kept` messages.
+
     Compaction {
-        summary: Message,
+        prefix: Vec<Message>,
+        degraded: bool,
         kept: usize,
     },
 }
@@ -49,11 +58,45 @@ struct Line {
 
 /// Handle for appending to one session's journal.
 pub struct Journal {
+    pub(crate) reported: Option<Reported>,
+    pub(crate) degraded: bool,
     file: File,
     entries: usize,
 }
 
 impl Journal {
+    /// Only a complete first line can prove this is a usable local generation.
+    pub fn current(path: &Path) -> Result<bool, JournalError> {
+        use std::io::{BufRead, BufReader};
+        #[derive(Deserialize)]
+        struct Header {
+            v: u32,
+        }
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        let mut first = Vec::new();
+        BufReader::new(file).read_until(b'\n', &mut first)?;
+        if first.last() != Some(&b'\n') {
+            return Ok(false);
+        }
+        let header: Header = serde_json::from_slice(&first)
+            .map_err(|source| JournalError::Corrupt { line: 1, source })?;
+        Ok(header.v == FORMAT_VERSION)
+    }
+    pub fn seed(path: &Path, messages: Vec<Message>, degraded: bool) -> Result<(), JournalError> {
+        let tmp = path.with_extension("rebuilding");
+        File::create(&tmp)?;
+        let (mut journal, _) = Self::open(&tmp)?;
+        journal.append_compaction(messages, 0, degraded)?;
+        journal.file.sync_all()?;
+        drop(journal);
+        std::fs::rename(tmp, path)?;
+        Ok(())
+    }
+
     /// Opens the journal at `path`, creating it when missing, and returns the conversation its
     /// entries describe.
     ///
@@ -65,10 +108,13 @@ impl Journal {
             .read(true)
             .append(true)
             .open(path)?;
-        let mut content = String::new();
-        file.read_to_string(&mut content)?;
+        let mut content = Vec::new();
+        file.read_to_end(&mut content)?;
 
-        let complete = content.rfind('\n').map_or(0, |last| last + 1);
+        let complete = content
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |last| last + 1);
         if complete < content.len() {
             tracing::warn!(path = %path.display(), "dropping a torn last journal line");
             file.set_len(complete as u64)?;
@@ -76,9 +122,14 @@ impl Journal {
 
         let mut messages = Vec::new();
         let mut entries = 0;
-        for (index, line) in content[..complete].lines().enumerate() {
+        let mut reported = None;
+        let mut degraded = false;
+        for (index, line) in content[..complete]
+            .split_inclusive(|b| *b == b'\n')
+            .enumerate()
+        {
             let parsed: Line =
-                serde_json::from_str(line).map_err(|source| JournalError::Corrupt {
+                serde_json::from_slice(line).map_err(|source| JournalError::Corrupt {
                     line: index + 1,
                     source,
                 })?;
@@ -88,10 +139,38 @@ impl Journal {
                     found: parsed.v,
                 });
             }
-            apply(&mut messages, parsed.entry);
+            match parsed.entry {
+                Entry::Message {
+                    message,
+                    reported: sample,
+                } => {
+                    if let Some(sample) = sample {
+                        reported = Some(sample);
+                    }
+                    messages.push(message);
+                }
+                Entry::Compaction {
+                    mut prefix,
+                    kept,
+                    degraded: lost,
+                } => {
+                    prefix.extend(messages.drain(messages.len().saturating_sub(kept)..));
+                    messages = prefix;
+                    reported = None;
+                    degraded |= lost;
+                }
+            }
             entries += 1;
         }
-        Ok((Journal { file, entries }, messages))
+        Ok((
+            Journal {
+                file,
+                entries,
+                reported,
+                degraded,
+            },
+            messages,
+        ))
     }
 
     /// Number of entries written so far; every emitted event carries it so callers can see that
@@ -102,21 +181,33 @@ impl Journal {
 
     /// Appends one message. Written synchronously, before any event announces it.
     pub fn append_message(&mut self, message: &Message) -> Result<(), JournalError> {
+        self.append_response(message, None)
+    }
+
+    pub(crate) fn append_response(
+        &mut self,
+        message: &Message,
+        reported: Option<Reported>,
+    ) -> Result<(), JournalError> {
         self.append(Entry::Message {
             message: message.clone(),
+            reported,
         })
     }
 
-    /// Records a compaction: `summary` replaces everything but the last `kept` messages.
-    pub fn append_compaction(
+    pub(crate) fn append_compaction(
         &mut self,
-        summary: &Message,
+        prefix: Vec<Message>,
         kept: usize,
+        degraded: bool,
     ) -> Result<(), JournalError> {
         self.append(Entry::Compaction {
-            summary: summary.clone(),
+            prefix,
             kept,
-        })
+            degraded,
+        })?;
+        self.degraded |= degraded;
+        Ok(())
     }
 
     fn append(&mut self, entry: Entry) -> Result<(), JournalError> {
@@ -130,17 +221,5 @@ impl Journal {
         self.file.write_all(line.as_bytes())?;
         self.entries += 1;
         Ok(())
-    }
-}
-
-fn apply(messages: &mut Vec<Message>, entry: Entry) {
-    match entry {
-        Entry::Message { message } => messages.push(message),
-        Entry::Compaction { summary, kept } => {
-            let tail = messages.split_off(messages.len().saturating_sub(kept));
-            messages.clear();
-            messages.push(summary);
-            messages.extend(tail);
-        }
     }
 }

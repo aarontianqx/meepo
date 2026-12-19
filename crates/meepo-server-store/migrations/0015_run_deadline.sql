@@ -1,0 +1,2 @@
+ALTER TABLE runs ADD COLUMN timeout_seconds INTEGER;
+ALTER TABLE runs ADD COLUMN deadline_at INTEGER;

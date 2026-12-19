@@ -74,7 +74,7 @@ pub struct Restored {
 /// Fills the journal at `path` from the transcript when it holds nothing yet. Fails with the
 /// server's own message, or `cancelled`.
 pub async fn restore(cold: &Restore<'_>, path: &Path) -> Result<Restored, String> {
-    if std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0) {
+    if Journal::current(path).map_err(|e| e.to_string())? {
         return Ok(Restored::default());
     }
     let held = cold.load().await?;
@@ -84,14 +84,11 @@ pub async fn restore(cold: &Restore<'_>, path: &Path) -> Result<Restored, String
         let carried = carried_over(cold.ledger, &messages).await;
         messages.insert(0, summary_note(&summary.text, carried.as_deref()));
     }
-    let (mut journal, _) = Journal::open(path).map_err(|error| error.to_string())?;
-    for message in &messages {
-        journal
-            .append_message(message)
-            .map_err(|error| error.to_string())?;
-    }
+    let count = messages.len();
+    Journal::seed(path, messages, held.summary.is_some_and(|s| s.degraded))
+        .map_err(|e| e.to_string())?;
     Ok(Restored {
-        messages: messages.len(),
+        messages: count,
         spent: held.spent,
     })
 }

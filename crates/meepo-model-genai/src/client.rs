@@ -93,6 +93,10 @@ impl GenaiClient {
 }
 
 impl ModelClient for GenaiClient {
+    fn identity(&self) -> String {
+        format!("{}:{}", self.protocol.name(), self.model)
+    }
+
     fn stream(&self, request: ModelRequest) -> mpsc::Receiver<ModelEvent> {
         let (tx, rx) = mpsc::channel(32);
         let (client, protocol, model) = (self.client.clone(), self.protocol, self.model.clone());
@@ -136,9 +140,9 @@ async fn drive(
                 ModelEvent::ReasoningDelta(chunk.content)
             }
             // Calls are assembled by genai and read once, from the final event.
+            Some(Ok(ChatStreamEvent::ToolCallChunk(_))) => ModelEvent::Progress,
             Some(Ok(
                 ChatStreamEvent::Start
-                | ChatStreamEvent::ToolCallChunk(_)
                 | ChatStreamEvent::ThoughtSignatureChunk(_)
                 | ChatStreamEvent::Heartbeat,
             )) => continue,

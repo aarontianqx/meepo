@@ -15,6 +15,20 @@ pub fn classify(outer: &Error) -> ModelError {
     let error = underlying(outer);
     if let Some(status) = error.status() {
         let code = status.as_u16();
+        let lower = reason.to_ascii_lowercase();
+        if matches!(code, 400 | 413 | 422)
+            && [
+                "context_length_exceeded",
+                "maximum context length",
+                "prompt is too long",
+                "input token count exceeds",
+                "context window exceeded",
+            ]
+            .iter()
+            .any(|s| lower.contains(s))
+        {
+            return ModelError::ContextOverflow;
+        }
         let transient = matches!(code, 408 | 425 | 429) || (500..600).contains(&code);
         return if transient {
             ModelError::Retryable {

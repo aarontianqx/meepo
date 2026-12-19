@@ -113,7 +113,12 @@ mod stale_epoch {
         .await;
         assert_eq!(
             stack.console.event_types(&run_id).await,
-            ["run_started", "assistant_text", "run_completed"]
+            [
+                "run_started",
+                "run_metric",
+                "assistant_text",
+                "run_completed"
+            ]
         );
         worker_a.stop().await;
         worker_b.stop().await;

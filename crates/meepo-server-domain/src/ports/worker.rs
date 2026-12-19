@@ -120,6 +120,7 @@ pub struct WorkerGrant {
 /// The server's verdict on a worker's reconcile report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reconciled {
+    pub remaining_ms: BTreeMap<String, u64>,
     pub valid: Vec<String>,
     pub invalid: Vec<String>,
     pub acked_through: BTreeMap<String, u64>,
@@ -128,6 +129,7 @@ pub struct Reconciled {
 /// A queued run just handed to a worker, with everything its dispatch needs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClaimedRun {
+    pub timeout_seconds: Option<u32>,
     pub run: Run,
     pub model: ModelConfig,
     /// Set when the run is a ticket attempt.
@@ -206,7 +208,7 @@ pub trait WorkerStore: Send + Sync {
         epoch: u32,
         events: Vec<SequencedEvent>,
         now: i64,
-    ) -> Result<u64, DomainError>;
+    ) -> Result<meepo_protocol::events::AppendResult, DomainError>;
 
     /// Fails with `Fenced` unless `worker_id` holds a running `run_id` at `epoch`.
     async fn run_gate(

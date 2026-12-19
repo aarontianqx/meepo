@@ -173,6 +173,9 @@ pub fn project_event(
     let Some(session_id) = run.session_id.as_deref() else {
         return Ok(());
     };
+    if matches!(event, CanonicalEvent::RunMetric { .. }) {
+        return Ok(());
+    }
     // The serialized form is `{"type": ..., <camelCase fields>}`: the type moves out, the rest
     // is the payload.
     let Value::Object(mut fields) = serde_json::to_value(event)? else {

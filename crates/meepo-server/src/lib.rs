@@ -46,6 +46,8 @@ pub struct Config {
     pub echo_tool: bool,
     /// Seconds between worker heartbeats; a run lease lasts three of them.
     pub heartbeat_sec: u32,
+    pub turn_timeout_seconds: Option<u32>,
+    pub ticket_timeout_seconds: u32,
     /// Where the Feishu OpenAPI lives; the real one when absent. Tests point it at a fake.
     pub feishu_base_url: Option<String>,
     /// How often the console's channels are read again; edits take effect within it.
@@ -98,7 +100,11 @@ pub async fn start_with_clock(
         ));
     }
     let readers = NonZeroUsize::MIN.saturating_add(3);
-    let store = Arc::new(SqliteStore::open(&config.db_path, readers, config.secret_key).await?);
+    let store = Arc::new(
+        SqliteStore::open(&config.db_path, readers, config.secret_key)
+            .await?
+            .with_timeouts(config.turn_timeout_seconds, config.ticket_timeout_seconds),
+    );
     let memory = Arc::new(MemoryService::new(store.clone(), clock.clone()));
     let schedules = Arc::new(ScheduleService::new(store.clone(), clock.clone()));
     let webhooks = Arc::new(WebhookService::new(store.clone(), clock.clone()));

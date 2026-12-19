@@ -239,7 +239,7 @@ At most one question per session is `open`: opening a question supersedes the pr
   - `usage?`: `{ inputTokens: integer, outputTokens: integer, costUsd?: number }` (present only when reported by the model provider).
   - `createdAt`, `startedAt?`, `completedAt?`.
 - **ToolReceipt** (`primary key (runId, idempotencyKey)`): The first result of a write-effect server tool call; a repeated key returns it instead of running the tool again. Kept with the run.
-- **RunEvent** (`primary key (runId, seq)`): Non-delta worker events (`run_started`, `tool_call`, `tool_result`, `assistant_text`, `context_note`, terminal events) persisted for ticket execution replay and lease-expiry tool inspection.
+- **RunEvent** (`primary key (runId, seq)`): Non-delta worker events (`run_started`, `tool_call`, `tool_result`, `assistant_text`, `context_note`, terminal events) persisted for ticket execution replay and lease-expiry tool inspection. Request accounting is retained by run, outside conversation history. A claim may carry a duration in seconds, converted to an absolute millisecond deadline on start.
 
 ### Extension selection and calls
 

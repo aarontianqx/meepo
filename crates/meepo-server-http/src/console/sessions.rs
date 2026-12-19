@@ -31,6 +31,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/sessions/{id}/stream-token", post(stream_token))
         .route("/api/runs/{id}", get(read_run))
         .route("/api/runs/{id}/events", get(run_events))
+        .route("/api/runs/{id}/activity", get(activity))
 }
 
 #[derive(Deserialize)]
@@ -190,4 +191,32 @@ async fn run_events(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<StoredEvent>>, ApiError> {
     Ok(Json(state.console.run_events(&who, &id).await?))
+}
+
+/// Only bounded diagnostics may cross this projection.
+#[derive(serde::Serialize, schemars::JsonSchema, serde::Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum RunActivity {
+    RunMetric {
+        activity: meepo_protocol::events::Activity,
+        measurement: meepo_protocol::events::Measurement,
+    },
+}
+
+async fn activity(
+    State(state): Shared,
+    Extension(who): Extension<Identity>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<RunActivity>>, ApiError> {
+    let events = state.console.run_events(&who, &id).await?;
+    Ok(Json(
+        events
+            .into_iter()
+            .filter_map(|e| serde_json::from_value(e.event).ok())
+            .collect(),
+    ))
 }

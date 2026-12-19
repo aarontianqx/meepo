@@ -473,14 +473,16 @@ mod events {
             f.store
                 .append_events("w1", &run.id, 1, batch.clone(), 3)
                 .await
-                .unwrap(),
+                .unwrap()
+                .acked_through,
             2
         );
         assert_eq!(
             f.store
                 .append_events("w1", &run.id, 1, batch, 4)
                 .await
-                .unwrap(),
+                .unwrap()
+                .acked_through,
             2,
             "duplicate"
         );
@@ -488,7 +490,8 @@ mod events {
             f.store
                 .append_events("w1", &run.id, 1, vec![completed(3)], 5)
                 .await
-                .unwrap(),
+                .unwrap()
+                .acked_through,
             3
         );
 
@@ -1111,5 +1114,62 @@ mod registry {
             (run.status, run.error_code.as_deref()),
             (RunStatus::Failed, Some("credentials_unreadable"))
         );
+    }
+}
+
+#[tokio::test]
+async fn dispatch_deadline_survives_replay_heartbeats_and_reconcile() {
+    for limit in [None, Some(2)] {
+        let mut f = fixture(true).await;
+        f.store = f.store.with_timeouts(limit, 7200);
+        enroll(&f, "w1", 1).await;
+        let id = post(&f, "task", 1).await.id;
+        assert_eq!(
+            f.store.claim_runs("w1", LEASE, 2).await.unwrap()[0].timeout_seconds,
+            limit
+        );
+        for now in [300, 1300] {
+            let ack = f
+                .store
+                .append_events("w1", &id, 1, vec![started("w1")], now)
+                .await
+                .unwrap();
+            assert_eq!(ack.remaining_ms, limit.map(|_| (2300 - now) as u64));
+            f.store
+                .heartbeat("w1", 1, std::slice::from_ref(&id), LEASE, now)
+                .await
+                .unwrap();
+        }
+        let report = ReconcileRun {
+            run_id: id.clone(),
+            dispatch_epoch: 1,
+        };
+        let verdict = f.store.reconcile("w1", &[report], &[], 2299).await.unwrap();
+        assert_eq!(verdict.remaining_ms.get(&id).copied(), limit.map(|_| 1));
+        if limit.is_some() {
+            assert!(f.store.run_gate("w1", &id, 1, 2300).await.is_err());
+            assert!(
+                f.store
+                    .append_events("w1", &id, 1, vec![completed(2)], 2300)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(f.store.expire_leases(2300).await.unwrap().len(), 1);
+            assert_eq!(
+                f.store.get_run(&id).await.unwrap().error_code.as_deref(),
+                Some("timeout")
+            );
+        } else {
+            for now in (30000..=7_230_000).step_by(30000) {
+                f.store
+                    .heartbeat("w1", 1, std::slice::from_ref(&id), LEASE, now)
+                    .await
+                    .unwrap();
+            }
+            f.store
+                .append_events("w1", &id, 1, vec![completed(2)], 7_230_001)
+                .await
+                .unwrap();
+        }
     }
 }

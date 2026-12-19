@@ -2,9 +2,28 @@
 
 use std::sync::Arc;
 
+use crate::live::Directory;
 use async_trait::async_trait;
+use meepo_agent::Usage;
 use meepo_agent::{AgentEvent, EventSink, Message, Part};
-use meepo_protocol::events::CanonicalEvent;
+use meepo_protocol::events::{Activity, CanonicalEvent, Measurement};
+use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
+
+pub fn metric(activity: Activity, usage: Usage, elapsed_ms: u64) -> CanonicalEvent {
+    CanonicalEvent::RunMetric {
+        activity,
+        measurement: Measurement {
+            input: usage.input,
+            output: usage.output,
+            cache_read: usage.cache_read,
+            cache_write: usage.cache_write,
+            elapsed_ms,
+            ..Default::default()
+        },
+    }
+}
+
 use meepo_protocol::limits::TOOL_PAYLOAD_BYTES;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -13,6 +32,10 @@ use crate::run_channel::RunChannel;
 
 /// Makes each announced message durable on the server before the loop goes on.
 pub struct ChannelSink {
+    pub pending: Option<CanonicalEvent>,
+    pub directory: Arc<Mutex<Directory>>,
+    pub version: Option<String>,
+    pub started: Instant,
     pub channel: Arc<RunChannel>,
     /// Cancelled when the server stops accepting this run's events.
     pub cancel: CancellationToken,
@@ -20,6 +43,13 @@ pub struct ChannelSink {
 
 #[async_trait]
 impl EventSink for ChannelSink {
+    fn input_recorded(&mut self) {
+        self.directory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .delivered(self.version.take());
+    }
+
     async fn emit(&mut self, event: AgentEvent) {
         match event {
             AgentEvent::TextDelta(text) => {
@@ -30,7 +60,21 @@ impl EventSink for ChannelSink {
             AgentEvent::ReasoningDelta(_) => return,
             _ => {}
         }
-        let events = canonical(event);
+        let measured = matches!(event, AgentEvent::Measured { .. });
+        let mut events = canonical(event);
+        for event in &mut events {
+            if let CanonicalEvent::RunMetric { measurement, .. } = event {
+                measurement.elapsed_ms = self.started.elapsed().as_millis() as u64;
+            }
+        }
+        // Put usage and the assistant's actions behind a single durability barrier.
+        if measured {
+            self.pending = events.pop();
+            return;
+        }
+        if let Some(metric) = self.pending.take() {
+            events.insert(0, metric)
+        }
         if events.is_empty() {
             return;
         }
@@ -60,13 +104,44 @@ fn canonical(event: AgentEvent) -> Vec<CanonicalEvent> {
             result: Value::String(joined_text(&parts)),
             is_error,
         }],
-        AgentEvent::Compacted { note, .. } => vec![CanonicalEvent::ContextNote {
-            content: message_text(&note),
-        }],
+        AgentEvent::Measured {
+            estimated,
+            window,
+            usage,
+        } => {
+            let mut event = metric(Activity::Model, usage, 0);
+            if let CanonicalEvent::RunMetric { measurement, .. } = &mut event {
+                measurement.estimated = Some(estimated);
+                measurement.window = Some(window);
+            }
+            vec![event]
+        }
+        AgentEvent::Compacted {
+            note,
+            before,
+            after,
+            degraded,
+            usage,
+            ..
+        } => {
+            let mut event = metric(Activity::Summary, usage, 0);
+            if let CanonicalEvent::RunMetric { measurement, .. } = &mut event {
+                measurement.estimated = Some(before);
+                measurement.after = Some(after);
+                measurement.degraded = degraded;
+            }
+            vec![
+                event,
+                CanonicalEvent::ContextNote {
+                    content: message_text(&note),
+                },
+            ]
+        }
+        AgentEvent::Retried => vec![metric(Activity::Retry, Usage::default(), 0)],
+        AgentEvent::Repeating => vec![metric(Activity::Repeating, Usage::default(), 0)],
         AgentEvent::ToolResult { .. }
         | AgentEvent::TextDelta(_)
-        | AgentEvent::ReasoningDelta(_)
-        | AgentEvent::Retried => vec![],
+        | AgentEvent::ReasoningDelta(_) => vec![],
     }
 }
 

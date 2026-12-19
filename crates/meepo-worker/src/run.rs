@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use meepo_agent::{Agent, Message, ModelClient, Outcome, Tool, Usage as ModelUsage};
+use meepo_agent::{Agent, ModelClient, Outcome, Tool, Usage as ModelUsage};
 use meepo_protocol::dispatch::{Attachment, DispatchTarget, RejectReason, RunDispatchParams};
 use meepo_protocol::events::{CanonicalEvent, Usage};
 use meepo_protocol::tool::ServerToolSpec;
@@ -99,12 +99,14 @@ impl RunHandle {
     /// Stops the run without reporting an outcome: the server already decided it.
     pub fn abort(&self) {
         self.silenced.store(true, Ordering::SeqCst);
+        self.channel.fenced.cancel();
         self.cancel.cancel();
     }
 }
 
 /// A dispatch that passed validation.
 pub struct AcceptedRun {
+    timeout_seconds: Option<u32>,
     pub handle: Arc<RunHandle>,
     task: Task,
     current_time: i64,
@@ -158,6 +160,16 @@ pub fn accept(
             (None, Some(ticket_id), task)
         }
     };
+    if matches!(
+        &task,
+        Task::Session {
+            reset_context: true,
+            ..
+        }
+    ) && let Some(id) = session_id.as_deref()
+    {
+        env.live.release(id);
+    }
     let snapshot = env.live.lease(session_id.as_deref());
     let extensions: Vec<_> = snapshot
         .generation
@@ -200,6 +212,7 @@ pub fn accept(
         steer: Mutex::new(Steer::Waiting(Vec::new())),
     });
     Ok(AcceptedRun {
+        timeout_seconds: dispatch.timeout_seconds,
         handle,
         task,
         current_time: dispatch.current_time,
@@ -236,10 +249,29 @@ pub async fn execute(env: &RunEnv, run: AcceptedRun) {
         session_id: handle.session_id.clone(),
         ticket_id: handle.ticket_id.clone(),
     };
-    if handle.channel.append(vec![started]).await.is_err() {
+    if handle.cancel.is_cancelled() {
         return;
     }
-    let terminal = turn(env, &run).await;
+    if let Some(seconds) = run.timeout_seconds {
+        handle
+            .channel
+            .tighten(tokio::time::Instant::now(), u64::from(seconds) * 1000);
+    }
+    let work = async {
+        handle.channel.append(vec![started]).await.ok()?;
+        Some(turn(env, &run).await)
+    };
+    tokio::pin!(work);
+    let terminal = tokio::select! {
+        biased;
+        ()=handle.channel.expired()=>{
+            handle.cancel.cancel();
+            // Let tools reap their processes and release file guards before releasing the slot.
+            let _=work.await;
+            failed("Run deadline exceeded".into(),"timeout")
+        }
+        result=&mut work=>match result {Some(event)=>event,None=>return}
+    };
     if handle.silenced.load(Ordering::SeqCst) || handle.channel.has_failed() {
         return;
     }
@@ -265,13 +297,20 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     }
     let (path, task_dir) = (place.journal, place.task_dir);
     let ledger = InstructionLedger::new(env.instruction_limits);
-    let prepared = tokio::select! {
+    let started = std::time::Instant::now();
+    let mut prepared = tokio::select! {
         () = handle.cancel.cancelled() => return failed("cancelled".to_owned(), "cancelled"),
         reply = prompt::prepare(&env.link, &handle.run_id, handle.epoch) => match reply {
             Ok(prepared) => prepared,
             Err(error) => return failed(error, "prompt"),
         },
     };
+    let (current_version, remind) = run
+        .snapshot
+        .directory
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .prepare(&mut prepared.memory_map);
     let mut rebuild_cost = ModelUsage::default();
     if matches!(run.task, Task::Session { .. }) {
         let cold = Restore {
@@ -285,9 +324,25 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             ledger: &ledger,
             cancel: &handle.cancel,
         };
-        match restore(&cold, &path).await {
+        match tokio::select! {
+            ()=handle.cancel.cancelled()=>return failed("cancelled".into(),"cancelled"),
+            result=restore(&cold,&path)=>result
+        } {
             Ok(restored) => {
                 rebuild_cost = restored.spent;
+                if rebuild_cost != ModelUsage::default()
+                    && handle
+                        .channel
+                        .append(vec![crate::sink::metric(
+                            meepo_protocol::events::Activity::Rebuild,
+                            rebuild_cost,
+                            started.elapsed().as_millis() as u64,
+                        )])
+                        .await
+                        .is_err()
+                {
+                    return failed("cancelled".into(), "cancelled");
+                }
                 if restored.messages > 0 {
                     tracing::info!(run = %handle.run_id, messages = restored.messages, "rebuilt the session's context from the transcript");
                 }
@@ -324,15 +379,18 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
         &catalog,
         run.contribution.as_deref(),
     );
-    prompt::record(
+    tokio::select! {
+        ()=handle.cancel.cancelled()=>return failed("cancelled".into(),"cancelled"),
+        ()=prompt::record(
         &env.link,
         &handle.run_id,
         handle.epoch,
         &prepared,
+        current_version.clone(),
         &system,
         &catalog,
-    )
-    .await;
+    )=>{}
+    }
     let resumed = Agent::resume(
         run.model.clone(),
         tools,
@@ -350,6 +408,10 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     ledger.restore(agent.messages());
     agent.set_carry_over(ledger.clone());
     let sink = ChannelSink {
+        pending: None,
+        started,
+        directory: run.snapshot.directory.clone(),
+        version: current_version,
         channel: handle.channel.clone(),
         cancel: handle.cancel.clone(),
     };
@@ -387,17 +449,25 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             &idempotency_key(ticket_id, *attempt),
         ),
     };
+    let text = if remind {
+        format!(
+            "<memory-update>The shared memory directory changed. Search memory for current entries when relevant.</memory-update>\n{text}"
+        )
+    } else {
+        text
+    };
     let input = frame(
         &text,
         run.current_time,
         &prepared.timezone,
         ledger.active_project_note().as_deref(),
     );
-    let first_new = agent.messages().len();
     let outcome = agent
         .run_turn_with_images(&input, images, handle.cancel.clone(), sink)
         .await;
-    let summary = final_text(&agent.messages()[first_new.min(agent.messages().len())..]);
+    let summary = agent
+        .final_answer()
+        .map(|text| text.chars().take(RESULT_SUMMARY_CHARS).collect());
     if matches!(run.task, Task::Ticket { .. }) {
         // An attempt never resumes: its journal has served.
         let _ = std::fs::remove_file(&path);
@@ -416,7 +486,14 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             }
         }
         Outcome::Cancelled => failed("cancelled".to_owned(), "cancelled"),
-        Outcome::Failed(reason) => failed(reason, "model_error"),
+        Outcome::Failed(reason) => {
+            let code = if reason.contains("context_exhausted") {
+                "context_exhausted"
+            } else {
+                "model_error"
+            };
+            failed(reason, code)
+        }
     }
 }
 
@@ -498,16 +575,6 @@ fn idempotency_key(ticket_id: &str, attempt: u32) -> String {
 
 /// The longest result summary a run reports.
 const RESULT_SUMMARY_CHARS: usize = 2_000;
-
-/// What the agent said last in the turn: its closing text, cut to the summary limit.
-fn final_text(turn: &[Message]) -> Option<String> {
-    let text = turn
-        .iter()
-        .rev()
-        .map(Message::assistant_text)
-        .find(|text| !text.trim().is_empty())?;
-    Some(text.chars().take(RESULT_SUMMARY_CHARS).collect())
-}
 
 /// Where a run's journal and working directory are.
 struct Place {

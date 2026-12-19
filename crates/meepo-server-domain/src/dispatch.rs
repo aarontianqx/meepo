@@ -15,6 +15,7 @@ pub fn build_dispatch(
     now: i64,
 ) -> Result<RunDispatchParams, DomainError> {
     let ClaimedRun {
+        timeout_seconds,
         run,
         model,
         ticket,
@@ -63,6 +64,6 @@ pub fn build_dispatch(
         system_prompt_contribution: None,
         model,
         server_tools,
-        timeout_seconds: None,
+        timeout_seconds,
     })
 }

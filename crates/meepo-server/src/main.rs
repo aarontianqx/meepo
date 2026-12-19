@@ -36,6 +36,8 @@ async fn main() -> Result<()> {
         .context("MEEPO_SECRET_KEY")?,
         echo_tool: false,
         heartbeat_sec: 15,
+        turn_timeout_seconds: seconds("MEEPO_TURN_TIMEOUT_SECONDS")?,
+        ticket_timeout_seconds: seconds("MEEPO_TICKET_TIMEOUT_SECONDS")?.unwrap_or(7200),
         feishu_rescan: Duration::from_secs(10),
         feishu_base_url: env("MEEPO_FEISHU_BASE_URL")
             .ok()
@@ -53,6 +55,17 @@ async fn main() -> Result<()> {
 /// A boolean switch: `1` or `true`.
 fn flag(name: &str) -> bool {
     matches!(env(name).as_deref(), Ok("1" | "true"))
+}
+
+fn seconds(name: &str) -> Result<Option<u32>> {
+    std::env::var_os(name)
+        .map(|v| {
+            v.to_string_lossy()
+                .parse::<std::num::NonZeroU32>()
+                .map(u32::from)
+                .with_context(|| format!("{name} must be a positive number of seconds"))
+        })
+        .transpose()
 }
 
 fn env(name: &str) -> Result<String, std::env::VarError> {
