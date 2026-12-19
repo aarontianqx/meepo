@@ -10,7 +10,7 @@ To prevent diluting the context window with redundant or overly detailed busines
    - `specs/architecture/`: Evergreen system-level designs. Keep up-to-date when architecture changes.
    - `specs/features/`: Evergreen functional domain behaviors. Keep up-to-date when features evolve.
    - `specs/testing/`: Evergreen catalog of end-to-end regression cases (what to verify on a real deployment after large changes, and the rules for adding cases). Unit-testable behavior does not belong there.
-   - `specs/proposals/`: Point-in-time ADRs (Architecture Decision Records), refactoring plans, and design drafts. May be outdated — do not blindly trust. Always verify against current code. Evergreen docs must not cite proposals; hoist durable rules into the relevant evergreen doc.
+   - `specs/proposals/`: Maintain `ROADMAP.md` for open work and keep only active designs or useful reference notes. Before retiring a proposal, verify delivery, move durable decisions and tests to their owners, and carry forward unresolved items per `specs/README.md`.
 
 Evergreen specs must remain self-contained and implementation-independent: specify logical schemas, endpoints, state machines, and limits directly (never substitute `"see crates/..."` for a contract), preserve design rationale, rewrite affected sections cleanly in place within the same task as any contract change (no patch postscripts, internal helper names, or migration numbers), and isolate stage limits under `Current Implementation Notes`. Write `AGENTS.md`, `README.md`, and evergreen `specs/` in English; `specs/proposals/` may be written in the developer's preferred language.
 

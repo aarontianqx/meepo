@@ -111,6 +111,12 @@ Read this before running or extending full-regression verification:
 
 1. [**Full-Regression Test Catalog**](testing/regression-catalog.md) — Admission rules for end-to-end cases, run modes and environment, the case list by area, and the change-to-cases impact map.
 
-### Historical Proposals (`specs/proposals/`)
+### Roadmap and proposal lifecycle
 
-Point-in-time design brainstorms, milestone trackers, and verification logs retained for historical context. They are never authoritative over `architecture/` or `features/`.
+Use the [roadmap](proposals/ROADMAP.md) to find confirmed work, open choices, deferred options and outstanding verification. Keep one entry per outcome with a stable identifier. Link a focused draft when alternatives or acceptance criteria need more space. A reusable reference may stay while it serves an ongoing decision.
+
+Before retiring or shortening a proposal:
+
+1. Check each decision, deferred item and acceptance criterion against the implementation, current specifications and available test evidence. Distinguish delivered behavior, missing behavior, and behavior awaiting verification. A completed migration alone proves none of its optional features.
+2. Move durable contracts and rationale into their owning specifications. Keep reproducible deployment cases in the regression catalog under its admission rules. Leave unresolved risks, alternatives and verification gaps on the roadmap, with a next decision or test.
+3. Remove superseded plans, rollout logs and duplicate explanations once their remaining content has an owner. Keep only the open portion of a partial design. Use Git history to recover original discussions. Update links and run the specification checks in the same change.

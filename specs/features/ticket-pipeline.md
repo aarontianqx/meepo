@@ -14,7 +14,8 @@ Agent tool / Console / HTTP / Webhook / Schedule
 ```
 
 - **No session affinity**: Any online, enrolled worker matching `space.requiredTags ∪ ticket.requiredTags` with a free slot may claim a pending ticket; pending tickets are claimed oldest first, so the first eligible worker that asks for work gets it.
-- **Clean context**: Tickets never inherit raw conversational chat logs; they receive only `{ title, objective, contextSummary? }` plus space memory tools (`memory_list`/`Search`/`Read`/`Write`/`Delete`) and workspace/MCP tools. Orchestration tools (`Cron*`, `ticket_create`) are withheld so tickets cannot spawn unbounded background work.
+- **Independent delegation**: A session can call `ticket_create` with a self-contained `objective`, optional `contextSummary` and optional worker `requiredTags`. Immediate creation returns a ticket ID and status. With `timing`, the tool registers a [schedule](triggers-and-scheduling.md). The originating turn can finish before the independent attempt runs. The receipt is a separate input to the origin session.
+- **Clean context**: The attempt receives the [ticket prompt](prompt-and-context.md#ticket-single-turn-prompt) without raw chat history. It has a fresh workspace and access to shared Space memory and eligible tools. Session-only orchestration and question tools are withheld, so a ticket cannot create further tickets or schedules. See [tool availability](../architecture/worker-data-plane.md#server-backed-tools).
 - **Fresh workspace per attempt**: Every dispatch increments `attempt` (`1..3`) and creates a brand-new `<dataDir>/tickets/<ticketId>/attempt-<attempt>` directory; prior attempt directories remain on disk untouched (no automatic cleanup).
 
 ## 2. Ticket State Machine
@@ -65,9 +66,9 @@ _Rationale: Distinguishes per-attempt execution keys (`<ticketId>-<attempt>`) fr
 
 - **Cancellation (`POST /api/tickets/:id/cancel`)**: Commits ticket `cancelled`, fences active runs as `failed(cancelled)`, and enqueues the origin receipt in one transaction before sending `run.abort` to assigned workers. Repeating cancel on an already-`cancelled` ticket is idempotent (returning the unchanged ticket and re-sending `run.abort`); cancelling a `completed` or `failed` ticket returns `409`. Session card `Stop` buttons in IM do **not** cancel independent tickets. Cancellation stops active subprocesses and prevents retries, but does not roll back external effects already performed.
 - **Per-attempt execution trace**: Non-delta events (`run_started`, `tool_call`, `tool_result`, `assistant_text`, `context_note`, terminal events) are persisted in `RunEvent` per `runId` and inspectable per attempt via `GET /api/tickets/:id/runs`.
-- **Origin session receipts**: When `originSessionId` is set, terminal transitions (`completed`, `failed`, `cancelled`) and `manual_review` transitions enqueue a deduplicated `TicketReceipt` (automatic retries back to `pending` stay silent so transient worker blips do not spam chat). `ReceiptService` delivers the summary receipt:
+- **Origin session receipts**: With `originSessionId`, transitions to `completed`, `failed`, `cancelled` or `manual_review` record a [receipt](../architecture/domain-model.md) and write the summary to the origin in the same transaction. Automatic retries to `pending` stay silent so transient failures do not generate chat noise.
   - If the origin session is **open** (`active` or `idle`): dispatches a `system_note` turn with `delivery: 'wait'` (waking the session agent to report or act on the outcome; queued behind active work if busy).
-  - If the origin session is **`closed`**: records a transcript-only note (`TxDeliverClosed`) without waking a runner or posting to IM.
+  - If the origin session is **`closed`**: records a transcript-only note without waking a runner or posting to IM.
 
 ## 5. Creation Entry Points and Controls
 
@@ -83,7 +84,4 @@ Webhook `Idempotency-Key` headers deduplicate **HTTP ticket creation requests** 
 
 ## 6. Current Implementation Notes
 
-- **Claim order**: A free worker takes pending tickets oldest-`pendingSince` first; the load-ratio preference among eligible workers is not implemented, so the worker whose dispatch tick comes first wins.
 - **Models**: A ticket whose space has no model (or whose provider credential cannot be read) stays `pending` instead of failing, so configuring the model later lets it run; the 24-hour `unclaimed` clock still applies.
-- **Receipts**: The origin-session receipt is written in the same database transaction as the ticket transition (a queued `system_note` turn, or a transcript-only note for a closed session), deduplicated per `(ticket, attempt, status)`; there is no separate receipt queue to recover.
-- **MCP**: The idempotency key reaches the prompt, `bash` and every MCP `callTool` request (`_meta.meepoIdempotencyKey`).

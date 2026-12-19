@@ -14,7 +14,7 @@ Each `MemoryEntry` is uniquely identified by `(spaceId, path)`:
 - **`content`**: UTF-8 Markdown body (`≤ 64 KiB` / `65,536` bytes).
 - **`revision`**: Strictly monotonic positive integer per `(spaceId, path)`.
 - **`pinned`**: `boolean` prioritizing the entry in directory map ordering and search ranking.
-- **`updatedAt`** & **`updatedBy`**: `{ kind: 'console', userId }` for Console edits, or `{ kind: 'agent', sessionId, authorId? }` for tool writes (`sessionId` carries `ticket:<ticketId>` on ticket runs; `authorId` is derived server-side from `Run.initiatorIds[0]` and omitted on machine turns — never trusted from tool parameters).
+- **`updatedAt`** & **`updatedBy`**: `{ kind: 'console', userId }` for Console edits, or `{ kind: 'agent', sessionId, authorId? }` for tool writes (`sessionId` carries `ticket:<ticketId>` on ticket runs; `authorId` is derived from the first user message of the executing run and omitted when absent — never trusted from tool parameters).
 
 Space capacity is capped at **500 active (non-deleted) entries** (`too_many_entries` on overflow).
 
@@ -32,13 +32,13 @@ _Rationale: Preserving monotonic revisions across delete-and-recreate prevents a
 
 ## 2. Deterministic Memory Map (Prompt Suffix)
 
-At cold start (`prompt.prepare`), the server builds a compact directory summary appended to the **end** of the system prompt — never injecting entry bodies:
+During `prompt.prepare` the server omits the map if there are no active entries. Otherwise it supplies a directory summary without entry bodies. The [prompt refresh rules](prompt-and-context.md#2-three-tier-refresh-timing) govern when the snapshot changes.
 
 1. Read up to `500` active entries ordered deterministically by `pinned DESC, path ASC`.
 2. Group entries by their first path segment (`dir = path.split('/')[0]`) in first-encounter order, counting entries per `dir` and collecting unique `keywords` in first-encounter order.
 3. Format one line per directory: `<dir>/ (<count>): <kw1>, <kw2>, ...` (up to `5` keywords).
-4. Stop adding lines once reaching **50 directories** or **`950` characters** of directory lines (keeping the block within ~`1,000` chars), appending `… and <N> more directories` when truncated (or `(empty)` when the space has zero entries).
-5. Prepend the staleness disclaimer instructing the agent to search/read via tools rather than answering from the snapshot alone.
+4. Stop adding lines once reaching **50 directories** or **`950` characters** of directory lines (keeping the block within ~`1,000` chars), appending `… and <N> more directories` when truncated.
+5. Join the lines with a single newline. The version is the first six bytes of the SHA-256 digest of the UTF-8 text, rendered as twelve lowercase hexadecimal digits. The worker prepends the version heading and a reminder to check the live tools.
 
 _Rationale: Appending a deterministic, directory-only map at the tail of the prompt gives the agent immediate awareness of what topics exist in the space while keeping warm-turn prompt prefixes stable and preventing answers based on stale inline text._
 

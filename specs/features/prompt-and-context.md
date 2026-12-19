@@ -23,34 +23,34 @@ When a session cold-starts (or a ticket starts), the worker calls `prompt.prepar
    - Optional repository hint (when `space.repoUrl` is non-empty): `Repository reference: <repoUrl>, branch <defaultBranch>. This is optional context; no repository is automatically cloned.`
    - Optional coding preset (when `space.promptPreset === 'coding'`): `Coding preset: before modifying repository code, create an isolated git worktree; keep changes scoped, validate them, and summarize results.`
    - Memory discipline: `Memory tools access the shared curated notebook. Search and read relevant entries before relying on stored knowledge; record durable facts with optimistic revision checks. Never put secrets in memory.`
-2. **Directory-level Memory Map**: Computed fresh from current space memory entries (`memory.map(spaceId)`) along with `memoryMapVersion`, a digest of the map text (not a clock), so an unchanged map renders byte-identically on every cold start.
+2. **Directory-level Memory Map**: The optional [directory summary](memory.md#2-deterministic-memory-map-prompt-suffix) has a content-derived version, so unchanged maps render byte-identically.
 
-### Stage 2: Worker Rendering (`renderPrompt`)
+### Stage 2: Worker Rendering
 
 The worker combines `prepared` with local host state in exact section order:
 
-1. **Prepared `base`** + isolated working directory (`Your isolated working directory is <workDir>.`) + orchestration rule:
-   - Sessions: `schedule_create/schedule_list/schedule_delete manage future wakeups of this session. ticket_create creates independent work with a self-contained objective. Your reply is delivered to this session's chat window automatically, including after a scheduled wakeup or a ticket receipt; do not send it through other tools (messaging CLIs, APIs) unless the user asks you to contact somewhere else.`
+1. **Prepared `base`** + isolated working directory (`Your isolated working directory is <workDir>.`) + delivery rule:
+   - Sessions: `Your reply is delivered to this session's chat window automatically; do not send it through other tools (messaging CLIs, APIs) unless the user asks you to contact somewhere else.`
      _Rationale: without this sentence, agents on hosts with messaging skills or CLIs re-send their answer through those tools, producing duplicate messages and slow turns._
-   - Tickets: `Complete the objective independently and summarize the outcome.`
-2. **Local skill index** (optional): Scans the worker's skills directory (`skillsDir`, a single directory with a leading `~` expanded; default `<dataDir>/skills`, never the personal `~/.agents` unless configured explicitly) with pi's skill loader (`<name>/SKILL.md`, standard validation, skills with `disable-model-invocation` omitted), sorted by name so the rendered bytes do not depend on filesystem order, and lists `- <name>: <description> (<path>)` (`≤ 1,500` chars of description each) with the instruction to read `SKILL.md` before invoking a skill.
-3. **Active tool catalog**: `Available tools:\n- <toolName>: <description>` covering local tools, the current Run’s visible extensions, memory tools, and (for sessions) scheduling/ticket tools.
-4. **Trailing Memory Map suffix**:
+   - Tickets: `You work on a background ticket: nobody is chatting with you. Your final message is recorded as the ticket's result, so end with a short summary of what you did and found.`
+2. **Local skill index** (optional): The [worker](../architecture/worker-data-plane.md) omits skills with `disable-model-invocation: true` and lists eligible skills in stable name and path order as `- <name>: <description> (<path>)`, with up to 1,500 description characters per skill and instructions to read the skill before use.
+3. **Active tool catalog**: `Available tools:\n- <toolName>: <description>` for the tools visible to this run, sorted by name. The optional dispatch contribution (`systemPromptContribution`) follows the catalog.
+4. **Trailing Memory Map suffix** (omitted for empty memory):
    ```text
    Memory Map (revision <memoryMapVersion>)
    This map is a snapshot from session start and may be incomplete. Memory tools always return current data — search first; do not answer from this map alone.
-   <rendered directory lines or "(empty)">
+   <rendered directory lines>
    ```
 
-The worker records the rendered prompt through `prompt.record` for audit. The server retains the latest snapshot on the session or ticket run, separately from transcript events.
+The worker records the rendered prompt through `prompt.record` on each turn for audit. The server retains the latest snapshot on the session or ticket run, separately from transcript events.
 
 ## 2. Three-Tier Refresh Timing
 
-| Context Layer                                                 | Refresh Cadence                                                       | Rationale                                                                                                                                                                                                                                                                                                                                 |
-| ------------------------------------------------------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Session identity, instructions, `promptPreset` & timezone** | **Frozen for session life** (only `/new` or a new session changes it) | Prevents persona/workflow drift mid-session and keeps the leading system-prompt prefix byte-identical; a later change of the space timezone must not rewrite how an existing conversation shows its times.                                                                                                                                |
-| **Host skills and `Memory Map`**                              | **Cold starts only** (new session, TTL eviction, restart, rebind)     | Preserves LLM prefix KV-cache hits across warm turns; placing `Memory Map` at the very end bounds cache churn. The system prompt is re-rendered on every cold start even when the conversation resumes from a journal; it is byte-identical to the previous one unless the space's memory map, skills, or tool catalog changed meanwhile. |
-| **Wall-clock time & full Memory entry bodies**                | **Live per turn / on-demand tool read**                               | Agent always knows exact elapsed time (`<current-time>`) and reads latest memory revisions without prompt edits.                                                                                                                                                                                                                          |
+| Context Layer                                                 | Refresh Cadence                                                       | Rationale                                                                                                                                                                                                  |
+| ------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Session identity, instructions, `promptPreset` & timezone** | **Frozen for session life** (only `/new` or a new session changes it) | Prevents persona/workflow drift mid-session and keeps the leading system-prompt prefix byte-identical; a later change of the space timezone must not rewrite how an existing conversation shows its times. |
+| **Host skills**                                               | **Cold starts**                                                       | Reuse the skill index until the session snapshot expires or is discarded.                                                                                                                                  |
+| **Wall-clock time, Memory Map and full entry bodies**         | **Live per turn / on-demand tool read**                               | Each run receives its time and a directory snapshot. Entry bodies are read on demand. The map comes last to keep earlier prompt sections stable.                                                           |
 
 ## 3. Turn and Ticket Input Framing
 
@@ -83,20 +83,16 @@ Before dispatching a session turn, the server formats source metadata into `prom
 - **Ticket receipt (`source.kind === 'system'`, `eventType = 'system_note'`)**:
   Summary receipt text enqueued when an originated ticket reaches a terminal or `manual_review` state.
 
-When multiple queued `wait` turns coalesce:
+When the server coalesces queued `wait` turns, it formats their inputs as `[queued message 1]\n...\n\n[queued message 2]\n...` in queue order.
 
-- Server-side offline queue flush formats items as `[queued message 1]\n...\n\n[queued message 2]\n...`.
-- Worker-side busy queue drain formats items as `[1/N] ...\n\n[2/N] ...`.
-
-Immediately before passing the turn to the model, `SessionManager` prepends `<current-time><ISO 8601 in the session timezone, with offset></current-time>`, then `<active-project root="<path>"/>` when the project the agent last worked in changed since it was last announced (and again after a compaction, whose summary may have dropped the earlier announcement), and appends per-image status lines (`[Image original: <path>]`, `[图片下载失败]`, or `[图片：当前模型不支持图像输入]`) alongside `ImageContent` attachments.
+Immediately before passing the turn to the model, the worker prepends `<current-time><ISO 8601 in the session timezone, with offset></current-time>`, then `<active-project root="<path>"/>` when the project the agent last worked in changed since it was last announced (and again after a compaction, whose summary may have dropped the earlier announcement), and appends per-image status lines (`[Image original: <path>]`, `[图片下载失败]`, or `[图片：当前模型不支持图像输入]`) alongside `ImageContent` attachments.
 
 ### Ticket Single-Turn Prompt
 
 Tickets receive no conversational transcript. Their single user message contains:
 
 ```text
-Current time: <ISO-8601>
-
+<current-time><ISO 8601 with offset></current-time>
 # Objective
 <ticket.objective>
 
@@ -126,7 +122,6 @@ When cold-starting a session runner without a journal, the worker fetches `sessi
 
 ## 5. Current Implementation Notes
 
-- Stage 1 renders every `base` block; the channel line names the session's channel (`console` for sessions opened through the API) and its window kind. The frozen identity (`{ base, timezone }`) and the latest rendered prompt are stored on the session record rather than as canonical events, because the server keeps no session-level event log yet. The space settings it reads (`description`, `instructions`, `timezone`, `promptPreset`, `repoUrl`, `defaultBranch`) are edited with `PATCH /api/spaces/:id`; an edit reaches sessions created afterwards only.
-- Stage 2 renders the isolated working directory, the delivery rule (the Cron and ticket sentences wait for those tools), the tool catalog sorted by name, and the dispatch's `systemPromptContribution` last; the skill index sits between the delivery rule and the tool catalog and is read when the session starts cold (see the worker data-plane spec). The worker records the prompt on every turn, not only on cold starts.
+- The server prepares the directory snapshot on each run, including warm turns. The server stores the frozen session identity and latest rendered prompt separately from transcript events. The channel line names the session’s channel (`console` for sessions opened through the API) and window kind.
 - Turn input carries `<current-time>` and `<active-project>`, with the time in the session's frozen timezone and its offset; commands run by `bash` get `TZ` set to the same zone. Speaker wrappers and quoted messages are produced for IM turns. An image read by the model is attached in a user message that follows the results of its step; status lines for images attached by IM sources arrive with those sources.
 - Sessions start from their journal, or, when it is missing or empty, from the transcript rebuild of section 4 (see the worker data-plane spec for what the rebuild keeps and where it differs from the live context). The prefix summary of step 1 is implemented, with the project-instruction carry-over for the entries it replaces; a summary is not kept when it would cover history the dispatching run's prompt carries. Ticket prompts follow section 3.

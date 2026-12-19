@@ -185,7 +185,7 @@ Keyed uniquely by `(spaceId, path)`:
   - `terminalReason?`: `'unclaimed' | 'error' | 'max_attempts' | 'abandoned' | 'cancelled'`.
   - `result?`: `{ summary: string }`.
   - `pendingSince` (start of current `pending` interval; governs 24h unclaimed timeout), `createdAt`, `updatedAt`, `completedAt?`.
-- **TicketReceipt**: Durable outbox record `{ runId (dedup key), sessionId, content, timestamp, delivered }` guaranteeing at-least-once delivery of terminal or `manual_review` notices back to `originSessionId`.
+- **TicketReceipt**: Durable deduplication record `{ ticketId, attempt, status, createdAt }`, unique on `(ticketId, attempt, status)`. The ticket transition, receipt and [origin note](../features/ticket-pipeline.md#4-cancellation-observability-and-origin-receipts) commit together. The key also covers a ticket that ends before its first run.
 
 ### BotPost
 
@@ -234,8 +234,8 @@ At most one question per session is `open`: opening a question supersedes the pr
 - **Run**:
   - `id`, `work` (`{ kind: 'ticket', ticketId }` | `{ kind: 'turn', turnRef: { sessionId, sourceId } }`), `attempt` (`1` for turns, `1..3` for tickets), `workerId?`.
   - `status`: `'queued' | 'dispatched' | 'running' | 'completed' | 'failed' | 'merged' | 'dropped'`.
-  - `dispatchEpoch` (`0` while queued; raised by one every time the run is handed to a worker, so a stale holder is fenced), `leaseExpiresAt?`, `terminalReason?` (`'worker_lost' | 'lease_lost' | 'dispatch_rejected' | 'no_model_configured' | 'interrupted' | 'cancelled' | 'error' | 'timeout' | ...`), `ackedSeq` (monotonic ACK watermark of durable events, starts at `0`).
-  - `initiatorIds` (`string[]`, all user `open_id`/`userId`s credited with initiating a single or merged turn; empty for machine turns), `mergedSourceIds` (`string[]`), `mergedIntoRunId?`.
+  - `dispatchEpoch` (`0` while queued; raised by one every time the run is handed to a worker, so a stale holder is fenced), `leaseExpiresAt?`, `terminalReason?` (`'worker_lost' | 'lease_lost' | 'dispatch_rejected' | 'no_model_configured' | 'interrupted' | 'aborted' | 'cancelled' | 'error' | 'timeout' | ...`), `ackedSeq` (monotonic ACK watermark of durable events, starts at `0`).
+  - `mergedIntoRunId?` identifies the surviving run of a merged input. The set of initiators for stopping a turn is derived from the distinct authors of user messages on the survivor and the runs merged into it. Tool attribution uses only the first user message on the executing run itself, if present.
   - `usage?`: `{ inputTokens: integer, outputTokens: integer, costUsd?: number }` (present only when reported by the model provider).
   - `createdAt`, `startedAt?`, `completedAt?`.
 - **ToolReceipt** (`primary key (runId, idempotencyKey)`): The first result of a write-effect server tool call; a repeated key returns it instead of running the tool again. Kept with the run.
@@ -249,13 +249,13 @@ At most one question per session is `open`: opening a question supersedes the pr
 
 ### Reliability Inboxes, Queues, and Retention Summary
 
-| Store / Artifact                               | Purpose                                                       | Retention Policy                                                             |
-| ---------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `SessionEvent` / `Run` / `Ticket` / `Question` | Authoritative audit and execution history                     | Permanent (no automatic server expiry)                                       |
-| `Run` in `queued`                              | The queue of session turns awaiting a worker (no secrets)     | Leaves `queued` when claimed, merged or fenced                               |
-| `InboundInbox`                                 | Raw normalized IM events persisted before domain processing   | Deleted once the message is handled; events older than **24 hours** dropped  |
-| `ProcessedMessages`                            | `(channelId, messageId)` durable IM deduplication ledger      | Swept after **7 days**                                                       |
-| `WebhookRequests`                              | `(spaceId, key)` idempotency ledger                           | Swept after **30 days**                                                      |
-| `RunCard`                                      | Crash-resilient outbound IM card projection of one run        | Marked complete once delivered and settled                                   |
-| Worker task directories                        | `<dataDir>/sessions/<id>`, `<dataDir>/tickets/<id>/attempt-N` | Never reclaimed automatically; session directory deleted on `session.closed` |
-| Worker media cache                             | `<sessionDir>/attachments/` downloaded files and images       | Deleted with the session directory                                           |
+| Store / Artifact                               | Purpose                                                       | Retention Policy                                                                                     |
+| ---------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `SessionEvent` / `Run` / `Ticket` / `Question` | Authoritative audit and execution history                     | Permanent (no automatic server expiry)                                                               |
+| `Run` in `queued`                              | The queue of session turns awaiting a worker (no secrets)     | Leaves `queued` when claimed, merged or fenced                                                       |
+| `InboundInbox`                                 | Raw normalized IM events persisted before domain processing   | Deleted once the message is handled; events older than **24 hours** dropped                          |
+| `ProcessedMessages`                            | `(channelId, messageId)` durable IM deduplication ledger      | Swept after **7 days**                                                                               |
+| `WebhookRequests`                              | `(spaceId, key)` idempotency ledger                           | Swept after **30 days**                                                                              |
+| `RunCard`                                      | Crash-resilient outbound IM card projection of one run        | Marked complete once delivered and settled                                                           |
+| Worker task directories                        | `<dataDir>/sessions/<id>`, `<dataDir>/tickets/<id>/attempt-N` | No age-based cleanup. See [workspace lifetime](worker-data-plane.md) for best-effort session removal |
+| Worker media cache                             | `<sessionDir>/attachments/` downloaded files and images       | Deleted with the session directory                                                                   |
