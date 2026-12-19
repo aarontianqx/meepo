@@ -18,6 +18,7 @@ pub struct Usage {
 pub enum Activity {
     Model,
     Summary,
+    SummaryRequest,
     Rebuild,
     Retry,
     Repeating,
@@ -35,6 +36,24 @@ pub struct Measurement {
     pub after: Option<u64>,
     pub degraded: bool,
     pub elapsed_ms: u64,
+}
+
+/// Correlation and accounting only. Child contents stay in local journals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildActivity {
+    pub agent_id: String,
+    pub execution_id: String,
+    pub profile: String,
+    pub instruction_seq: u64,
+    pub state: String,
+    pub queue_ms: u64,
+    pub elapsed_ms: u64,
+    pub tool_call_id: Option<String>,
+    pub tool_name: Option<String>,
+    pub args_digest: Option<String>,
+    pub activity: Option<Activity>,
+    pub measurement: Option<Measurement>,
 }
 
 /// A durable record of what happened in a run. Streaming deltas are not events.
@@ -65,6 +84,9 @@ pub enum CanonicalEvent {
         tool_call_id: String,
         result: Value,
         is_error: bool,
+    },
+    Subagent {
+        progress: ChildActivity,
     },
     RunMetric {
         activity: Activity,

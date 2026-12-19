@@ -1,7 +1,7 @@
 //! The runs this worker holds: acceptance, lookup by the server's notices, and shutdown.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use meepo_protocol::dispatch::{DispatchResult, RejectReason, RunDispatchParams};
@@ -15,6 +15,7 @@ use crate::run::{AcceptedRun, RunEnv, RunHandle, accept, execute, journal_path, 
 const FINISHED_REMEMBERED: usize = 32;
 
 pub struct Registry {
+    warnings: Arc<AtomicU32>,
     env: RunEnv,
     max_slots: u32,
     slots: Semaphore,
@@ -28,6 +29,7 @@ pub struct Registry {
 impl Registry {
     pub fn new(env: RunEnv, max_slots: u32) -> Arc<Registry> {
         Arc::new(Registry {
+            warnings: Default::default(),
             env,
             max_slots,
             slots: Semaphore::new(max_slots as usize),
@@ -63,6 +65,22 @@ impl Registry {
         }
     }
 
+    pub fn warnings(&self) -> u32 {
+        self.warnings.load(Ordering::Relaxed)
+    }
+
+    pub fn local_sessions(&self) -> Vec<String> {
+        // Keep the initial handshake bounded, even on a machine with years of history.
+        std::fs::read_dir(self.env.data_dir.join("sessions"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|id| id.len() <= 80 && crate::run::check_id(id, "session").is_ok())
+            .take(4096)
+            .collect()
+    }
     pub fn tighten(
         &self,
         sent: tokio::time::Instant,
@@ -82,6 +100,7 @@ impl Registry {
         &self,
         id: &str,
     ) -> impl std::future::Future<Output = tokio::sync::oneshot::Sender<()>> + Send + use<> {
+        let warnings = self.warnings.clone();
         let (done, rx) = tokio::sync::oneshot::channel();
         let prev = {
             let mut tails = self.tails.lock().unwrap_or_else(PoisonError::into_inner);
@@ -99,6 +118,7 @@ impl Registry {
                     .await
                     .is_err()
             {
+                warnings.fetch_add(1, Ordering::Relaxed);
                 tracing::warn!(
                     "Session directory still in use after grace period, keeping it reserved"
                 );
@@ -182,6 +202,10 @@ impl Registry {
 
     /// `session.close`: stops the session's runs and deletes its conversation and directory.
     pub fn close_session(&self, session_id: &str) {
+        if crate::run::check_id(session_id, "session").is_err() {
+            return;
+        }
+        let warnings = self.warnings.clone();
         for run in self
             .lock_runs()
             .values()
@@ -199,11 +223,13 @@ impl Registry {
                 let _generation = generation;
                 for result in [
                     std::fs::remove_file(journal_path(&root, &id)),
+                    std::fs::remove_dir_all(journal_path(&root, &id).with_extension("agents")),
                     std::fs::remove_dir_all(session_dir(&root, &id)),
                 ] {
                     if let Err(error) = result
                         && error.kind() != std::io::ErrorKind::NotFound
                     {
+                        warnings.fetch_add(1, Ordering::Relaxed);
                         tracing::warn!(%error,"session cleanup left residual files");
                     }
                 }

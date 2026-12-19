@@ -184,8 +184,9 @@ impl ExtensionStore for SqliteStore {
                 "SELECT event \
                  FROM run_events \
                  WHERE run_id=? \
-                 AND json_extract(event,'$.type')='tool_call' \
-                 AND json_extract(event,'$.toolCallId')=? \
+                 AND ((json_extract(event,'$.type')='tool_call' AND json_extract(event,'$.toolCallId')=?2)
+                   OR (json_extract(event,'$.type')='subagent' AND json_extract(event,'$.progress.state')='tool_call'
+                   AND json_extract(event,'$.progress.toolCallId')=?2))
                  LIMIT 2",
             )?;
             let mut rows = events.query(params![p.run_id, p.idempotency_key])?;
@@ -195,7 +196,12 @@ impl ExtensionStore for SqliteStore {
                 .transpose()?
                 .unwrap_or_default();
             let e: Value = serde_json::from_str(&event).unwrap_or_default();
-            if rows.next()?.is_some() || e["toolName"] != p.name || e["args"] != p.args {
+            use sha2::Digest;
+            let matches=if e["type"]=="subagent"{
+                let progress=&e["progress"];
+                progress["toolName"]==p.name && progress["argsDigest"]==format!("{:x}",sha2::Sha256::digest(p.args.to_string()))
+            }else{e["toolName"]==p.name && e["args"]==p.args};
+            if rows.next()?.is_some() || !matches {
                 return Err(DomainError::Validation(
                     "call does not match a unique acknowledged event".into(),
                 )

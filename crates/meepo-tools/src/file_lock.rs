@@ -20,11 +20,27 @@ pub(crate) struct FileGuard {
     guard: Option<OwnedMutexGuard<()>>,
 }
 
+// New files use the nearest existing canonical ancestor, just like existing aliases.
+pub fn key(path: &Path) -> PathBuf {
+    for parent in path.ancestors() {
+        if let Ok(base) = parent.canonicalize()
+            && let Ok(rest) = path.strip_prefix(parent)
+        {
+            return if rest.as_os_str().is_empty() {
+                base
+            } else {
+                base.join(rest)
+            };
+        }
+    }
+    path.into()
+}
+
 impl FileLocks {
     /// Waits until no other tool is changing `path`. Symlinks resolve first, so two names of one
     /// file share a lock.
     pub async fn lock(&self, path: &Path) -> FileGuard {
-        let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let key = key(path);
         let lock = {
             let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
             held.entry(key.clone()).or_default().clone()

@@ -388,6 +388,7 @@ export const fixtures = {
       "tags": [],
       "maxSlots": 4,
       "activeSlots": 0,
+      "cleanupWarnings": 0,
       "status": "online",
       "lastHeartbeatAt": 1000000,
       "version": "0.1.0"

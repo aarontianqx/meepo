@@ -176,7 +176,7 @@ mod summary_request {
         let summary = &requests[4];
         assert!(summary.system.contains("summarization assistant"));
         assert!(summary.tools.is_empty());
-        assert_eq!(summary.max_output, Some(224));
+        assert!(matches!(summary.max_output, Some(64..=224)));
         assert_eq!(summary.messages.len(), 1);
         let Message::User { parts } = &summary.messages[0] else {
             panic!()

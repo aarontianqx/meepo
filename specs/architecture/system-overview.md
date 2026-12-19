@@ -36,7 +36,7 @@ Schedule (at | cron) ──fires──► Ticket | Turn ──dispatched as─�
 - A **Space** is the sovereign tenant boundary owning configuration, memberships, channels, memory, sessions, tickets, and schedules.
 - A **Session** (`main` or `thread`) binds an IM window (or console session) to a persistent conversation transcript and a single worker. A **Turn** continues that session in place.
 - A **Ticket** is a self-contained asynchronous objective executed in a fresh neutral directory on any eligible worker.
-- A **Run** represents a single execution attempt of either a Turn or a Ticket, anchoring leases, sequenced stream events, and token usage.
+- A **Run** represents a single execution attempt of either a Turn or a Ticket, anchoring leases, sequenced stream events, and token usage. A session can also use [subagents](../features/subagents.md) within the same Run and workspace.
 
 ## 2. Architectural Invariants
 

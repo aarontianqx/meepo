@@ -82,6 +82,8 @@ pub struct ReconcileRun {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ReconcileParams {
+    #[serde(default)]
+    pub local_sessions: Vec<String>,
     pub active: Vec<ReconcileRun>,
     pub recently_finished: Vec<String>,
 }
@@ -89,6 +91,7 @@ pub struct ReconcileParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconcileResult {
+    pub retired_sessions: Vec<String>,
     pub remaining_ms: BTreeMap<String, u64>,
     /// Runs the worker still owns and may keep executing.
     pub valid: Vec<String>,
@@ -107,6 +110,8 @@ pub struct ReadyResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct HeartbeatParams {
+    #[serde(default)]
+    pub cleanup_warnings: u32,
     pub active_slots: u32,
     /// Every run this worker is executing; the server renews exactly these leases.
     pub active_run_ids: Vec<String>,

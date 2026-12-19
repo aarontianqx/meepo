@@ -24,6 +24,7 @@ function worker(overrides: Partial<WorkerNode>): WorkerNode {
     tags: [],
     maxSlots: 1,
     activeSlots: 0,
+    cleanupWarnings: 0,
     status: 'online',
     lastHeartbeatAt: NOW,
     version: '1',

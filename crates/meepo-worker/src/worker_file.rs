@@ -18,6 +18,10 @@ pub struct WorkerFile {
     pub data_dir: Option<PathBuf>,
     pub skills_dir: Option<PathBuf>,
     pub max_slots: Option<u32>,
+    pub max_subagents: Option<u32>,
+    #[serde(default)]
+    pub subagent_tools: Vec<String>,
+    pub max_model_requests: Option<u32>,
     pub tags: Option<Vec<String>>,
     pub session_ttl_ms: Option<u64>,
     pub project_instruction_file_bytes: Option<usize>,

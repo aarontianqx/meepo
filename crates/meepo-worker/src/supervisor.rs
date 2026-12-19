@@ -66,6 +66,13 @@ impl Worker {
         let worker_id = load_or_create_worker_id(&config.data_dir)?;
         let link = Arc::new(Link::new());
         let env = RunEnv {
+            subagent_tools: config.subagent_tools.clone(),
+            child_pool: (config.max_subagents > 0)
+                .then(|| meepo_agent::Pool::new(config.max_subagents as usize, 256)),
+            model_pool: meepo_agent::Pool::new(
+                config.max_model_requests.unwrap_or(config.max_slots) as usize,
+                2048,
+            ),
             worker_id: worker_id.clone(),
             link: link.clone(),
             models,
@@ -170,13 +177,21 @@ impl Worker {
     /// The handshake, then heartbeats until the connection closes.
     async fn serve(&self, peer: &Arc<Peer>, delay: &mut Duration) -> Result<(), ConnectionError> {
         let hello = peer.request::<Hello>(&self.hello_params()).await?;
+        let registry = self.registry.clone();
+        let local_sessions = tokio::task::spawn_blocking(move || registry.local_sessions())
+            .await
+            .unwrap_or_default();
         let reconcile = ReconcileParams {
+            local_sessions,
             active: self.registry.active(),
             recently_finished: self.registry.recently_finished(),
         };
         let sent = tokio::time::Instant::now();
         let verdict = peer.request::<Reconcile>(&reconcile).await?;
         self.registry.abort_runs(&verdict.invalid);
+        for id in verdict.retired_sessions {
+            self.registry.close_session(&id);
+        }
         self.registry.tighten(sent, verdict.remaining_ms);
         peer.request::<Ready>(&Empty {}).await?;
         self.link.connect(peer.clone());
@@ -191,6 +206,7 @@ impl Worker {
             }
             let params = HeartbeatParams {
                 active_slots: self.registry.active_slots(),
+                cleanup_warnings: self.registry.warnings(),
                 active_run_ids: self.registry.run_ids(),
             };
             match peer.request::<Heartbeat>(&params).await {

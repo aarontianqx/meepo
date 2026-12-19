@@ -23,6 +23,7 @@ mod settings;
 mod sink;
 mod skills;
 mod supervisor;
+mod team;
 mod turn_input;
 mod worker_file;
 

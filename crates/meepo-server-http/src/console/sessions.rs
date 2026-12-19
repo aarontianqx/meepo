@@ -201,6 +201,9 @@ async fn run_events(
     rename_all_fields = "camelCase"
 )]
 pub enum RunActivity {
+    Subagent {
+        progress: meepo_protocol::events::ChildActivity,
+    },
     RunMetric {
         activity: meepo_protocol::events::Activity,
         measurement: meepo_protocol::events::Measurement,

@@ -319,17 +319,28 @@ impl WorkerStore for SqliteStore {
         worker_id: &str,
         active: &[ReconcileRun],
         recently_finished: &[String],
+        local_sessions: &[String],
         now: i64,
     ) -> Result<Reconciled, DomainError> {
         let worker_id = worker_id.to_owned();
+        let local_sessions = local_sessions.to_vec();
         let (active, finished) = (active.to_vec(), recently_finished.to_vec());
         self.write(move |tx| {
             let mut outcome = Reconciled {
+                retired_sessions:Vec::new(),
                 remaining_ms: BTreeMap::new(),
                 valid: vec![],
                 invalid: vec![],
                 acked_through: BTreeMap::new(),
             };
+            // Only explicit closed/rebound sessions the worker actually ran can be reclaimed.
+            // A missing row or a never-started dispatch proves no ownership.
+            let mut retired=tx.prepare("SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.id=?1
+                AND (s.closed_at IS NOT NULL OR s.bound_worker_id<>?2)
+                AND EXISTS (SELECT 1 FROM runs WHERE session_id=s.id AND worker_id=?2 AND started_at IS NOT NULL))")?;
+            for id in local_sessions{
+                if retired.query_row(params![id,worker_id],|r|r.get::<_,bool>(0))?{outcome.retired_sessions.push(id)}
+            }
             let mut reported = HashSet::new();
             for report in &active {
                 reported.insert(report.run_id.clone());
@@ -380,6 +391,7 @@ impl WorkerStore for SqliteStore {
         &self,
         worker_id: &str,
         active_slots: u32,
+        cleanup_warnings: u32,
         run_ids: &[String],
         lease_ms: i64,
         now: i64,
@@ -388,8 +400,8 @@ impl WorkerStore for SqliteStore {
         let run_ids = run_ids.to_vec();
         self.write(move |tx| {
             tx.execute(
-                "UPDATE workers SET active_slots = ?2, last_seen_at = ?3 WHERE id = ?1",
-                params![worker_id, active_slots, now],
+                "UPDATE workers SET active_slots = ?2, last_seen_at = ?3, cleanup_warnings=?4 WHERE id = ?1",
+                params![worker_id, active_slots, now,cleanup_warnings],
             )?;
             for run_id in run_ids {
                 tx.execute(
@@ -437,7 +449,7 @@ impl WorkerStore for SqliteStore {
                             attempt_started(tx, ticket_id, now)?;
                         }
                     }
-                    CanonicalEvent::RunMetric {measurement:m,..} if [m.input,m.output,m.cache_read,m.cache_write].iter().any(|v|*v>0)=>{
+                    CanonicalEvent::RunMetric {measurement:m,..}|CanonicalEvent::Subagent{progress:meepo_protocol::events::ChildActivity{measurement:Some(m),..}} if [m.input,m.output,m.cache_read,m.cache_write].iter().any(|v|*v>0)=>{
                         tx.execute("UPDATE runs SET input_tokens=COALESCE(input_tokens,0)+?2, output_tokens=COALESCE(output_tokens,0)+?3 WHERE id=?1",params![run_id,int(m.input.saturating_add(m.cache_read).saturating_add(m.cache_write)),int(m.output)])?;
                     }
                     CanonicalEvent::RunCompleted { usage, result_summary } => {

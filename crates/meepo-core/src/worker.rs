@@ -22,6 +22,7 @@ pub struct WorkerNode {
     pub tags: Vec<String>,
     pub max_slots: u32,
     pub active_slots: u32,
+    pub cleanup_warnings: u32,
     pub status: WorkerStatus,
     pub last_heartbeat_at: i64,
     pub version: String,

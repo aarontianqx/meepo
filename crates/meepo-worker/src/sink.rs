@@ -56,7 +56,7 @@ impl EventSink for ChannelSink {
                 self.channel.delta(text);
                 return;
             }
-            // Reasoning stays on the worker until the console shows it (a later slice).
+            // Reasoning never crosses the worker boundary.
             AgentEvent::ReasoningDelta(_) => return,
             _ => {}
         }
@@ -88,7 +88,7 @@ impl EventSink for ChannelSink {
     }
 }
 
-fn canonical(event: AgentEvent) -> Vec<CanonicalEvent> {
+pub(crate) fn canonical(event: AgentEvent) -> Vec<CanonicalEvent> {
     match event {
         AgentEvent::Assistant { message, .. } => assistant_events(message),
         AgentEvent::ToolResult {
@@ -116,15 +116,21 @@ fn canonical(event: AgentEvent) -> Vec<CanonicalEvent> {
             }
             vec![event]
         }
+        AgentEvent::SummaryRequest { usage, degraded } => {
+            let mut event = metric(Activity::SummaryRequest, usage, 0);
+            if let CanonicalEvent::RunMetric { measurement, .. } = &mut event {
+                measurement.degraded = degraded;
+            }
+            vec![event]
+        }
         AgentEvent::Compacted {
             note,
             before,
             after,
             degraded,
-            usage,
             ..
         } => {
-            let mut event = metric(Activity::Summary, usage, 0);
+            let mut event = metric(Activity::Summary, Usage::default(), 0);
             if let CanonicalEvent::RunMetric { measurement, .. } = &mut event {
                 measurement.estimated = Some(before);
                 measurement.after = Some(after);
@@ -145,7 +151,7 @@ fn canonical(event: AgentEvent) -> Vec<CanonicalEvent> {
     }
 }
 
-// Reasoning parts stay worker-local until the console shows them (a later slice).
+// Reasoning and signatures stay in the private worker journal.
 fn assistant_events(message: Message) -> Vec<CanonicalEvent> {
     let Message::Assistant { parts, .. } = message else {
         return vec![];

@@ -61,6 +61,7 @@ impl InstructionLimits {
 /// itself ([`restore`](Self::restore)) so a cold start, a compaction or a reset never leaves it
 /// believing something was sent that is gone.
 pub struct InstructionLedger {
+    boundary: Option<PathBuf>,
     limits: InstructionLimits,
     state: Mutex<State>,
 }
@@ -108,9 +109,22 @@ impl State {
 }
 
 impl InstructionLedger {
+    pub fn confined(limits: InstructionLimits, root: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            boundary: Some(root),
+            limits,
+            state: Mutex::default(),
+        })
+    }
+    fn permits(&self, path: &Path) -> bool {
+        self.boundary
+            .as_ref()
+            .is_none_or(|root| path.canonicalize().is_ok_and(|p| p.starts_with(root)))
+    }
     /// An empty ledger that shows files within `limits`.
     pub fn new(limits: InstructionLimits) -> Arc<Self> {
         Arc::new(Self {
+            boundary: None,
             limits,
             state: Mutex::default(),
         })
@@ -187,6 +201,9 @@ impl InstructionLedger {
         let mut blocks = Vec::new();
         let mut full = false;
         for (dir, root) in directories {
+            if !self.permits(&dir.join(INSTRUCTIONS_FILE)) {
+                continue;
+            }
             state.touch_project(&root);
             let Some(InstructionFile {
                 file,
@@ -235,6 +252,9 @@ impl CarryOver for InstructionLedger {
             let cap = self.limits.file_bytes.min(remaining);
             if cap < MIN_CARRIED_BYTES {
                 break;
+            }
+            if !self.permits(&file) {
+                continue;
             }
             let Some(found) = read_instruction(file.clone(), &root, cap) else {
                 continue;

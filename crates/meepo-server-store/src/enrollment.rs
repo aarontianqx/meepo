@@ -252,7 +252,7 @@ impl EnrollmentStore for SqliteStore {
         let space_id = space_id.map(str::to_owned);
         self.read(move |conn| {
             let mut statement = conn.prepare(
-                "SELECT id, hostname, tags, max_slots, active_slots, last_seen_at, version \
+                "SELECT id, hostname, tags, max_slots, active_slots, last_seen_at, version,cleanup_warnings \
                  FROM workers ORDER BY hostname, id",
             )?;
             let rows = statement
@@ -280,7 +280,7 @@ impl EnrollmentStore for SqliteStore {
         self.read(move |conn| {
             let mut node = conn
                 .query_row(
-                    "SELECT id, hostname, tags, max_slots, active_slots, last_seen_at, version \
+                    "SELECT id, hostname, tags, max_slots, active_slots, last_seen_at, version,cleanup_warnings \
                      FROM workers WHERE id = ?1",
                     [&worker_id],
                     |row| node_from_row(row, now, offline_after_ms),
@@ -315,6 +315,7 @@ fn node_from_row(row: &Row, now: i64, offline_after_ms: i64) -> rusqlite::Result
         status,
         last_heartbeat_at: last_seen,
         version: row.get(6)?,
+        cleanup_warnings: row.get(7)?,
     })
 }
 

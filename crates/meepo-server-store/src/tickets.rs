@@ -235,6 +235,13 @@ impl TicketStore for SqliteStore {
                     .into());
                 }
                 _ => {
+                    let runs = unfinished_runs(tx, &ticket_id)?;
+                    for run in &runs {
+                        if crate::rows::deadline_passed(tx, run, now)? {
+                            fail_held_run(tx, run, "timeout", "Run deadline exceeded", now)?;
+                            return Ok((load_ticket(tx, &ticket_id)?, to_stop(tx, &ticket_id)?));
+                        }
+                    }
                     // The ticket moves first, so failing its runs does not look like a lost attempt.
                     let cancelled = finish(
                         tx,
@@ -244,7 +251,7 @@ impl TicketStore for SqliteStore {
                         None,
                         now,
                     )?;
-                    for run in unfinished_runs(tx, &ticket_id)? {
+                    for run in runs {
                         match run.status {
                             RunStatus::Queued => crate::rows::drop_run(tx, &run, now)?,
                             _ => fail_run(tx, &run, "cancelled", "the ticket was cancelled", now)?,
@@ -487,8 +494,7 @@ pub(crate) fn fail_held_run(
     message: &str,
     now: i64,
 ) -> Result<(), StoreError> {
-    let expired:bool=conn.query_row("SELECT deadline_at IS NOT NULL AND deadline_at<=?2 AND lease_expires_at>=deadline_at FROM runs WHERE id=?1",params![run.id,now],|r|r.get(0))?;
-    if expired {
+    if crate::rows::deadline_passed(conn, run, now)? {
         fail_run(conn, run, "timeout", "Run deadline exceeded", now)?;
         return attempt_timeout(conn, run, now);
     }

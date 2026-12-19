@@ -26,6 +26,9 @@ pub struct WorkerConfig {
     /// Name shown in the Console's worker list.
     pub hostname: String,
     pub max_slots: u32,
+    pub max_subagents: u32,
+    pub subagent_tools: Vec<String>,
+    pub max_model_requests: Option<u32>,
     pub tags: Vec<String>,
     /// First pause after a lost connection; doubles up to `reconnect_max`.
     pub reconnect_initial: Duration,
@@ -66,6 +69,9 @@ impl WorkerConfig {
             data_dir,
             hostname: "unknown-host".to_owned(),
             max_slots: 4,
+            max_subagents: 10,
+            subagent_tools: vec![],
+            max_model_requests: None,
             tags: vec![],
             reconnect_initial: Duration::from_millis(500),
             reconnect_max: Duration::from_secs(10),
@@ -126,6 +132,21 @@ impl WorkerConfig {
                 return Err(invalid("MEEPO_MAX_SLOTS", "must be 1 to 128"));
             }
             config.max_slots = slots;
+        }
+        config.subagent_tools = file.subagent_tools.clone();
+        config.max_subagents = number(env, "MEEPO_MAX_SUBAGENTS")?
+            .or(file.max_subagents)
+            .unwrap_or(10);
+        config.max_model_requests =
+            number(env, "MEEPO_MAX_MODEL_REQUESTS")?.or(file.max_model_requests);
+        if config.max_subagents > 1024 {
+            return Err(invalid("MEEPO_MAX_SUBAGENTS", "must be 0 to 1024"));
+        }
+        if config
+            .max_model_requests
+            .is_some_and(|n| !(1..=1024).contains(&n))
+        {
+            return Err(invalid("MEEPO_MAX_MODEL_REQUESTS", "must be 1 to 1024"));
         }
         if let Some(tags) = env("MEEPO_TAGS")
             .map(|list| list.split(',').map(str::trim).map(str::to_owned).collect())

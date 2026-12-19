@@ -49,10 +49,10 @@ pub const LEASE_HEARTBEATS: u32 = 3;
 pub const REQUEST_TIMEOUT_SECONDS: u64 = 30;
 
 /// Highest protocol version this build speaks.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// WebSocket subprotocol name of the worker channel.
-pub const SUBPROTOCOL: &str = "meepo.worker.v4";
+pub const SUBPROTOCOL: &str = "meepo.worker.v5";
 
 /// Path of the worker channel.
 pub const WORKER_CHANNEL_PATH: &str = "/ws/worker";

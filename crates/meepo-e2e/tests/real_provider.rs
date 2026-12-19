@@ -141,12 +141,14 @@ async fn a_turn_calls_a_server_tool_through_a_real_provider_protocol() {
         [
             "ask_user_question",
             "bash",
+            "close_agent",
             "echo",
             "edit",
             "fetch_url",
             "find",
             "grep",
             "im_send",
+            "list_agents",
             "ls",
             "memory_delete",
             "memory_list",
@@ -157,7 +159,10 @@ async fn a_turn_calls_a_server_tool_through_a_real_provider_protocol() {
             "schedule_create",
             "schedule_delete",
             "schedule_list",
+            "send_message",
+            "spawn_agent",
             "ticket_create",
+            "wait_agent",
             "write"
         ]
     );

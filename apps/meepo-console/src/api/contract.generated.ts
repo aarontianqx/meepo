@@ -2,7 +2,7 @@
 /**
  * Incremental accounting stays on the Run even if the caller stops it.
  */
-export type Activity = 'model' | 'summary' | 'rebuild' | 'retry' | 'repeating';
+export type Activity = 'model' | 'summary' | 'summary_request' | 'rebuild' | 'retry' | 'repeating';
 export type ChannelKind = 'feishu';
 /**
  * Who last wrote an entry.
@@ -49,11 +49,16 @@ export type RunWork =
 /**
  * Only bounded diagnostics may cross this projection.
  */
-export type RunActivity = {
-  activity: Activity;
-  measurement: Measurement;
-  type: 'run_metric';
-};
+export type RunActivity =
+  | {
+      progress: ChildActivity;
+      type: 'subagent';
+    }
+  | {
+      activity: Activity;
+      measurement: Measurement;
+      type: 'run_metric';
+    };
 export type ScheduleAction =
   | {
       contextSummary?: string | null;
@@ -159,6 +164,34 @@ export interface ChannelPatch {
    */
   type?: ChannelKind | null;
 }
+/**
+ * Correlation and accounting only. Child contents stay in local journals.
+ */
+export interface ChildActivity {
+  activity: Activity | null;
+  agentId: string;
+  argsDigest: string | null;
+  elapsedMs: number;
+  executionId: string;
+  instructionSeq: number;
+  measurement: Measurement | null;
+  profile: string;
+  queueMs: number;
+  state: string;
+  toolCallId: string | null;
+  toolName: string | null;
+}
+export interface Measurement {
+  after: number | null;
+  cacheRead: number;
+  cacheWrite: number;
+  degraded: boolean;
+  elapsedMs: number;
+  estimated: number | null;
+  input: number;
+  output: number;
+  window: number | null;
+}
 export interface DeleteMemoryResponse {
   deleted: boolean;
   revision: number;
@@ -237,17 +270,6 @@ export interface Me {
   displayName: string;
   isAdmin: boolean;
   userId: string;
-}
-export interface Measurement {
-  after: number | null;
-  cacheRead: number;
-  cacheWrite: number;
-  degraded: boolean;
-  elapsedMs: number;
-  estimated: number | null;
-  input: number;
-  output: number;
-  window: number | null;
 }
 /**
  * An entry without its body.
@@ -766,6 +788,7 @@ export interface TransferOwnerResponse {
  */
 export interface WorkerNode {
   activeSlots: number;
+  cleanupWarnings: number;
   hostname: string;
   id: string;
   lastHeartbeatAt: number;

@@ -44,7 +44,7 @@ impl RawWorker {
         }
         headers.insert(
             "Sec-WebSocket-Protocol",
-            HeaderValue::from_static("meepo.worker.v4"),
+            HeaderValue::from_static("meepo.worker.v5"),
         );
         let (socket, _) = connect_async(request).await?;
         Ok(RawWorker {
@@ -148,7 +148,7 @@ impl RawWorker {
 
     /// The whole handshake with nothing active.
     pub async fn greet(&mut self, worker_id: &str) {
-        self.hello(worker_id, (4, 4)).await.unwrap();
+        self.hello(worker_id, (5, 5)).await.unwrap();
         self.call(
             "run.reconcile",
             json!({"active": [], "recentlyFinished": []}),

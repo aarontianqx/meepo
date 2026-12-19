@@ -108,22 +108,27 @@ timeoutSeconds = 60
 # Authorization = "Bearer <private-token>"
 ```
 
-| Environment variable                                                                 | File key                                                       | Default             |
-| ------------------------------------------------------------------------------------ | -------------------------------------------------------------- | ------------------- |
-| `MEEPO_SERVER_URL` (required)                                                        | `serverUrl`                                                    | -                   |
-| `MEEPO_WORKER_TOKEN` (required)                                                      | `enrollmentToken`                                              | -                   |
-| `MEEPO_WORKER_DIR`                                                                   | `dataDir`                                                      | `meepo-worker-data` |
-| `MEEPO_SKILLS_DIR`                                                                   | `skillsDir` (a leading `~` is expanded)                        | `<dataDir>/skills`  |
-| `MEEPO_MAX_SLOTS` (`1-128`)                                                          | `maxSlots`                                                     | `4`                 |
-| `MEEPO_TAGS` (comma-separated)                                                       | `tags`                                                         | none                |
-| `MEEPO_SESSION_TTL_MS` (at least `1000`)                                             | `sessionTtlMs`                                                 | one hour            |
-| `MEEPO_THINKING_LEVEL` (`low`, `high`, `max`)                                        | `[modelDefaults] thinkingLevel`                                | the model's own     |
-| `MEEPO_PROJECT_INSTRUCTION_FILE_BYTES` / `_TOTAL_BYTES` (project `AGENTS.md` limits) | `projectInstructionFileBytes` / `projectInstructionTotalBytes` | `16384` / `32768`   |
+| Environment variable                                                                 | File key                                                                      | Default                    |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- | -------------------------- |
+| `MEEPO_SERVER_URL` (required)                                                        | `serverUrl`                                                                   | -                          |
+| `MEEPO_WORKER_TOKEN` (required)                                                      | `enrollmentToken`                                                             | -                          |
+| `MEEPO_WORKER_DIR`                                                                   | `dataDir`                                                                     | `meepo-worker-data`        |
+| `MEEPO_SKILLS_DIR`                                                                   | `skillsDir` (a leading `~` is expanded)                                       | `<dataDir>/skills`         |
+| `MEEPO_MAX_SLOTS` (`1-128`)                                                          | `maxSlots`                                                                    | `4`                        |
+| `MEEPO_MAX_SUBAGENTS` (0–1024)                                                       | `maxSubagents`                                                                | 10 (0 disables delegation) |
+| `MEEPO_MAX_MODEL_REQUESTS` (1–1024)                                                  | `maxModelRequests`                                                            | `maxSlots`                 |
+| File only                                                                            | `subagentTools` (array of extra extension names allowed for general children) | `[]`                       |
+| `MEEPO_TAGS` (comma-separated)                                                       | `tags`                                                                        | none                       |
+| `MEEPO_SESSION_TTL_MS` (at least `1000`)                                             | `sessionTtlMs`                                                                | one hour                   |
+| `MEEPO_THINKING_LEVEL` (`low`, `high`, `max`)                                        | `[modelDefaults] thinkingLevel`                                               | the model's own            |
+| `MEEPO_PROJECT_INSTRUCTION_FILE_BYTES` / `_TOTAL_BYTES` (project `AGENTS.md` limits) | `projectInstructionFileBytes` / `projectInstructionTotalBytes`                | `16384` / `32768`          |
 
 `MEEPO_MODEL=echo` swaps the model for a model-free echo, for smoke tests.
 
 - **Hot reload** applies changed tools to the next Run. Warm sessions retain their skill index and thinking defaults. Restart for identity, connection and directory changes.
 - **Local environment and retention**: Cold starts read skill frontmatter from the skills directory (default `<dataDir>/skills`, so personal `~/.agents` skills are not shared with chats unless you point it there). Task directories live at `<dataDir>/sessions/<sessionId>` and `<dataDir>/tickets/<ticketId>/attempt-N`; they are never reclaimed automatically, except that a session's directory (with its downloaded images under `attachments/`) is deleted when the session is closed. Each session's conversation journal (the exact context sent to the model, including reasoning) is appended under `<dataDir>/journals/<sessionId>.jsonl` and is not reclaimed automatically; keep it with the data directory when moving a worker. A session that moves to another worker, or whose journal is lost, continues with the context rebuilt from the server transcript. Oversized tool outputs are saved locally under `<taskDir>/.tool-output/` (`0600`) with a bounded preview sent to the model and server journal.
+
+Restart the Worker after changing these concurrency or delegation settings. General subagents can run shell commands with the Worker's permissions in the parent directory. Use a dedicated account or container for untrusted workloads. See [session subagents](specs/features/subagents.md).
 
 ## Optional tools
 

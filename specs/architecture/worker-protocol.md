@@ -1,10 +1,10 @@
 # Worker Protocol
 
-> **Scope**: Defines wire protocol version **4** of the `/ws/worker` channel between `meepo-worker` (client) and `meepo-server` — framing, handshake and reconciliation, request and notification contracts, durable event sequencing, fencing, leases, and payload bounds.
+> **Scope**: Defines wire protocol version **5** of the `/ws/worker` channel between `meepo-worker` (client) and `meepo-server` — framing, handshake and reconciliation, request and notification contracts, durable event sequencing, fencing, leases, and payload bounds.
 
 ## 1. Transport and Framing
 
-A worker keeps one outbound WebSocket to `/ws/worker` (`wss://` across untrusted networks) negotiated with the subprotocol `meepo.worker.v4`. The enrollment token travels in the upgrade request as `Authorization: Bearer <token>`; an upgrade without it is refused with HTTP 401. The server stores only the SHA-256 of the token.
+A worker keeps one outbound WebSocket to `/ws/worker` (`wss://` across untrusted networks) negotiated with the subprotocol `meepo.worker.v5`. The enrollment token travels in the upgrade request as `Authorization: Bearer <token>`; an upgrade without it is refused with HTTP 401. The server stores only the SHA-256 of the token.
 
 The channel is symmetric JSON-RPC 2.0 over text frames (one JSON object per frame, at most **1 MiB**). Either side may send requests and notifications; ids are integers or strings and unique per sender and connection.
 
@@ -37,7 +37,7 @@ Worker                                              Server
   │── worker.heartbeat (every heartbeatSec) ─────────►│ renew leases of the listed runs
 ```
 
-- **Version negotiation**: `worker.hello` carries `protocol: { min, max }`; the server answers with the version both speak or fails with `validation`. Version 4 is the only version.
+- **Version negotiation**: `worker.hello` carries `protocol: { min, max }`; the server answers with the version both speak or fails with `validation`. Version 5 is the only version.
 - **Token binding**: A token belongs permanently to the first `workerId` that uses it, and a `workerId` to one token. The server re-checks the token on **every** request, so revocation takes effect immediately and a revoked worker's socket is closed.
 - **One socket per worker**: A new `worker.hello` for a `workerId` replaces the older socket, which is closed; frames still arriving on it fail with `unauthorized`.
 - **Ready before dispatch**: The server sends no `run.dispatch` before `worker.ready`. _Rationale: the worker must first apply the reconciliation verdict, otherwise a dispatch could race with the abort of a run it still holds._
@@ -49,9 +49,9 @@ Worker                                              Server
 | Method               | Params                                                                                                                               | Result                                                                                                                              |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `worker.hello`       | `protocol{min,max}`, `workerId`, `hostname`, `os` (`darwin\|linux`), `arch`, `tags[]`, `capacity{maxSlots}`, `version`, `features[]` | `protocol`, `spaceIds[]`, `heartbeatSec`, `limits{frameBytes, eventsBatchMax, eventsBatchBytes, maxUnackedEvents, maxUnackedBytes}` |
-| `run.reconcile`      | `active[{runId, dispatchEpoch}]`, `recentlyFinished[]`                                                                               | `valid[]`, `invalid[]`, `ackedThrough{runId: seq}`, `remainingMs{runId: milliseconds}`                                              |
+| `run.reconcile`      | `active[{runId, dispatchEpoch}]`, `recentlyFinished[]`, `localSessions[]`                                                            | `retiredSessions[]`, `valid[]`, `invalid[]`, `ackedThrough{runId: seq}`, `remainingMs{runId: milliseconds}`                         |
 | `worker.ready`       | `{}`                                                                                                                                 | `{ accepted: true }`                                                                                                                |
-| `worker.heartbeat`   | `activeSlots`, `activeRunIds[]`                                                                                                      | `{}`                                                                                                                                |
+| `worker.heartbeat`   | `cleanupWarnings`, `activeSlots`, `activeRunIds[]`                                                                                   | `{}`                                                                                                                                |
 | `events.append`      | `runId`, `dispatchEpoch`, `events[{seq, event}]`                                                                                     | `{ ackedThrough, remainingMs? }`                                                                                                    |
 | `tool.call`          | `runId`, `dispatchEpoch`, `name`, `args`, `idempotencyKey`, `bindingId?`                                                             | `{ result }`                                                                                                                        |
 | `prompt.prepare`     | `runId`, `dispatchEpoch`                                                                                                             | `base`, `timezone`, `memoryMap?{text, version}`                                                                                     |
@@ -81,7 +81,8 @@ Both `prompt.*` requests need a `running` run under the caller's worker, epoch a
 
 - Lifecycle: `run_started { workerId, sessionId?, ticketId? }` (always first), and exactly one terminal event: `run_completed { resultSummary?, usage? }`, `run_failed { error, code? }`, `run_merged { mergedIntoRunId }` or `run_dropped`.
 - Content: `assistant_text { content }`, `tool_call { toolCallId, toolName, args }`, `tool_result { toolCallId, result, isError }`, `context_note { content }`.
-- Accounting uses `run_metric { activity, measurement }` with activity `model`, `summary`, `rebuild`, `retry` or `repeating`. Measurements include disjoint token counts `input`, `output`, `cacheRead`, `cacheWrite`, nullable `estimated`, `window`, `after` in tokens, a `degraded` flag and `elapsedMs` since execution began. They share canonical sequencing and never become conversation messages. The terminal total includes cached inputs once and replaces provisional totals. A missing report is unknown.
+- Accounting uses `run_metric { activity, measurement }` with activity `model`, `summary_request` (individual cost), `summary` (committed replacement), `rebuild`, `retry` or `repeating`. Measurements include disjoint token counts `input`, `output`, `cacheRead`, `cacheWrite`, nullable `estimated`, `window`, `after` in tokens, a `degraded` flag and `elapsedMs` since execution began. They share canonical sequencing and never become conversation messages. The terminal total includes cached inputs once and replaces provisional totals. A missing report is unknown.
+- A `subagent { progress }` record belongs to the parent Run and dispatch epoch. Required progress fields are `agentId`, `executionId`, `profile`, `instructionSeq`, `state`, `queueMs` and `elapsedMs`. Nullable fields are `toolCallId`, `toolName`, `argsDigest`, `activity` and `measurement`. States are `queued`, `running`, `tool_call`, `tool_result`, `tool_error`, `usage`, `completed`, `failed`, `cancelled` and `timeout`. Child tools require acknowledgement before execution. External calls match one acknowledged call by id, tool name and SHA-256 of serialized JSON arguments (lowercase hex). No child text, arguments or tool results appear in this progress record.
 
 `run.delta { runId, channel: text\|thinking\|tool, … }` streams fragments for live rendering. It is never acknowledged, never replayed and never stored: the canonical event that follows is the truth.
 
@@ -93,7 +94,7 @@ Both `prompt.*` requests need a `running` run under the caller's worker, epoch a
 4. **Server-originated failure**: When the server ends a run itself (`lease_lost`, `worker_lost`, `dispatch_rejected`, missing model), it appends a `run_failed` event after the last durable event, so the event log is complete without the worker.
 5. **Barrier**: The worker waits for the acknowledgment of every non-delta boundary before taking the next step: an `assistant_text` and its `tool_call`s are durable before any tool runs, and a `tool_result` is durable before the next model request. _Rationale: after a crash the server's log never lacks the fact that a tool was invoked, which recovery needs to decide what is safe to repeat._
 6. **Backpressure**: A worker stops starting new model and tool steps beyond 256 unacknowledged events or 1 MiB of them.
-7. **Reconnect**: On a new connection the worker keeps its runs, reports them in `run.reconcile`, aborts the ones the server declares `invalid`, and resends every event beyond `ackedThrough` after `worker.ready`. Duplicates are harmless by rule 1.
+7. **Reconnect**: On a new connection the worker keeps its runs, reports them in `run.reconcile`, aborts the ones the server declares `invalid`, and resends every event beyond `ackedThrough` after `worker.ready`. Duplicates are harmless by rule 1. Workers report up to 4,096 local session directory identifiers for cleanup reconciliation. Only previously executed sessions with explicit closure or a different current binding are returned for retirement. A missing row does not authorize deletion. The heartbeat carries a cumulative cleanup warning count since Worker start.
 
 ## 6. Server-Hosted Tools
 

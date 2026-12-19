@@ -69,6 +69,11 @@ export const ACTIVE_RUN: ReadonlySet<RunView['status']> = new Set([
 ]);
 
 const REASONS: Record<string, string> = {
+  timeout: 'Execution deadline reached',
+  model_first_packet_timeout: 'No initial response from the model',
+  model_stream_idle: 'Model stream stalled',
+  output_limit: 'Model output limit reached',
+  context_exhausted: 'Context window full',
   lease_lost: 'Worker connection lost mid-run; outcome unknown',
   worker_lost: 'Worker connection lost before the run started',
   interrupted: 'Interrupted',

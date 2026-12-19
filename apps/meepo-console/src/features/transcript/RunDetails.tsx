@@ -4,7 +4,7 @@ import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { useQuery } from '../../api/query';
 import { compactNumber } from '../../lib/format';
-import { ACTIVE_RUN } from '../../lib/status';
+import { ACTIVE_RUN, terminalReason } from '../../lib/status';
 
 import { UsageDetails } from './UsageDetails';
 
@@ -21,7 +21,8 @@ export function RunDetails({ runs }: { runs: RunView[] }): React.JSX.Element | n
   return (
     <details className='run-details' open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
-        Run details · {run.status} {run.terminalReason && ` · ${run.terminalReason}`}
+        Run details · {run.status}{' '}
+        {run.terminalReason && ` · ${terminalReason(run.terminalReason)}`}
         {run.usage &&
           ` · ${compactNumber(run.usage.inputTokens + run.usage.outputTokens)} tokens total`}
       </summary>

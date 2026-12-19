@@ -71,6 +71,7 @@ Every specification uses these terms with strict, non-overlapping meanings:
 | **Window**          | A concrete conversation address under a Channel (`{channelId}:{chatId}:{subId}`) — a private chat, a group main stream, or a group thread.                           |
 | **Session**         | Durable conversation container bound at most 1:1 (while active) to a Window, pinned to a single Worker (`main` or `thread` kind).                                    |
 | **Turn**            | One in-session execution unit (`turnRef = {sessionId, sourceId}`) continuing an existing Session's context on its bound Worker.                                      |
+| **Subagent**        | A session-local collaborator with a private journal whose execution belongs to the current parent Run.                                                               |
 | **Ticket**          | An independent, self-contained asynchronous work unit with an explicit objective, executed in a fresh neutral directory on any eligible Worker.                      |
 | **Schedule**        | Durable server-side trigger (`at` one-shot or `cron` recurring) whose firing atomically produces either a `Ticket` (`create_ticket`) or a `Turn` (`resume_session`). |
 | **Run**             | A single execution attempt of either a `Ticket` or a `Turn` on a Worker, owning lease state, sequenced stream events, token usage, and terminal status.              |
@@ -104,6 +105,7 @@ Read these to understand domain workflows, user-facing behavior, and state machi
 5. [**Triggers and Scheduling**](features/triggers-and-scheduling.md) — Unified `Schedule → Ticket | Turn | Run` execution model, cron/jitter/coalescing rules, and agent scheduling tools.
 6. [**Space Memory**](features/memory.md) — Entry constraints, tombstone-backed revisions, deterministic Memory Map injection, trigram search, and memory tools.
 7. [**Management Console**](features/console.md) — Administrative and observational UI capabilities, role matrix, live transcript viewing, mailbox injection, and manual review.
+8. [**Session Subagents**](features/subagents.md) — Delegation, profiles, execution limits and local recovery.
 
 ### Testing (`specs/testing/`)
 

@@ -1390,3 +1390,13 @@ mark {
 .run-sample span:last-child {
   margin-left: auto;
 }
+
+.child-run {
+  margin: 4px 0;
+  padding: 0 10px;
+  background: var(--surface-3);
+  border-radius: var(--radius);
+}
+.child-run summary {
+  padding: 7px 0;
+}

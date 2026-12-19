@@ -126,8 +126,7 @@ impl Message {
         }
     }
 
-    /// Rough size used for compaction decisions: a quarter of the bytes of text, call arguments
-    /// and reasoning, rounded up.
+    /// Estimate prose by bytes. Numeric logs and non-ASCII text often pack much less densely.
     pub fn approx_tokens(&self) -> u64 {
         let parts = match self {
             Message::User { parts }
@@ -137,9 +136,9 @@ impl Message {
         let bytes: usize = parts
             .iter()
             .map(|part| match part {
-                Part::Text { text } => text.len(),
-                Part::ToolCall { args, .. } => args.to_string().len(),
-                Part::Reasoning { text, .. } => text.as_ref().map_or(0, String::len),
+                Part::Text { text } => weighted_bytes(text),
+                Part::ToolCall { args, .. } => weighted_bytes(&args.to_string()),
+                Part::Reasoning { text, .. } => text.as_deref().map_or(0, weighted_bytes),
                 Part::Image { .. } => 0,
             })
             .sum();
@@ -149,4 +148,31 @@ impl Message {
             .count() as u64;
         bytes.div_ceil(4) as u64 + images * IMAGE_TOKENS
     }
+}
+
+// Digit runs are commonly split every three digits. Count their line breaks separately.
+// Taking the maximum keeps ordinary prose and identifiers on the byte estimate.
+fn weighted_bytes(text: &str) -> usize {
+    let mut digits = 0usize;
+    let mut tokens = 0;
+    for ch in text.chars() {
+        if ch.is_ascii_digit() {
+            if digits.is_multiple_of(3) {
+                tokens += 1
+            }
+            digits += 1;
+        } else {
+            digits = 0;
+            if ch == '\n' || !ch.is_ascii() {
+                tokens += 1
+            }
+        }
+    }
+    text.len().max(tokens * 4)
+}
+
+#[test]
+fn dense_numbered_output_counts_line_breaks_and_digit_groups() {
+    let log = "4096\n".repeat(2000);
+    assert_eq!(Message::user_text(&log).approx_tokens(), 6000);
 }

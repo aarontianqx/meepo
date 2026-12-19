@@ -20,6 +20,7 @@ const INHERITED_WARNING: &str = "[上下文已截断：本摘要继承了此前�
 
 /// What the summary of a transcript prefix is made with.
 pub struct Summarizer<'a> {
+    pub channel: Option<(&'a crate::run_channel::RunChannel, std::time::Instant)>,
     pub model: &'a dyn ModelClient,
     pub effort: Option<Effort>,
     /// Tokens: a chunk is at most a quarter of it, in bytes.
@@ -101,6 +102,21 @@ impl Summarizer<'_> {
             )
             .await;
             *spent += usage;
+            if let Some((channel, start)) = self.channel {
+                use meepo_protocol::events::{Activity, CanonicalEvent};
+                let mut event = crate::sink::metric(
+                    Activity::Rebuild,
+                    usage,
+                    start.elapsed().as_millis() as u64,
+                );
+                if let CanonicalEvent::RunMetric { measurement, .. } = &mut event {
+                    measurement.degraded = made.is_err();
+                }
+                if channel.append(vec![event]).await.is_err() {
+                    self.cancel.cancel();
+                    return Err(SummaryError::Cancelled);
+                }
+            }
             summary = Some(keep_ends(&made?, budget.min(SUMMARY_BYTES)));
         }
         summary.ok_or(SummaryError::Failed)
@@ -198,6 +214,7 @@ mod tests {
     ) -> Summary {
         let cancel = CancellationToken::new();
         let summarizer = Summarizer {
+            channel: None,
             model,
             effort: None,
             context_window,
@@ -273,6 +290,7 @@ mod tests {
     async fn cancelling_stops_the_summary() {
         let cancel = CancellationToken::new();
         let summarizer = Summarizer {
+            channel: None,
             model: &Hangs,
             effort: None,
             context_window: 8192,

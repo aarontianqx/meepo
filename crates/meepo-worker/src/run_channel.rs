@@ -190,3 +190,19 @@ fn acked_through_of(error: &RpcError) -> u64 {
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn reconnect_only_shortens_a_deadline_and_accounts_for_transit() {
+        let channel = RunChannel::new("run".into(), 1, Arc::new(Link::new()));
+        let start = tokio::time::Instant::now();
+        channel.tighten(start, 7200000);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        channel.tighten(start, 5000);
+        channel.tighten(tokio::time::Instant::now(), 7200000);
+        channel.expired().await;
+        assert_eq!(start.elapsed(), Duration::from_secs(5));
+    }
+}

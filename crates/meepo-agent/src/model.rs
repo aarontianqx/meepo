@@ -1,7 +1,7 @@
 //! The contract between the loop and a model provider.
 
 use std::ops::AddAssign;
-use std::sync::Arc;
+
 use std::time::Duration;
 
 use serde_json::Value;
@@ -109,7 +109,7 @@ pub trait ModelClient: Send + Sync {
     }
 
     /// A shared limit for model streams, never held between requests.
-    fn permits(&self) -> Option<Arc<tokio::sync::Semaphore>> {
+    fn permits(&self) -> Option<(crate::Pool, String)> {
         None
     }
 

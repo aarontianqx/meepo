@@ -50,6 +50,8 @@ const HISTORY_KINDS: [&str; 6] = [
 
 /// What a rebuild reads from and summarizes with.
 pub struct Restore<'a> {
+    pub channel: &'a crate::run_channel::RunChannel,
+    pub started: std::time::Instant,
     pub link: &'a Link,
     pub run_id: &'a str,
     pub epoch: u32,
@@ -207,6 +209,7 @@ impl Restore<'_> {
         let conversation = conversation_text(&replaced);
         held.dropped_markers.extend(marker_lines(&replaced));
         let summarizer = Summarizer {
+            channel: Some((self.channel, self.started)),
             model: self.model,
             effort: self.effort,
             context_window: self.context_window,

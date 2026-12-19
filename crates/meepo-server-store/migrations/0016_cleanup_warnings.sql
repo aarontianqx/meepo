@@ -1,0 +1,1 @@
+ALTER TABLE workers ADD COLUMN cleanup_warnings INTEGER NOT NULL DEFAULT 0;

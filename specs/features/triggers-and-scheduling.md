@@ -61,7 +61,8 @@ A session turn has a queued `Run` before dispatch. Each ticket attempt receives 
 | `running`                           | Reconciliation finds that the worker lost the started run          | `failed`     | `worker_lost`                                             |
 | `running`                           | Worker emits `run_completed`                                       | `completed`  | `usage` and `resultSummary` persisted                     |
 | `running`                           | Worker emits `run_failed` (model/tool error, timeout)              | `failed`     | `error`, `timeout`, `aborted`, or `interrupted`           |
-| `running`                           | Heartbeat lease expires (`TxExpire`)                               | `failed`     | `lease_lost`                                              |
+| `running`                           | Execution deadline reached                                         | `failed`     | `timeout`, no automatic retry                             |
+| `running`                           | Heartbeat lease expires before deadline (`TxExpire`)               | `failed`     | `lease_lost`                                              |
 | `queued` / `dispatched` / `running` | Session reset or close                                             | `failed`     | `interrupted`                                             |
 | `dispatched` / `running`            | Rebind of a main session away from the holding worker              | `failed`     | `interrupted`. Still-queued inputs move with the session  |
 | `queued` / `dispatched` / `running` | Session run aborted via Console or authorized card Stop            | `failed`     | `aborted`                                                 |

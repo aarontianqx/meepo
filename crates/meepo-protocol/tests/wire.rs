@@ -108,6 +108,7 @@ mod framing {
     fn encoders_produce_the_documented_shapes() {
         let id = RequestId::Number(3);
         let params = HeartbeatParams {
+            cleanup_warnings: 0,
             active_slots: 1,
             active_run_ids: vec!["r1".to_owned()],
         };
@@ -115,7 +116,7 @@ mod framing {
             serde_json::from_str(&encode_request::<Heartbeat>(&id, &params)).unwrap();
         assert_eq!(
             frame,
-            json!({"jsonrpc":"2.0","id":3,"method":"worker.heartbeat","params":{"activeSlots":1,"activeRunIds":["r1"]}})
+            json!({"jsonrpc":"2.0","id":3,"method":"worker.heartbeat","params":{"cleanupWarnings":0,"activeSlots":1,"activeRunIds":["r1"]}})
         );
         let delta = RunDelta {
             run_id: "r1".to_owned(),
@@ -220,7 +221,7 @@ mod golden {
     #[test]
     fn hello() {
         let params = serde_json::from_value::<HelloParams>(json!({
-            "protocol": {"min": 4, "max": 4}, "workerId": "w1", "hostname": "h", "os": "linux",
+            "protocol": {"min": 5, "max": 5}, "workerId": "w1", "hostname": "h", "os": "linux",
             "arch": "aarch64", "tags": ["gpu"], "capacity": {"maxSlots": 4}, "version": "0.1.0",
             "features": []
         }))

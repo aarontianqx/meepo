@@ -28,6 +28,9 @@ use crate::turn_input::{frame, ticket_prompt};
 
 /// What a run needs from the worker.
 pub struct RunEnv {
+    pub subagent_tools: Vec<String>,
+    pub child_pool: Option<meepo_agent::Pool>,
+    pub model_pool: meepo_agent::Pool,
     pub worker_id: String,
     pub link: Arc<Link>,
     pub models: Arc<dyn ModelProvider>,
@@ -187,7 +190,10 @@ pub fn accept(
         .map(|e| e.spec.name.clone())
         .chain(dispatch.server_tools.iter().map(|t| t.name.clone()))
     {
-        if meepo_protocol::tool::LOCAL.contains(&name.as_str()) || !names.insert(name.clone()) {
+        if meepo_protocol::tool::LOCAL.contains(&name.as_str())
+            || meepo_protocol::tool::COOPERATION.contains(&name.as_str())
+            || !names.insert(name.clone())
+        {
             return Err((RejectReason::Invalid, format!("duplicate tool {name}")));
         }
     }
@@ -196,6 +202,12 @@ pub fn accept(
         .models
         .client(&dispatch.model)
         .map_err(|reason| (RejectReason::Unsupported, reason))?;
+    let model: Arc<dyn ModelClient> = Arc::new(crate::team::Limited {
+        inner: model,
+        pool: env.model_pool.clone(),
+        owner: dispatch.run_id.clone(),
+        endpoint: dispatch.model.base_url.clone(),
+    });
     let channel = Arc::new(RunChannel::new(
         dispatch.run_id.clone(),
         dispatch.dispatch_epoch,
@@ -228,7 +240,7 @@ pub fn accept(
 }
 
 /// Ids become path components, so they are restricted to a safe alphabet.
-fn check_id(id: &str, what: &str) -> Result<(), (RejectReason, String)> {
+pub(crate) fn check_id(id: &str, what: &str) -> Result<(), (RejectReason, String)> {
     let safe = !id.is_empty()
         && id
             .chars()
@@ -266,6 +278,7 @@ pub async fn execute(env: &RunEnv, run: AcceptedRun) {
         biased;
         ()=handle.channel.expired()=>{
             handle.cancel.cancel();
+            if env.link.peer().is_none(){handle.channel.fenced.cancel();}
             // Let tools reap their processes and release file guards before releasing the slot.
             let _=work.await;
             failed("Run deadline exceeded".into(),"timeout")
@@ -285,7 +298,17 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     let handle = &run.handle;
     let place = place(&env.data_dir, &run.task);
     if place.fresh {
-        let _ = std::fs::remove_file(&place.journal);
+        if let Err(e) = std::fs::remove_file(&place.journal)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return failed(e.to_string(), "journal");
+        }
+        if matches!(run.task, Task::Session { .. })
+            && let Err(e) = std::fs::remove_dir_all(place.journal.with_extension("agents"))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return failed(e.to_string(), "agent_context");
+        }
     }
     if let Some(parent) = place.journal.parent()
         && let Err(error) = std::fs::create_dir_all(parent)
@@ -311,9 +334,11 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .prepare(&mut prepared.memory_map);
-    let mut rebuild_cost = ModelUsage::default();
+    let mut additional_usage = ModelUsage::default();
     if matches!(run.task, Task::Session { .. }) {
         let cold = Restore {
+            channel: &handle.channel,
+            started,
             link: &env.link,
             run_id: &handle.run_id,
             epoch: handle.epoch,
@@ -329,20 +354,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             result=restore(&cold,&path)=>result
         } {
             Ok(restored) => {
-                rebuild_cost = restored.spent;
-                if rebuild_cost != ModelUsage::default()
-                    && handle
-                        .channel
-                        .append(vec![crate::sink::metric(
-                            meepo_protocol::events::Activity::Rebuild,
-                            rebuild_cost,
-                            started.elapsed().as_millis() as u64,
-                        )])
-                        .await
-                        .is_err()
-                {
-                    return failed("cancelled".into(), "cancelled");
-                }
+                additional_usage = restored.spent;
                 if restored.messages > 0 {
                     tracing::info!(run = %handle.run_id, messages = restored.messages, "rebuilt the session's context from the transcript");
                 }
@@ -353,7 +365,47 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             Err(error) => return failed(error, "transcript"),
         }
     }
-    let mut tools = tools(env, run, &task_dir, &ledger, &prepared.timezone);
+    let files = meepo_tools::SharedFiles::default();
+    let mut tools = tools(env, run, &task_dir, &ledger, &prepared.timezone, &files);
+    let team = if let (Some(pool), Task::Session { .. }) = (&env.child_pool, &run.task) {
+        let root = path.with_extension("agents");
+        let ctx = crate::team::Context {
+            parent: handle.clone(),
+            root,
+            dir: task_dir.canonicalize().unwrap_or_else(|_| task_dir.clone()),
+            files,
+            model: run.model.clone(),
+            pool: pool.clone(),
+            window: run.context_window,
+            tuning: run.tuning,
+            image_input: run.image_input,
+            timezone: prepared.timezone.clone(),
+            limits: env.instruction_limits,
+            base: prepared.base.clone(),
+            inherited: tools
+                .iter()
+                .filter(|(name, _)| {
+                    matches!(name.as_str(), "web_search" | "fetch_url")
+                        || (env.subagent_tools.contains(name)
+                            && (run.extensions.iter().any(|e| e.spec.name == **name)
+                                || run
+                                    .server_tools
+                                    .iter()
+                                    .any(|e| e.binding.is_some() && e.name == **name)))
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        };
+        match crate::team::Team::open(ctx) {
+            Ok(team) => {
+                team.register(&mut tools);
+                Some(team)
+            }
+            Err(error) => return failed(error, "agent_context"),
+        }
+    } else {
+        None
+    };
     let discovery = if run.snapshot.settings.tool_discovery {
         let local = run.extensions.iter().map(|e| e.spec.name.clone());
         let remote = run
@@ -465,6 +517,9 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     let outcome = agent
         .run_turn_with_images(&input, images, handle.cancel.clone(), sink)
         .await;
+    if let Some(team) = team {
+        additional_usage += team.drain().await;
+    }
     let summary = agent
         .final_answer()
         .map(|text| text.chars().take(RESULT_SUMMARY_CHARS).collect());
@@ -475,7 +530,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     match outcome {
         Outcome::Completed => {
             let mut spent = agent.usage();
-            spent += rebuild_cost;
+            spent += additional_usage;
             CanonicalEvent::RunCompleted {
                 result_summary: summary,
                 usage: Some(Usage {
@@ -487,10 +542,13 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
         }
         Outcome::Cancelled => failed("cancelled".to_owned(), "cancelled"),
         Outcome::Failed(reason) => {
-            let code = if reason.contains("context_exhausted") {
-                "context_exhausted"
-            } else {
-                "model_error"
+            let code = match reason.as_str() {
+                "model_first_packet_timeout" => "model_first_packet_timeout",
+                "model_stream_idle" => "model_stream_idle",
+                "output_limit" => "output_limit",
+                "context_overflow" => "context_exhausted",
+                message if message.starts_with("context_exhausted") => "context_exhausted",
+                _ => "model_error",
             };
             failed(reason, code)
         }
@@ -512,6 +570,7 @@ fn tools(
     task_dir: &Path,
     ledger: &Arc<InstructionLedger>,
     timezone: &str,
+    files: &meepo_tools::SharedFiles,
 ) -> HashMap<String, Arc<dyn Tool>> {
     // Commands read the clock in the zone the model sees its times in.
     let mut command_env = vec![("TZ".to_owned(), timezone.to_owned())];
@@ -524,15 +583,16 @@ fn tools(
             idempotency_key(ticket_id, *attempt),
         ));
     }
-    let mut tools: HashMap<String, Arc<dyn Tool>> = local_tools(
-        &Workspace::new(task_dir.to_path_buf()),
-        command_env,
-        ledger,
-        run.image_input,
-    )
-    .into_iter()
-    .map(|tool| (tool.spec().name, tool))
-    .collect();
+    let workspace = Workspace::new(task_dir.to_path_buf());
+    let local = if env.child_pool.is_some() && matches!(run.task, Task::Session { .. }) {
+        files.tools(&workspace, command_env, ledger, run.image_input, false)
+    } else {
+        local_tools(&workspace, command_env, ledger, run.image_input)
+    };
+    let mut tools: HashMap<String, Arc<dyn Tool>> = local
+        .into_iter()
+        .map(|tool| (tool.spec().name, tool))
+        .collect();
     if !run.snapshot.settings.disable_fetch {
         tools.insert(
             "fetch_url".into(),

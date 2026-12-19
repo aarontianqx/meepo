@@ -18,11 +18,14 @@ pub(super) async fn request_model(
 ) -> Result<(Message, Usage, Stop), Outcome> {
     let mut retries = 0;
     loop {
-        let permit = if let Some(pool) = model.permits() {
+        let permit = if let Some((pool, owner)) = model.permits() {
+            let waiting = pool
+                .enqueue(&owner)
+                .ok_or_else(|| Outcome::Failed("model_queue_full".into()))?;
             Some(tokio::select! {
                 biased;
                 ()=cancel.cancelled()=>return Err(Outcome::Cancelled),
-                p=pool.acquire_owned()=>p.map_err(|_|Outcome::Cancelled)?,
+                p=waiting=>p.map_err(|_|Outcome::Cancelled)?,
             })
         } else {
             None

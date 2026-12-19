@@ -120,6 +120,7 @@ pub struct WorkerGrant {
 /// The server's verdict on a worker's reconcile report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reconciled {
+    pub retired_sessions: Vec<String>,
     pub remaining_ms: BTreeMap<String, u64>,
     pub valid: Vec<String>,
     pub invalid: Vec<String>,
@@ -187,6 +188,7 @@ pub trait WorkerStore: Send + Sync {
         worker_id: &str,
         active: &[ReconcileRun],
         recently_finished: &[String],
+        local_sessions: &[String],
         now: i64,
     ) -> Result<Reconciled, DomainError>;
 
@@ -195,6 +197,7 @@ pub trait WorkerStore: Send + Sync {
         &self,
         worker_id: &str,
         active_slots: u32,
+        cleanup_warnings: u32,
         run_ids: &[String],
         lease_ms: i64,
         now: i64,

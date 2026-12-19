@@ -126,6 +126,15 @@ Run these only when a change touches the IM adapter, routing, media, or card ren
 | IM-22 | In both windows send a solid-color PNG, ask for its color and request the unchanged original as a native picture.                                                                                                  | The color is correct and the downloaded image matches the original.                                                                                                                                                                                                  |
 | IM-23 | In a bound group, reply to an earlier file with an explicit bot mention and ask for a value found only in that file.                                                                                               | The bot reads the quoted file and answers in the addressed conversation.                                                                                                                                                                                             |
 
+### 3.7 Session Delegation (owner: [Session Subagents](../features/subagents.md))
+
+These cases check actual provider tool selection, local process lifetime and the IM renderer together.
+
+| ID   | Mode | Steps                                                                                                                                              | Pass criterion                                                                                                                                 |
+| ---- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| SA-1 | IM   | In a group thread ask two collaborators to create separate files. Follow up after a Worker restart, reusing one and requesting a read-only review. | Both changes are present, the original collaborator is recovered, each turn has one parent answer and the child totals reconcile with the Run. |
+| SA-2 | IM   | In a DM have a child run a delayed command, stop the parent while it waits, then check after the delay.                                            | The process exits, no delayed file appears, no late reply is sent and earlier session files remain.                                            |
+
 ## 4. Executing a Run
 
 1. Deploy the change under test to the environment in [§2](#2-run-modes-and-environment) and start both workers fresh.
@@ -139,6 +148,7 @@ Run these only when a change touches the IM adapter, routing, media, or card ren
 | Change touches                                                             | Run                          |
 | -------------------------------------------------------------------------- | ---------------------------- |
 | Runner lifecycle, journal, history rehydration, compaction, model factory  | 3.1, TP-1, TP-2              |
+| Parent and child collaboration, shared workspace and delegation profiles   | 3.7, CX-7, CX-8              |
 | System prompt assembly, memory map, turn framing                           | 3.1 (CX-1, CX-5), TL-3, TL-4 |
 | `/ws/worker` protocol, leases, reconciliation, dispatch queue              | 3.2, CX-3                    |
 | Rebind, session close, `/new`, worker binding                              | 3.3, CX-2                    |

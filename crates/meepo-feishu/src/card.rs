@@ -225,7 +225,22 @@ fn failure_notice(code: Option<&str>, error: &str) -> String {
         }
         Some("interrupted") => "> ⚠️ 任务失败：本次执行已中断。".to_owned(),
         Some("cancelled") => "> ⚠️ 任务失败：任务已取消。".to_owned(),
-        Some("error") => format!("> ⚠️ 任务失败：{}", model_failure_text(error)),
+        Some("timeout") => {
+            "> ⚠️ 已到本次任务时限，执行已停止。请先核实已发生的操作，再继续未完成的部分。"
+                .to_owned()
+        }
+        Some("model_first_packet_timeout") => "> ⚠️ 等待模型首次响应超时，请稍后重试。".to_owned(),
+        Some("model_stream_idle") => {
+            "> ⚠️ 模型响应停滞，内容可能不完整。请核实进度后继续。".to_owned()
+        }
+        Some("context_exhausted") => {
+            "> ⚠️ 当前上下文已满。请缩小附件、拆分任务或新开会话。".to_owned()
+        }
+        Some("output_limit") => "> ⚠️ 达到模型输出上限，请分段继续。".to_owned(),
+        Some("agent_context" | "journal" | "workspace" | "transcript" | "prompt") => {
+            "> ⚠️ 无法准备本次任务，请联系管理员检查运行记录。".to_owned()
+        }
+        Some("model_error" | "error") => format!("> ⚠️ 任务失败：{}", model_failure_text(error)),
         _ => format!("> ⚠️ 任务失败：{error}"),
     }
 }

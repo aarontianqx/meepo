@@ -53,6 +53,11 @@ export function WorkerRow({
           </span>
           <span className='faint'>·</span>
           <span>v{worker.version}</span>
+          {worker.cleanupWarnings > 0 ? (
+            <span className='text-danger'>
+              {worker.cleanupWarnings} cleanup warnings since restart
+            </span>
+          ) : null}
           {known.length > 0 || hidden > 0 ? (
             <>
               <span className='faint'>·</span>

@@ -68,7 +68,10 @@ pub enum AgentEvent {
         before: u64,
         after: u64,
         degraded: bool,
+    },
+    SummaryRequest {
         usage: Usage,
+        degraded: bool,
     },
     Measured {
         estimated: u64,
@@ -85,6 +88,7 @@ pub enum AgentEvent {
 #[async_trait]
 pub trait EventSink: Send {
     fn input_recorded(&mut self) {}
+    fn steer_recorded(&mut self) {}
     async fn emit(&mut self, event: AgentEvent);
 }
 
@@ -239,6 +243,7 @@ impl Agent {
                 if let Err(error) = self.pin(Message::user_text(&steering)) {
                     return journal_failure(error);
                 }
+                sink.steer_recorded();
             }
             if cancel.is_cancelled() {
                 return Outcome::Cancelled;
@@ -344,11 +349,33 @@ impl Agent {
         sink: &mut impl EventSink,
     ) -> Result<(), JournalError> {
         let tool_cancel = cancel.child_token();
-        let running = calls.iter().map(|(id, name, args)| {
+        let keys: Vec<_> = calls
+            .iter()
+            .map(|(_, name, args)| {
+                self.tools
+                    .get(name)
+                    .map(|t| t.exclusive(args))
+                    .unwrap_or_default()
+            })
+            .collect();
+        let mut counts = std::collections::HashMap::new();
+        for key in keys.iter().flatten() {
+            *counts.entry(key).or_insert(0usize) += 1;
+        }
+        let running = calls.iter().zip(&keys).map(|((id, name, args), keys)| {
+            let conflict = keys
+                .iter()
+                .any(|k| counts.get(k).is_some_and(|count| *count > 1));
             let tool = self.tools.get(name).cloned();
             let (id, args, cancel) = (id.clone(), args.clone(), tool_cancel.clone());
             async move {
                 match tool {
+                    Some(_) if conflict => ToolOutput {
+                        text: "Conflicting operations on one agent. Issue them in separate steps."
+                            .into(),
+                        is_error: true,
+                        ..Default::default()
+                    },
                     Some(tool) => tool.call(&id, args, cancel).await,
                     None => ToolOutput {
                         text: "unknown tool".to_owned(),

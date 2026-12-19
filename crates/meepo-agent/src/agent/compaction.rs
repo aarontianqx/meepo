@@ -214,7 +214,6 @@ impl Agent {
         if chunks.is_empty() {
             return Ok(());
         }
-        let mut spent = Usage::default();
         let mut summary = None;
         for chunk in &chunks {
             let (result, usage) = request_summary(
@@ -226,8 +225,17 @@ impl Agent {
                 cancel,
             )
             .await;
-            spent += usage;
             self.usage += usage;
+            if !matches!(result, Summary::Cancelled) {
+                sink.emit(AgentEvent::SummaryRequest {
+                    usage,
+                    degraded: matches!(result, Summary::Failed),
+                })
+                .await;
+            }
+            if cancel.is_cancelled() {
+                return Err(Outcome::Cancelled);
+            }
             match result {
                 Summary::Cancelled => return Err(Outcome::Cancelled),
                 Summary::Text(text) => summary = Some(text),
@@ -297,7 +305,6 @@ impl Agent {
             before,
             after,
             degraded,
-            usage: spent,
         })
         .await;
         Ok(())
@@ -373,13 +380,15 @@ async fn request_summary(
         effort,
         max_output: Some((window / 5).clamp(1, 8192) as u32),
     };
-    if count(&request.messages)
-        + (request.system.len() / 4) as u64
-        + u64::from(request.max_output.unwrap_or(0))
-        > window
-    {
+    let available = window
+        .saturating_sub(window / 20 + count(&request.messages) + (request.system.len() / 4) as u64);
+    if available < 64 {
         return (Summary::Failed, Usage::default());
     }
+    let mut request = request;
+    request.max_output = request
+        .max_output
+        .map(|n| u64::from(n).min(available) as u32);
     let (message, usage, stop) = match request_model(model, &request, cancel, &mut Silent).await {
         Ok(response) => response,
         Err(Outcome::Cancelled) => return (Summary::Cancelled, Usage::default()),

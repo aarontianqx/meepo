@@ -31,6 +31,8 @@ pub enum JournalError {
     },
     #[error("journal line {line} has unsupported format version {found}")]
     UnsupportedVersion { line: usize, found: u32 },
+    #[error("journal line {line} references a missing history boundary")]
+    InvalidBoundary { line: usize },
     #[error("journal entry cannot be encoded: {0}")]
     Encode(serde_json::Error),
 }
@@ -145,7 +147,12 @@ impl Journal {
                     reported: sample,
                 } => {
                     if let Some(sample) = sample {
+                        if sample.messages != messages.len() + 1 {
+                            return Err(JournalError::InvalidBoundary { line: index + 1 });
+                        }
                         reported = Some(sample);
+                    } else if matches!(&message, Message::Assistant { .. }) {
+                        reported = None;
                     }
                     messages.push(message);
                 }
@@ -154,7 +161,10 @@ impl Journal {
                     kept,
                     degraded: lost,
                 } => {
-                    prefix.extend(messages.drain(messages.len().saturating_sub(kept)..));
+                    let Some(cut) = messages.len().checked_sub(kept) else {
+                        return Err(JournalError::InvalidBoundary { line: index + 1 });
+                    };
+                    prefix.extend(messages.drain(cut..));
                     messages = prefix;
                     reported = None;
                     degraded |= lost;

@@ -612,7 +612,7 @@ mod leases_and_reconcile {
         let run = post(&f, "hi", 1).await;
         claim_one(&f, "w1", 2).await;
         f.store
-            .heartbeat("w1", 1, std::slice::from_ref(&run.id), LEASE, 30_000)
+            .heartbeat("w1", 1, 0, std::slice::from_ref(&run.id), LEASE, 30_000)
             .await
             .unwrap();
         assert!(f.store.expire_leases(2 + LEASE).await.unwrap().is_empty());
@@ -637,7 +637,7 @@ mod leases_and_reconcile {
         claim_one(&f, "w1", 5).await;
 
         // The worker reports neither run: the started one is lost, the dispatched one requeued.
-        let outcome = f.store.reconcile("w1", &[], &[], 6).await.unwrap();
+        let outcome = f.store.reconcile("w1", &[], &[], &[], 6).await.unwrap();
         assert!(outcome.valid.is_empty());
         let lost = f.store.get_run(&started_run.id).await.unwrap();
         assert_eq!(
@@ -671,6 +671,7 @@ mod leases_and_reconcile {
                 "w1",
                 &[report(&run.id, 1), report("run_unknown", 1)],
                 &[],
+                &[],
                 4,
             )
             .await
@@ -681,7 +682,7 @@ mod leases_and_reconcile {
 
         let stale = f
             .store
-            .reconcile("w1", &[report(&run.id, 9)], &[], 5)
+            .reconcile("w1", &[report(&run.id, 9)], &[], &[], 5)
             .await
             .unwrap();
         assert_eq!(stale.invalid, [run.id]);
@@ -1136,7 +1137,7 @@ async fn dispatch_deadline_survives_replay_heartbeats_and_reconcile() {
                 .unwrap();
             assert_eq!(ack.remaining_ms, limit.map(|_| (2300 - now) as u64));
             f.store
-                .heartbeat("w1", 1, std::slice::from_ref(&id), LEASE, now)
+                .heartbeat("w1", 1, 0, std::slice::from_ref(&id), LEASE, now)
                 .await
                 .unwrap();
         }
@@ -1144,7 +1145,11 @@ async fn dispatch_deadline_survives_replay_heartbeats_and_reconcile() {
             run_id: id.clone(),
             dispatch_epoch: 1,
         };
-        let verdict = f.store.reconcile("w1", &[report], &[], 2299).await.unwrap();
+        let verdict = f
+            .store
+            .reconcile("w1", &[report], &[], &[], 2299)
+            .await
+            .unwrap();
         assert_eq!(verdict.remaining_ms.get(&id).copied(), limit.map(|_| 1));
         if limit.is_some() {
             assert!(f.store.run_gate("w1", &id, 1, 2300).await.is_err());
@@ -1162,7 +1167,7 @@ async fn dispatch_deadline_survives_replay_heartbeats_and_reconcile() {
         } else {
             for now in (30000..=7_230_000).step_by(30000) {
                 f.store
-                    .heartbeat("w1", 1, std::slice::from_ref(&id), LEASE, now)
+                    .heartbeat("w1", 1, 0, std::slice::from_ref(&id), LEASE, now)
                     .await
                     .unwrap();
             }
@@ -1172,4 +1177,40 @@ async fn dispatch_deadline_survives_replay_heartbeats_and_reconcile() {
                 .unwrap();
         }
     }
+}
+
+#[tokio::test]
+async fn offline_cleanup_needs_proof_and_stop_cannot_mask_expiry() {
+    let mut f = fixture(true).await;
+    f.store = f.store.with_timeouts(Some(2), 7200);
+    enroll(&f, "w1", 1).await;
+    let id = post(&f, "task", 1).await.id;
+    claim_one(&f, "w1", 2).await;
+    f.store
+        .append_events("w1", &id, 1, vec![started("w1")], 3)
+        .await
+        .unwrap();
+    f.store.abort_run(&f.session_id, &id, 2003).await.unwrap();
+    assert_eq!(
+        f.store.get_run(&id).await.unwrap().error_code.as_deref(),
+        Some("timeout")
+    );
+    let held = vec![f.session_id.clone(), "unknown".into()];
+    assert!(
+        f.store
+            .reconcile("w1", &[], &[], &held, 2004)
+            .await
+            .unwrap()
+            .retired_sessions
+            .is_empty()
+    );
+    f.store.close_session(&f.session_id, 2005).await.unwrap();
+    assert_eq!(
+        f.store
+            .reconcile("w1", &[], &[], &held, 2006)
+            .await
+            .unwrap()
+            .retired_sessions,
+        [f.session_id]
+    );
 }

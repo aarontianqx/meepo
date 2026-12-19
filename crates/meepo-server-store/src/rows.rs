@@ -173,7 +173,10 @@ pub fn project_event(
     let Some(session_id) = run.session_id.as_deref() else {
         return Ok(());
     };
-    if matches!(event, CanonicalEvent::RunMetric { .. }) {
+    if matches!(
+        event,
+        CanonicalEvent::RunMetric { .. } | CanonicalEvent::Subagent { .. }
+    ) {
         return Ok(());
     }
     // The serialized form is `{"type": ..., <camelCase fields>}`: the type moves out, the rest
@@ -307,6 +310,14 @@ pub fn set_status(
     Ok(())
 }
 
+/// A deadline wins over later stop and rebind requests even before the next lease sweep.
+pub(crate) fn deadline_passed(conn: &Connection, run: &Run, now: i64) -> Result<bool, StoreError> {
+    if run.lease_expires_at > now {
+        return Ok(false);
+    }
+    Ok(conn.query_row("SELECT deadline_at IS NOT NULL AND deadline_at<=?2 AND lease_expires_at>=deadline_at FROM runs WHERE id=?1",params![run.id,now],|r|r.get(0))?)
+}
+
 /// Ends a run the server gave up on: failed with `code`, and a `run_failed` event after the last
 /// durable one so the event log is complete without the worker's cooperation.
 pub fn fail_run(
@@ -316,6 +327,11 @@ pub fn fail_run(
     message: &str,
     now: i64,
 ) -> Result<(), StoreError> {
+    let (code, message) = if deadline_passed(conn, run, now)? {
+        ("timeout", "Run deadline exceeded")
+    } else {
+        (code, message)
+    };
     let seq = run.acked_seq + 1;
     let event = CanonicalEvent::RunFailed {
         error: message.to_owned(),

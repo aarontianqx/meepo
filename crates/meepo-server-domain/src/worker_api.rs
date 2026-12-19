@@ -120,10 +120,12 @@ impl WorkerApi {
                 worker_id,
                 &params.active,
                 &params.recently_finished,
+                &params.local_sessions,
                 self.clock.now_ms(),
             )
             .await?;
         Ok(ReconcileResult {
+            retired_sessions: outcome.retired_sessions,
             remaining_ms: outcome.remaining_ms,
             valid: outcome.valid,
             invalid: outcome.invalid,
@@ -140,6 +142,7 @@ impl WorkerApi {
             .heartbeat(
                 worker_id,
                 params.active_slots,
+                params.cleanup_warnings,
                 &params.active_run_ids,
                 self.lease_ms(),
                 self.clock.now_ms(),
