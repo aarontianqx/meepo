@@ -48,10 +48,10 @@ fn enrollment_spaces(conn: &Connection, id: &str) -> Result<Vec<String>, StoreEr
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-fn is_member(conn: &Connection, space_id: &str, user_id: &str) -> Result<bool, StoreError> {
+fn is_manager(conn: &Connection, space_id: &str, user_id: &str) -> Result<bool, StoreError> {
     Ok(conn
         .query_row(
-            "SELECT 1 FROM space_members WHERE space_id = ?1 AND user_id = ?2",
+            "SELECT 1 FROM space_members WHERE space_id = ?1 AND user_id = ?2 AND role IN ('owner','operator')",
             params![space_id, user_id],
             |_| Ok(()),
         )
@@ -96,9 +96,9 @@ impl EnrollmentStore for SqliteStore {
         self.write(move |tx| {
             for space_id in &input.space_ids {
                 load_space(tx, space_id)?;
-                if !is_member(tx, space_id, &input.issued_by)? {
+                if !is_manager(tx, space_id, &input.issued_by)? {
                     return Err(DomainError::Unauthorized(format!(
-                        "not a member of space {space_id}"
+                        "management access required for space {space_id}"
                     ))
                     .into());
                 }
@@ -158,7 +158,7 @@ impl EnrollmentStore for SqliteStore {
                 &format!(
                     "SELECT {ENROLLMENT_COLUMNS} FROM enrollments e WHERE issued_by_user_id = ?1 \
                      AND NOT EXISTS (SELECT 1 FROM enrollment_spaces s WHERE s.enrollment_id = e.id \
-                       AND s.space_id NOT IN (SELECT space_id FROM space_members WHERE user_id = ?1)) \
+                       AND s.space_id NOT IN (SELECT space_id FROM space_members WHERE user_id = ?1 AND role IN ('owner','operator'))) \
                      ORDER BY created_at, id"
                 ),
                 &user_id,
@@ -190,10 +190,11 @@ impl EnrollmentStore for SqliteStore {
                 );
             }
             load_space(tx, &space_id)?;
-            if !is_member(tx, &space_id, &user_id)? {
-                return Err(
-                    DomainError::Unauthorized(format!("not a member of space {space_id}")).into(),
-                );
+            if !is_manager(tx, &space_id, &user_id)? {
+                return Err(DomainError::Unauthorized(format!(
+                    "management access required for space {space_id}"
+                ))
+                .into());
             }
             if record.space_ids.contains(&space_id) {
                 return Ok(record);
@@ -226,11 +227,11 @@ impl EnrollmentStore for SqliteStore {
             let record = load_enrollment(tx, &enrollment_id)?;
             let mut belongs = false;
             for space_id in &record.space_ids {
-                belongs |= is_member(tx, space_id, &user_id)?;
+                belongs |= is_manager(tx, space_id, &user_id)?;
             }
             if !belongs {
                 return Err(DomainError::Unauthorized(
-                    "not a member of a covered space".to_owned(),
+                    "management access required for a covered space".to_owned(),
                 )
                 .into());
             }

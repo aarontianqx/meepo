@@ -79,7 +79,7 @@ impl SpaceStore for SqliteStore {
         self.read(move |conn| {
             let mut statement = conn.prepare(&format!(
                 "SELECT {SPACE_COLUMNS} FROM spaces WHERE id IN \
-                 (SELECT space_id FROM space_members WHERE user_id = ?1) ORDER BY created_at, id"
+                 (SELECT space_id FROM space_members WHERE user_id = ?1 AND role IN ('owner','operator')) ORDER BY created_at, id"
             ))?;
             let rows = statement.query_map([user_id], space_from_row)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

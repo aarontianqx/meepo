@@ -130,6 +130,9 @@ pub struct Reconciled {
 /// A queued run just handed to a worker, with everything its dispatch needs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClaimedRun {
+    /// Ordered allowed scopes. Omission of scope selects the first entry.
+    pub retrieval: Vec<&'static str>,
+    pub private_share: Option<meepo_protocol::dispatch::PrivateShare>,
     pub timeout_seconds: Option<u32>,
     pub run: Run,
     pub model: ModelConfig,
@@ -172,6 +175,12 @@ pub struct ExpiredRun {
 /// What the worker channel reads and writes.
 #[async_trait]
 pub trait WorkerStore: Send + Sync {
+    async fn session_lookup(
+        &self,
+        worker: &str,
+        params: meepo_protocol::tool::ToolCallParams,
+        clock: std::sync::Arc<dyn meepo_core::Clock>,
+    ) -> Result<Value, DomainError>;
     /// Verifies the enrollment, binds it to `info.worker_id` on first use and records the worker.
     async fn authenticate_worker(
         &self,

@@ -2,6 +2,8 @@
 
 > **Scope**: Defines Meepo's unified execution domain (`Schedule → Ticket | Turn → Run`), `at` and `cron` timing rules, jitter/coalescing/staleness bounds, atomic fire commitment, `Run` state transitions, and the context-continuity boundary governing agent scheduling tools.
 
+Each firing inherits the Schedule creator’s [group retrieval authority](session-retrieval.md), subject to current grants. A resumed Session cannot lend its last speaker’s identity to a timer.
+
 ## 1. The Unified Execution Model
 
 Meepo models all deferred, recurring, interactive, and asynchronous work with five orthogonal nouns:

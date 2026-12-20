@@ -323,6 +323,7 @@ mod claiming {
             file_name: Some("data.csv".into()),
         };
         let message = |id: &str, attachments| ChatMessage {
+            direct: None,
             message_id: id.into(),
             text: "read".into(),
             author_id: "u".into(),
@@ -401,7 +402,7 @@ mod claiming {
     }
 
     #[tokio::test]
-    async fn everyone_whose_message_was_merged_counts_as_an_initiator() {
+    async fn queued_messages_from_distinct_senders_have_separate_stop_authority() {
         let f = fixture(true).await;
         enroll(&f, "w1", 4).await;
         let from = |author: &str, text: &str| Turn::User {
@@ -422,9 +423,8 @@ mod claiming {
         assert_eq!(f.store.run_initiators(&second.id).await.unwrap(), ["u2"]);
 
         f.store.claim_runs("w1", LEASE, 3).await.unwrap();
-        let mut initiators = f.store.run_initiators(&first.id).await.unwrap();
-        initiators.sort();
-        assert_eq!(initiators, ["u1", "u2"]);
+        assert_eq!(f.store.run_initiators(&first.id).await.unwrap(), ["u1"]);
+        assert_eq!(f.store.run_initiators(&second.id).await.unwrap(), ["u2"]);
     }
 
     #[tokio::test]

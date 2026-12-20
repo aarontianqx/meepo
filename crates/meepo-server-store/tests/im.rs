@@ -46,6 +46,7 @@ fn window(space_id: &str, thread: &str, anchor: &str) -> OpenWindow {
 
 fn message(id: &str, text: &str) -> ChatMessage {
     ChatMessage {
+        direct: None,
         message_id: id.to_owned(),
         text: text.to_owned(),
         author_id: "ou_a".to_owned(),

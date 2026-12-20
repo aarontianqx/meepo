@@ -15,6 +15,8 @@ pub fn build_dispatch(
     now: i64,
 ) -> Result<RunDispatchParams, DomainError> {
     let ClaimedRun {
+        private_share,
+        retrieval: _,
         timeout_seconds,
         run,
         model,
@@ -54,6 +56,7 @@ pub fn build_dispatch(
         }
     };
     Ok(RunDispatchParams {
+        private_share,
         run_id: run.id,
         dispatch_epoch: run.dispatch_epoch,
         space_id: run.space_id,

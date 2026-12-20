@@ -67,6 +67,7 @@ Every specification uses these terms with strict, non-overlapping meanings:
 | Term                | Definition                                                                                                                                                           |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Space**           | Tenant and business boundary owning configuration, memberships, channels, memory entries, sessions, tickets, and schedules. Never shares data across spaces.         |
+| **Space member**    | An owner, operator or ordinary member. Only owners and operators are Space managers with Console access.                                                             |
 | **Channel**         | One registered IM bot application (e.g., a Feishu app) bound to exactly one Space. A Space may own multiple Channels.                                                |
 | **Window**          | A concrete conversation address under a Channel (`{channelId}:{chatId}:{subId}`) — a private chat, a group main stream, or a group thread.                           |
 | **Session**         | Durable conversation container bound at most 1:1 (while active) to a Window, pinned to a single Worker (`main` or `thread` kind).                                    |
@@ -106,6 +107,8 @@ Read these to understand domain workflows, user-facing behavior, and state machi
 6. [**Space Memory**](features/memory.md) — Entry constraints, tombstone-backed revisions, deterministic Memory Map injection, trigram search, and memory tools.
 7. [**Management Console**](features/console.md) — Administrative and observational UI capabilities, role matrix, live transcript viewing, mailbox injection, and manual review.
 8. [**Session Subagents**](features/subagents.md) — Delegation, profiles, execution limits and local recovery.
+
+9. [**Session Retrieval**](features/session-retrieval.md) — Visible IM records, authority propagation, private publication and read tools.
 
 ### Testing (`specs/testing/`)
 

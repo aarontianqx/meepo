@@ -46,6 +46,8 @@ pub struct Pill {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardState {
+    #[serde(default)]
+    pub offer_share: bool,
     pub run_id: String,
     /// Highest run event folded in.
     pub last_seq: u64,
@@ -78,6 +80,7 @@ pub struct CardState {
 impl CardState {
     pub fn new(run_id: &str) -> CardState {
         CardState {
+            offer_share: false,
             run_id: run_id.to_owned(),
             last_seq: 0,
             text: String::new(),
@@ -447,6 +450,13 @@ pub fn render(state: &CardState, page: &Page, phase: Phase) -> String {
     }
     if page.continues {
         elements.push(json!({ "tag": "markdown", "content": "↓ 内容较长，后续见下一张卡片" }));
+    }
+    if state.offer_share && !page.continues && phase == Phase::Completed {
+        elements.push(json!({
+            "tag": "button", "name": "share_private", "type": "primary",
+            "text": {"tag": "plain_text", "content": "包含我的私聊并在此回答"},
+            "value": {"action": "share_private", "runId": state.run_id}
+        }));
     }
     if streaming {
         elements.push(json!({

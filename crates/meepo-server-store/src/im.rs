@@ -19,6 +19,18 @@ use crate::store::SqliteStore;
 
 #[async_trait]
 impl ImStore for SqliteStore {
+    async fn confirm_share(
+        &self,
+        channel: &str,
+        run: &str,
+        sender: &str,
+        now: i64,
+    ) -> Result<bool, DomainError> {
+        let (channel, run, sender) = (channel.to_owned(), run.to_owned(), sender.to_owned());
+        self.write(move |tx| crate::retrieval::confirm(tx, &channel, &run, &sender, now))
+            .await
+    }
+
     async fn message_processed(
         &self,
         channel_id: &str,
@@ -189,6 +201,12 @@ impl ImStore for SqliteStore {
             if session.status == meepo_core::SessionStatus::Closed {
                 return Err(DomainError::Conflict("the session is closed".to_owned()).into());
             }
+            let mut message = message;
+            let source = crate::retrieval::inbound(tx, &channel_id, &session, &message, now)?;
+            if let Some((_, Some(text))) = &source {
+                message.text = text.clone();
+                message.attachments.clear();
+            }
             let turn = Turn::Chat(ChatTurn {
                 message_id: message.message_id,
                 text: message.text,
@@ -199,6 +217,11 @@ impl ImStore for SqliteStore {
                 attachments: message.attachments,
             });
             let (_, run) = queue_turn(tx, &session, &turn, now)?;
+            if let Some((authority, _)) = source {
+                authority.save(tx, &run.id)?;
+            } else {
+                crate::retrieval::unverified(tx, &session, &run.id, &turn)?;
+            }
             Ok(Some(run))
         })
         .await
@@ -413,6 +436,7 @@ impl ImStore for SqliteStore {
                 .map(|run| {
                     let session_id = run.session_id.clone().unwrap_or_default();
                     Ok(LiveRun {
+                        offer_share: crate::retrieval::offer(conn, &run.id)?,
                         session: load_session(conn, &session_id)?,
                         run,
                     })
@@ -487,6 +511,7 @@ impl ImStore for SqliteStore {
 
     async fn save_card(&self, record: CardRecord, now: i64) -> Result<(), DomainError> {
         self.write(move |tx| {
+            crate::retrieval::delivered(tx, &record, now)?;
             tx.execute(
                 "INSERT INTO run_cards (run_id, channel_id, settled, state, updated_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5) \

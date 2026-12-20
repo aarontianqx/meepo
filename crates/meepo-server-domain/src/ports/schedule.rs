@@ -44,11 +44,20 @@ pub enum Fired {
 pub trait ScheduleStore: Send + Sync {
     /// Creates an active schedule. A `resume_session` action must name an open session of the
     /// space and stays within the per-session limit.
+    async fn create_schedule_as(
+        &self,
+        schedule: NewSchedule,
+        now: i64,
+        actor: super::Initiator,
+    ) -> Result<Schedule, DomainError>;
     async fn create_schedule(
         &self,
         schedule: NewSchedule,
         now: i64,
-    ) -> Result<Schedule, DomainError>;
+    ) -> Result<Schedule, DomainError> {
+        self.create_schedule_as(schedule, now, super::Initiator::System)
+            .await
+    }
 
     async fn get_schedule(&self, schedule_id: &str) -> Result<Schedule, DomainError>;
 

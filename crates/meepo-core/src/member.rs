@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub enum SpaceRole {
     Owner,
     Operator,
+    Member,
 }
 
 impl SpaceRole {
@@ -14,6 +15,7 @@ impl SpaceRole {
     pub fn as_str(self) -> &'static str {
         match self {
             SpaceRole::Owner => "owner",
+            SpaceRole::Member => "member",
             SpaceRole::Operator => "operator",
         }
     }
@@ -21,6 +23,7 @@ impl SpaceRole {
     pub fn parse(name: &str) -> Option<SpaceRole> {
         match name {
             "owner" => Some(SpaceRole::Owner),
+            "member" => Some(SpaceRole::Member),
             "operator" => Some(SpaceRole::Operator),
             _ => None,
         }

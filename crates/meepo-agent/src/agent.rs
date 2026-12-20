@@ -150,7 +150,35 @@ impl Agent {
         context_window_tokens: u64,
         settings: AgentSettings,
     ) -> Result<(Agent, mpsc::UnboundedSender<String>), JournalError> {
-        let (mut journal, messages) = Journal::open(journal_path)?;
+        let (journal, messages) = Journal::open(journal_path)?;
+        Self::start(
+            model,
+            tools,
+            context_window_tokens,
+            settings,
+            journal,
+            messages,
+        )
+    }
+
+    /// A single isolated task whose inputs and intermediate steps never reach disk.
+    pub fn transient(
+        model: Arc<dyn ModelClient>,
+        tools: HashMap<String, Arc<dyn Tool>>,
+        window: u64,
+        settings: AgentSettings,
+    ) -> Result<Self, JournalError> {
+        Self::start(model, tools, window, settings, Journal::transient(), vec![])
+            .map(|(agent, _)| agent)
+    }
+    fn start(
+        model: Arc<dyn ModelClient>,
+        tools: HashMap<String, Arc<dyn Tool>>,
+        context_window_tokens: u64,
+        settings: AgentSettings,
+        mut journal: Journal,
+        messages: Vec<Message>,
+    ) -> Result<(Agent, mpsc::UnboundedSender<String>), JournalError> {
         let (steer_tx, steer) = mpsc::unbounded_channel();
         let mut tool_specs: Vec<ToolSpec> = tools.values().map(|tool| tool.spec()).collect();
         tool_specs.sort_by(|a, b| a.name.cmp(&b.name));

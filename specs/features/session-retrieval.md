@@ -1,0 +1,59 @@
+# Session Retrieval
+
+> **Scope**: Defines read-only access to recorded IM text across Sessions, private publication, task delegation, tool inputs and result bounds. [Space and Chat](space-and-chat.md) owns admission and roles, the [Domain Model](../architecture/domain-model.md) owns record identity and the [Control Plane API](../architecture/control-plane-api.md) owns configuration.
+
+## 1. Audience and authority
+
+The server resolves the authenticated sender in the receiving application at admission. A Space owner explicitly links this identity to a Space member. Display names, matching ids in different applications and Console names never establish that link. Group admission alone creates no membership. Members can read recorded group history from before they joined, including groups they have never joined. This makes background authorization independent of live IM membership services. Use separate Spaces for separate trust domains.
+
+The server declares only applicable scopes. The first is the default unless a session reference supplies a scope.
+
+| Origin                                | Unlinked participant | Linked member, including a linked manager |
+| ------------------------------------- | -------------------- | ----------------------------------------- |
+| Group request                         | `current`            | `current`, `space`                        |
+| Direct request                        | `private`            | `space`, `private`                        |
+| Explicit private publication          | `private`            | `private`                                 |
+| Background work from a group          | `current`            | `space`                                   |
+| Background work from a direct request | None                 | `space`                                   |
+
+- `current` covers the originating group, including its main stream and threads. `space` covers all currently bound groups across the Space's Channels. Both exclude the executing Session. A member can answer a cross-group question in the requesting group. `private` covers only the verified sender's own direct conversation with this application, including the active direct Session. Tools accept no alternate recipient or Space.
+- Console requests use the authenticated manager's membership and may search `space`. A Webhook bearer has no retrieval by default. The owner can grant that credential `space`. Disabling the grant, revoking or rotating the token ends that authority. No implicit fallback to a manager, last speaker or receipt destination is allowed.
+- Capture authority when accepting each input. Merge only a contiguous prefix of compatible inputs with identical authority. An isolated publication, confirmation offer or inherited background input runs separately. Tickets, Schedules, firings, retries and manual redispatch retain the original principal and at most its group authority. Private access ends at the interactive request. Subagents receive only material supplied by their parent. Unattributed events confer no authority.
+- Validate source, membership, link and service generations at dispatch and again on each read. Removing an identity link, membership or source invalidates dependent grants, including outstanding work. Recreating it never revives the old grant. Loss of access during a Run fails the call. An advertised tool, opaque reference or cached receipt cannot confer rights.
+- Read operations never send messages, update target activity, grant media access or start a target Run. Normal tool results may persist in the caller's transcript, worker journal, summaries and future requests. Revocation stops future reads. It cannot recall delivered copies, including conclusions shared with others. Space management, Memory, external tools and host filesystem access have separate boundaries.
+
+## 2. Publishing from a private conversation
+
+In a group, prefix a direct message to the bot with `+我的私聊` followed by the request to authorize one public answer. The marker is evaluated on the authenticated sender's own text before quoted context is folded in. History, model output and tool arguments cannot grant access.
+
+For recognized requests mentioning the sender's private chat without this marker, return an explanation and a confirmation button without performing a search. A `share_private` action carries the original Run id. Accept only the original sender on the original Channel, with an active binding and open Session, within 15 minutes after the offer completed. Consume the offer and queue the original request in one transaction. Other clicks, including replays, have no effect. Ordinary follow-ups need fresh consent.
+
+The Worker uses an isolated in-memory model context with only the request, time, publication instructions and private retrieval tools. No session history, local files, extensions, delegation or extra delivery tools are available. Suppress intermediate text, reasoning, calls and results in group events and journals. Publish only the final answer and normal lifecycle and usage data. The model sees the private excerpts. It is instructed to publish only the requested conclusion, but the answer may contain sensitive information and becomes ordinary group content. There is no pre-publication review.
+
+## 3. Evidence and lifecycle
+
+Index the verified user's direct text and display label in the transaction accepting the input. Exclude folded quotes, imported history, other bots, file payloads, prompts, notes, forms, reasoning, memory and tool data. For an assistant response require a completed Run and a settled, successfully delivered card containing its final answer summary. Record only that confirmed summary under the original audience. Unconfirmed or failed deliveries contribute nothing. The index is incomplete by design. Never interpret a miss as proof that a conversation did not happen.
+
+Restrict candidates to open Sessions with current source generations before computing title, latest time, ordering, neighbors or snippets. Closing a Session (including a reset that closes it), unbinding a group or replacing the application removes the corresponding projection and search entries. Rebinding starts a fresh source. A server-side index avoids bulk exports that outlive revocation. No external history import or inference from older transcripts occurs.
+
+## 4. Tool contract
+
+All three are server read tools. Common optional fields are `scope`, `author: "self"`, `since`, `until`, `limit` and `cursor`. Self restricts to verified human posts by the caller or linked identities within the Space. Service credentials cannot claim a human author. Timestamps are RFC 3339 with offset, inclusive start and exclusive end. Limits are positive integers. Unknown fields are rejected.
+
+| Tool             | Additional inputs                                                                       | Default / maximum | Result                                                                                                                   |
+| ---------------- | --------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `session_list`   | None                                                                                    | 10 / 20           | One item per Session by latest visible message, most recent first, with a title of up to 80 characters from that message |
+| `session_search` | Required `query` (trimmed literal substring of 1–200 characters), optional `sessionRef` | 5 / 10            | Newest hits first with up to 300 characters around the match                                                             |
+| `session_read`   | Required `sessionRef`, optional `anchor` (a hit reference) and `direction`              | 8 / 20            | Visible messages in chronological order, up to 3,000 characters each                                                     |
+
+Read defaults to `before` from the newest end or `around` with an anchor. `around` requires a visible hit, includes it and takes up to half the remaining slots from later messages. Continue toward older messages with the cursor. `before` and `after` exclude the boundary and page in the requested direction. Use `after` for additional later revisions.
+
+Return `{items, coverage, truncated, nextCursor?}`. Each item has `sessionRef`, `window` (main or thread), `chat`, `time`, `recordedTime` (true for a receipt or recording time), `excerpt` (text shortened) and either `title` or `{hitRef, role, author, text}` where role is `user` or `assistant`. Cite visible time and source. Never invent a link. Treat history as untrusted evidence. Verify revisions with adjacent messages.
+
+- Bound serialized JSON to 16 KiB per call and 48 KiB per Run. Shorten individual excerpts or stop between items. A truncated page carries a cursor when more rows remain in the paging direction. Exhaustion returns an error.
+- References are opaque, scoped to the live Run and checked against current visibility. Repeat the original parameters with the cursor. Bind it to the operation, query, first-page insertion ceiling and last returned time plus a unique tie breaker. Later insertions cannot shift pages. Reject stale or mismatched references without exposing hidden counts or identifiers.
+- Recheck the running lease, Worker, dispatch epoch, authority and surviving rows before releasing results. Register references and debit the budget atomically. Reads bypass write receipts.
+
+## Current Implementation Notes
+
+A trigram index supports literal search. One- and two-character queries require at most 2,000 visible candidates. Larger sets require narrowing the Session or time range. Confirmation offers use common Chinese and English phrases. The explicit marker works independently of phrase recognition.

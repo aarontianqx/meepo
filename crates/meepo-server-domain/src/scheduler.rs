@@ -43,9 +43,26 @@ impl ScheduleService {
         action: ScheduleAction,
         created_by_user_id: &str,
     ) -> Result<Schedule, DomainError> {
+        self.create_as(
+            space_id,
+            timing,
+            action,
+            created_by_user_id,
+            crate::Initiator::Console(created_by_user_id.to_owned()),
+        )
+        .await
+    }
+    pub async fn create_as(
+        &self,
+        space_id: &str,
+        timing: ScheduleTiming,
+        action: ScheduleAction,
+        created_by_user_id: &str,
+        actor: crate::Initiator,
+    ) -> Result<Schedule, DomainError> {
         let space = self.store.get_space(space_id).await?;
         self.store
-            .create_schedule(
+            .create_schedule_as(
                 NewSchedule {
                     space_id: space.id,
                     timing: normalize_timing(timing, &space.timezone)?,
@@ -53,6 +70,7 @@ impl ScheduleService {
                     created_by_user_id: created_by_user_id.to_owned(),
                 },
                 self.clock.now_ms(),
+                actor,
             )
             .await
     }

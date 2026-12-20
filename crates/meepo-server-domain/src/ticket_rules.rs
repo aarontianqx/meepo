@@ -112,9 +112,9 @@ pub fn retry_decision<'a>(
     }
     let safe = !started
         || idempotent
-        || tool_names
-            .into_iter()
-            .all(|name| READ_ONLY_TOOLS.contains(&name));
+        || tool_names.into_iter().all(|name| {
+            READ_ONLY_TOOLS.contains(&name) || meepo_protocol::tool::RETRIEVAL.contains(&name)
+        });
     if safe {
         Retry::Automatic
     } else {

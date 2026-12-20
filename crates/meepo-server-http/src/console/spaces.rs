@@ -118,7 +118,7 @@ async fn extensions(
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
 ) -> Result<Json<meepo_server_domain::extensions::ExtensionView>, ApiError> {
-    state.console.require_member(&id, &who).await?;
+    state.console.require_manager(&id, &who).await?;
     let host = state
         .worker_api
         .extensions
@@ -132,7 +132,7 @@ async fn bind_extension(
     Path(id): Path<String>,
     Body(input): Body<meepo_server_domain::extensions::BindingInput>,
 ) -> Result<Json<meepo_server_domain::extensions::ExtensionView>, ApiError> {
-    state.console.require_member(&id, &who).await?;
+    state.console.require_manager(&id, &who).await?;
     let host = state
         .worker_api
         .extensions

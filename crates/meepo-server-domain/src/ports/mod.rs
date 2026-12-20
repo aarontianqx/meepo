@@ -1,6 +1,13 @@
 //! The storage ports, owned by the domain and implemented by the store adapter. Every method is
 //! one atomic transaction.
 
+/// Server-selected origin. It never comes from model arguments or HTTP input.
+pub enum Initiator {
+    System,
+    Console(String),
+    Run(String),
+    Webhook(String),
+}
 mod channel;
 mod enrollment;
 mod im;
@@ -21,8 +28,10 @@ pub use channel::{
     Channel, ChannelCredentials, ChannelInput, ChannelKind, ChannelPatch, ChannelStore,
 };
 pub use enrollment::{EnrollmentStore, IssueEnrollment};
-pub use im::{CardRecord, ChatMessage, HistoryEntry, ImStore, LiveRun, OpenWindow, TurnCursor};
-pub use members::MemberStore;
+pub use im::{
+    CardRecord, ChatMessage, DirectMessage, HistoryEntry, ImStore, LiveRun, OpenWindow, TurnCursor,
+};
+pub use members::{ImPerson, MemberStore, RetrievalChange, RetrievalSettings};
 pub use memory::{MemoryStore, MemoryWrite};
 pub use outbound::{BotPost, OutboundStore};
 pub use question::{Effect, QuestionEffects, QuestionStore, Resolution};

@@ -234,6 +234,14 @@ pub fn queue_turn(
          AND history_only = 1 AND delivered_run_id IS NULL",
         params![session.id, run_id, int(context.through_seq)],
     )?;
+    if let Turn::User { author_id, .. } | Turn::ConsoleNote { author_id, .. } = turn {
+        crate::retrieval::delegate(
+            conn,
+            &session.space_id,
+            &run_id,
+            meepo_server_domain::Initiator::Console(author_id.clone()),
+        )?;
+    }
     let event = append_session_event(conn, &session.id, kind, &payload, Some(&run_id), now)?;
     Ok((event, load_run(conn, &run_id)?))
 }

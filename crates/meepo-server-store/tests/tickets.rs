@@ -220,6 +220,10 @@ mod attempts {
         for (names, expected) in [
             (vec!["read", "grep", "find", "ls"], TicketStatus::Pending),
             (vec!["glob"], TicketStatus::ManualReview),
+            (
+                vec!["session_search", "session_list", "session_read"],
+                TicketStatus::Pending,
+            ),
             (vec!["read", "fetch_url"], TicketStatus::ManualReview),
             (vec!["web_search"], TicketStatus::ManualReview),
         ] {
@@ -636,5 +640,124 @@ async fn timeout_never_retries_and_only_unconfirmed_writes_require_review() {
         assert!(f.store.expire_leases(1004).await.unwrap().is_empty());
         assert_eq!(f.store.get_ticket(&t.id).await.unwrap().status, expected);
         assert_eq!(f.store.session_runs(&session.id).await.unwrap().len(), 1);
+    }
+}
+
+mod retrieval_authority {
+    use super::*;
+    use meepo_server_domain::{Initiator, MemberStore, RetrievalChange, WebhookStore};
+
+    struct Clock;
+    impl meepo_core::Clock for Clock {
+        fn now_ms(&self) -> i64 {
+            2_000
+        }
+    }
+    async fn lookup(f: &Fixture, run: &(String, u32)) -> bool {
+        f.store
+            .session_lookup(
+                "w1",
+                meepo_protocol::tool::ToolCallParams {
+                    run_id: run.0.clone(),
+                    dispatch_epoch: run.1,
+                    binding_id: None,
+                    name: "session_list".into(),
+                    args: serde_json::json!({"scope":"space"}),
+                    idempotency_key: "read".into(),
+                },
+                std::sync::Arc::new(Clock),
+            )
+            .await
+            .is_ok()
+    }
+    #[tokio::test]
+    async fn webhook_access_requires_an_explicit_grant_on_this_credential() {
+        let f = fixture().await;
+        let store = &f.store;
+        let token = hash_token("example");
+        store
+            .set_webhook_token(&f.space.id, &token, 5)
+            .await
+            .unwrap();
+        let actor = || Initiator::Webhook(token.clone());
+        let unapproved = store
+            .create_ticket_as(new_ticket(&f, false), None, 6, actor())
+            .await
+            .unwrap();
+        store
+            .change_retrieval(
+                &f.space.id,
+                "owner",
+                RetrievalChange::Webhook { enabled: true },
+                7,
+            )
+            .await
+            .unwrap();
+        let first = claim(&f, 8).await;
+        start(&f, &unapproved.id, &first, 9).await;
+        assert!(!lookup(&f, &first).await);
+        let approved = store
+            .create_ticket_as(new_ticket(&f, false), None, 10, actor())
+            .await
+            .unwrap();
+        let second = claim(&f, 11).await;
+        start(&f, &approved.id, &second, 12).await;
+        assert!(lookup(&f, &second).await);
+        store
+            .set_webhook_token(&f.space.id, &hash_token("replacement"), 13)
+            .await
+            .unwrap();
+        assert!(!lookup(&f, &second).await);
+        assert!(
+            store
+                .create_ticket_as(new_ticket(&f, false), None, 14, actor())
+                .await
+                .is_err()
+        );
+    }
+    #[tokio::test]
+    async fn scheduled_ticket_rechecks_the_original_member_generation() {
+        let f = fixture().await;
+        f.store.add_member(&f.space.id, "ops", 1).await.unwrap();
+        let schedule = f
+            .store
+            .create_schedule_as(
+                NewSchedule {
+                    space_id: f.space.id.clone(),
+                    timing: ScheduleTiming::At { at: 1_000 },
+                    action: ScheduleAction::CreateTicket {
+                        objective: "digest".into(),
+                        context_summary: None,
+                        required_tags: None,
+                        origin_session_id: None,
+                    },
+                    created_by_user_id: "ops".into(),
+                },
+                2,
+                Initiator::Console("ops".into()),
+            )
+            .await
+            .unwrap();
+        let Fired::Ticket(created) = f
+            .store
+            .fire_schedule(Fire {
+                schedule_id: schedule.id,
+                expected_last_fired_at: None,
+                fired_at: 1000,
+                coalesced_count: 1,
+                stale: false,
+                status_after: ScheduleStatus::Done,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected a ticket")
+        };
+        let run = claim(&f, 1001).await;
+        start(&f, &created.id, &run, 1002).await;
+        assert!(lookup(&f, &run).await);
+        f.store.remove_member(&f.space.id, "ops").await.unwrap();
+        f.store.add_member(&f.space.id, "ops", 1003).await.unwrap();
+        assert!(!lookup(&f, &run).await);
     }
 }

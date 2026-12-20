@@ -21,7 +21,7 @@ impl WebhookStore for SqliteStore {
             load_space(tx, &space_id)?;
             tx.execute(
                 "INSERT INTO webhook_tokens (space_id, token_hash, created_at) VALUES (?1, ?2, ?3) \
-                 ON CONFLICT(space_id) DO UPDATE SET token_hash = ?2, created_at = ?3",
+                 ON CONFLICT(space_id) DO UPDATE SET token_hash = ?2, created_at = ?3, search_grant=NULL",
                 params![space_id, token_hash, now],
             )?;
             Ok(())

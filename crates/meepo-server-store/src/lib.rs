@@ -16,6 +16,7 @@ mod migrations;
 mod outbound;
 mod question;
 mod registry;
+mod retrieval;
 mod rows;
 mod schedules;
 mod secret;

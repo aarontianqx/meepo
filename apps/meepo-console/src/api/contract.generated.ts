@@ -46,6 +46,20 @@ export type RunWork =
       kind: 'turn';
       turnRef: TurnRef;
     };
+export type RetrievalChange =
+  | {
+      action: 'link';
+      member?: string | null;
+      person: string;
+    }
+  | {
+      action: 'unlink';
+      person: string;
+    }
+  | {
+      action: 'webhook';
+      enabled: boolean;
+    };
 /**
  * Only bounded diagnostics may cross this projection.
  */
@@ -92,7 +106,7 @@ export type SessionKind = 'main' | 'thread';
  * Derived from the session's runs and whether it was closed; never stored.
  */
 export type SessionStatus = ('idle' | 'closed') | 'active';
-export type SpaceRole = 'owner' | 'operator';
+export type SpaceRole = 'owner' | 'operator' | 'member';
 /**
  * Where a ticket is in its life; the transitions are in `specs/features/ticket-pipeline.md`.
  */
@@ -239,6 +253,13 @@ export interface HealthStatus {
   status: string;
   timestamp: number;
   uptimeSeconds: number;
+}
+export interface ImPerson {
+  channel: string;
+  id: string;
+  member: string | null;
+  name: string;
+  sender: string;
 }
 export interface Instructions {
   instructions: string;
@@ -506,6 +527,10 @@ export interface QuotedMessage {
 }
 export interface RemoveMemberResponse {
   removed: boolean;
+}
+export interface RetrievalSettings {
+  people: ImPerson[];
+  webhookEnabled: boolean | null;
 }
 export interface RevokeResponse {
   revoked: boolean;

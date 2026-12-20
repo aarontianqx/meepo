@@ -40,6 +40,8 @@ import type {
   Session,
   SessionEvent,
   SessionItem,
+  RetrievalChange,
+  RetrievalSettings,
   SpaceMember,
   SpaceUpdate,
   SpaceUsage,
@@ -80,6 +82,9 @@ export const api = {
     request<RevokeResponse>('DELETE', `${space(id)}/webhook-token`),
 
   // Members
+  retrieval: (id: string) => request<RetrievalSettings>('GET', `${space(id)}/retrieval`),
+  changeRetrieval: (id: string, body: RetrievalChange) =>
+    request<RetrievalSettings>('POST', `${space(id)}/retrieval`, body),
   listMembers: (id: string) => request<SpaceMember[]>('GET', `${space(id)}/members`),
   addMember: (id: string, userId: string) =>
     request<SpaceMember>('POST', `${space(id)}/members`, { userId }),

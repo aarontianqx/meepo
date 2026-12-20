@@ -1,5 +1,6 @@
 //! Executing one dispatched run: validation, the agent turn and the terminal event.
 
+mod publication;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -109,6 +110,7 @@ impl RunHandle {
 
 /// A dispatch that passed validation.
 pub struct AcceptedRun {
+    private_share: Option<meepo_protocol::dispatch::PrivateShare>,
     timeout_seconds: Option<u32>,
     pub handle: Arc<RunHandle>,
     task: Task,
@@ -224,6 +226,7 @@ pub fn accept(
         steer: Mutex::new(Steer::Waiting(Vec::new())),
     });
     Ok(AcceptedRun {
+        private_share: dispatch.private_share,
         timeout_seconds: dispatch.timeout_seconds,
         handle,
         task,
@@ -296,6 +299,9 @@ pub async fn execute(env: &RunEnv, run: AcceptedRun) {
 /// The agent turn; its result is the run's terminal event.
 async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     let handle = &run.handle;
+    if let Some(share) = &run.private_share {
+        return publication::answer(env, run, share).await;
+    }
     let place = place(&env.data_dir, &run.task);
     if place.fresh {
         if let Err(e) = std::fs::remove_file(&place.journal)

@@ -10,6 +10,7 @@ pub const LS: &str = "ls";
 pub const GREP: &str = "grep";
 pub const SAFE_RETRY: [&str; 4] = [READ, GREP, FIND, LS];
 pub const LOCAL: [&str; 8] = [READ, GREP, FIND, LS, "write", "edit", "bash", "fetch_url"];
+pub const RETRIEVAL: [&str; 3] = ["session_list", "session_search", "session_read"];
 pub const COOPERATION: [&str; 5] = [
     "spawn_agent",
     "send_message",
@@ -18,7 +19,8 @@ pub const COOPERATION: [&str; 5] = [
     "close_agent",
 ];
 pub fn reserved(name: &str) -> bool {
-    COOPERATION.contains(&name)
+    RETRIEVAL.contains(&name)
+        || COOPERATION.contains(&name)
         || LOCAL.contains(&name)
         || matches!(
             name,

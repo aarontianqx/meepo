@@ -58,14 +58,15 @@ pub use platform::{
 };
 pub use ports::{
     AbortOutcome, BotPost, CardRecord, Channel, ChannelCredentials, ChannelInput, ChannelKind,
-    ChannelPatch, ChannelStore, ChatMessage, ChatTurn, ClaimedRun, Effect, EnrollmentStore,
-    ExpiredOutcome, ExpiredRun, Fallout, Fire, Fired, FrozenIdentity, HistoryEntry, ImStore,
-    Interrupted, IssueEnrollment, LiveRun, MemberStore, MemoryStore, MemoryWrite, NewCompaction,
-    NewSchedule, NewSpace, NewTicket, OpenWindow, OutboundStore, PromptOrigin, PromptSource,
-    QuestionEffects, QuestionStore, Reconciled, RegistryStore, Resolution, RunContext,
-    ScheduleStore, SessionItem, SessionRef, SessionStore, SettingsStore, SpaceStore, SpaceUpdate,
-    SpaceUsage, Store, StoredCompaction, TicketAttempt, TicketBrief, TicketStore, TranscriptPage,
-    Turn, TurnBrief, TurnCursor, WebhookKey, WebhookStore, WorkerGrant, WorkerInfo, WorkerStore,
+    ChannelPatch, ChannelStore, ChatMessage, ChatTurn, ClaimedRun, DirectMessage, Effect,
+    EnrollmentStore, ExpiredOutcome, ExpiredRun, Fallout, Fire, Fired, FrozenIdentity,
+    HistoryEntry, ImPerson, ImStore, Initiator, Interrupted, IssueEnrollment, LiveRun, MemberStore,
+    MemoryStore, MemoryWrite, NewCompaction, NewSchedule, NewSpace, NewTicket, OpenWindow,
+    OutboundStore, PromptOrigin, PromptSource, QuestionEffects, QuestionStore, Reconciled,
+    RegistryStore, Resolution, RetrievalChange, RetrievalSettings, RunContext, ScheduleStore,
+    SessionItem, SessionRef, SessionStore, SettingsStore, SpaceStore, SpaceUpdate, SpaceUsage,
+    Store, StoredCompaction, TicketAttempt, TicketBrief, TicketStore, TranscriptPage, Turn,
+    TurnBrief, TurnCursor, WebhookKey, WebhookStore, WorkerGrant, WorkerInfo, WorkerStore,
 };
 pub use prompt::{Window, render_base};
 pub use questions::{

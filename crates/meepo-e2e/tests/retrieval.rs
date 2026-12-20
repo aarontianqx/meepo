@@ -1,0 +1,190 @@
+//! Authenticated identities, public delivery and private evidence over real worker sockets.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+mod support;
+
+use serde_json::{Value, json};
+use std::sync::Arc;
+use support::{
+    chat::{chat, prompt},
+    feishu::Say,
+    models::{ScriptedModels, call, gated, reply, text},
+};
+use tokio::sync::Notify;
+
+#[tokio::test]
+async fn a_bound_identity_can_query_groups_without_console_access() {
+    let c = chat(&["oc_one", "oc_two"]).await;
+    let models = ScriptedModels::new(vec![
+        reply(vec![text("Final date Friday")]),
+        reply(vec![call(
+            "first",
+            "session_search",
+            json!({"query":"Friday"}),
+        )]),
+        reply(vec![text("Nothing here")]),
+        reply(vec![call(
+            "next",
+            "session_search",
+            json!({"scope":"space","query":"Friday"}),
+        )]),
+        reply(vec![text("Friday")]),
+    ]);
+    let worker = c.worker(&models);
+    worker.connected().await;
+    c.feishu
+        .say(&Say::mention("om_one", "oc_one", "Pick a date"))
+        .await;
+    c.settled_cards(1).await;
+    c.feishu
+        .say(&Say::mention("om_two", "oc_two", "Find it"))
+        .await;
+    c.settled_cards(2).await;
+    assert!(!prompt(&models, 2).contains("Final date Friday"));
+    let path = format!("/api/spaces/{}/retrieval", c.space.id);
+    let people = c.stack.console.get(&path).await;
+    let result = c
+        .stack
+        .console
+        .post(
+            &path,
+            json!({"action":"link","person":people["people"][0]["id"]}),
+        )
+        .await;
+    let reader = c
+        .stack
+        .console
+        .as_user(result["people"][0]["member"].as_str().unwrap());
+    assert_eq!(reader.get("/api/spaces").await, json!([]));
+    for route in [
+        path.clone(),
+        format!("/api/spaces/{}", c.space.id),
+        format!("/api/sessions/{}", c.space.session_id),
+    ] {
+        assert_eq!(
+            reader
+                .attempt(reqwest::Method::GET, &route, Value::Null)
+                .await
+                .0,
+            401
+        );
+    }
+    assert_eq!(
+        reader
+            .attempt(
+                reqwest::Method::POST,
+                "/api/enrollments",
+                json!({"spaceIds":[c.space.id],"label":"test"})
+            )
+            .await
+            .0,
+        401
+    );
+    c.feishu
+        .say(&Say::mention("om_three", "oc_two", "Search all groups"))
+        .await;
+    c.settled_cards(3).await;
+    assert!(prompt(&models, 4).contains("Final date Friday"));
+    worker.stop().await;
+}
+
+#[tokio::test]
+async fn confirmation_is_author_only_and_group_journal_never_sees_private_evidence() {
+    let c = chat(&["oc_one"]).await;
+    let models = ScriptedModels::new(vec![
+        reply(vec![text("Noted")]),
+        reply(vec![call(
+            "private",
+            "session_search",
+            json!({"query":"launch"}),
+        )]),
+        reply(vec![text("Public answer")]),
+    ]);
+    let worker = c.worker(&models);
+    worker.connected().await;
+    c.feishu
+        .say(&Say::dm("om_dm", "launch plan hidden-evidence"))
+        .await;
+    c.settled_cards(1).await;
+    c.feishu
+        .say(&Say::mention(
+            "om_group",
+            "oc_one",
+            "查我的私聊中关于发布的讨论",
+        ))
+        .await;
+    c.settled_cards(2).await;
+    let button = c
+        .feishu
+        .cards()
+        .values()
+        .find_map(|card| {
+            let data = card
+                .updates
+                .last()
+                .map(|u| &u["card"]["data"])
+                .unwrap_or(&card.created["data"]);
+            let body: Value = serde_json::from_str(data.as_str()?).ok()?;
+            body["body"]["elements"]
+                .as_array()?
+                .iter()
+                .find(|e| e["value"]["action"] == "share_private")
+                .map(|e| e["value"].clone())
+        })
+        .expect("confirmation");
+    let sid=c.stack.console.run(button["runId"].as_str().unwrap()).await["work"]["turnRef"]["sessionId"].as_str().unwrap().to_owned();
+    for (sender, status) in [
+        ("ou_other", "warning"),
+        ("ou_user", "success"),
+        ("ou_user", "warning"),
+    ] {
+        let toast = c.feishu.press(sender, button.clone(), None).await.unwrap();
+        assert_eq!(toast["toast"]["type"], status, "{toast}");
+    }
+    c.settled_cards(3).await;
+    assert!(prompt(&models, 2).contains("hidden-evidence"));
+    let transcript = format!("{:?}", c.stack.console.transcript(&sid).await);
+    assert!(transcript.contains("Public answer"));
+    assert!(!transcript.contains("hidden-evidence"));
+    assert!(!transcript.contains("session_search"));
+    assert_eq!(models.seen.lock().unwrap().len(), 3);
+    worker.stop().await;
+}
+
+#[tokio::test]
+async fn interleaved_senders_cannot_borrow_the_first_senders_authority() {
+    let c = chat(&["oc_one"]).await;
+    let gate = Arc::new(Notify::new());
+    let models = ScriptedModels::new(vec![
+        gated(&gate, vec![text("first")]),
+        reply(vec![text("second")]),
+        reply(vec![text("third")]),
+    ]);
+    let worker = c.worker(&models);
+    worker.connected().await;
+    for (id, sender) in [
+        ("om_1", "ou_user"),
+        ("om_2", "ou_user"),
+        ("om_3", "ou_other"),
+    ] {
+        let mut s = Say::mention(id, "oc_one", id);
+        s.thread_id = Some("thread");
+        s.sender = sender;
+        c.feishu.say(&s).await;
+    }
+    support::eventually("three inputs queued", || async {
+        let db = rusqlite::Connection::open(c.stack.db_path()).unwrap();
+        db.query_row(
+            "SELECT count(*) FROM runs WHERE session_id IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+            == 3
+    })
+    .await;
+    gate.notify_one();
+    c.settled_cards(3).await;
+    assert!(!prompt(&models, 1).contains("om_3"));
+    assert!(prompt(&models, 2).contains("om_3"));
+    worker.stop().await;
+}

@@ -31,8 +31,8 @@ pub struct WebhookTicket {
 pub enum WebhookAuth {
     /// The space's webhook token from an `Authorization: Bearer` header.
     Token(String),
-    /// A signed-in member, already checked by the caller.
-    Member,
+    /// A signed-in manager, already checked by the caller.
+    Manager(String),
 }
 
 pub struct WebhookService {
@@ -101,7 +101,15 @@ impl WebhookService {
             None => None,
         };
         self.store
-            .create_ticket(ticket, key, self.clock.now_ms())
+            .create_ticket_as(
+                ticket,
+                key,
+                self.clock.now_ms(),
+                match auth {
+                    WebhookAuth::Manager(id) => crate::Initiator::Console(id),
+                    WebhookAuth::Token(t) => crate::Initiator::Webhook(hash_token(&t)),
+                },
+            )
             .await
     }
 

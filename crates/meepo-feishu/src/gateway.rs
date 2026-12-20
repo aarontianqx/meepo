@@ -318,6 +318,11 @@ impl Gateway {
         };
         let folded = self.history.fold_quote(channel, msg).await;
         let message = ChatMessage {
+            direct: Some(meepo_server_domain::DirectMessage {
+                app_id: channel.app_id.clone(),
+                private: msg.chat_type == ChatType::P2p,
+                text: msg.text.clone(),
+            }),
             message_id: msg.message_id.clone(),
             text: folded.text,
             author_id: msg.sender_open_id.clone(),
@@ -450,6 +455,21 @@ impl Gateway {
         let action = event.action?;
         let value = action.value?;
         let operator = event.operator?.open_id?;
+        if value["action"] == "share_private" {
+            let id = value["runId"].as_str()?;
+            let channel = self.channel.borrow().id.clone();
+            let ok = self
+                .store
+                .confirm_share(&channel, id, &operator, self.clock.now_ms())
+                .await
+                .unwrap_or(false);
+            let (kind, message) = if ok {
+                ("success", "正在生成分享答复")
+            } else {
+                ("warning", "仅原提问者可确认一次，请检查请求是否已失效")
+            };
+            return Some(serde_json::json!({"toast":{"type":kind,"content":message}}));
+        }
         if value.get("action").and_then(Value::as_str) == Some(ANSWER_ACTION) {
             let (question_id, selection) =
                 selection_of_callback(&value, action.form_value.as_ref())?;

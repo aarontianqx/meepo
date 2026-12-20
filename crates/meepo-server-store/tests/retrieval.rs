@@ -1,0 +1,495 @@
+//! Authority must survive queueing and must not survive a grant being replaced.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use meepo_core::{Clock, DomainError, SessionKind, SpaceRole};
+use meepo_protocol::tool::ToolCallParams;
+use meepo_server_domain::*;
+use meepo_server_store::{Connection, SecretKey, SqliteStore};
+use serde_json::{Value, json};
+use std::{num::NonZeroUsize, sync::Arc};
+
+struct Now;
+impl Clock for Now {
+    fn now_ms(&self) -> i64 {
+        100
+    }
+}
+struct Fixture {
+    store: SqliteStore,
+    db: Connection,
+    space: String,
+    channel: String,
+    _dir: tempfile::TempDir,
+}
+impl Fixture {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let store = SqliteStore::open(
+            &path,
+            NonZeroUsize::MIN,
+            SecretKey::parse(&"12".repeat(32)).unwrap(),
+        )
+        .await
+        .unwrap();
+        let space = store
+            .create_space(
+                "owner",
+                NewSpace {
+                    name: "test".into(),
+                    ..Default::default()
+                },
+                1,
+            )
+            .await
+            .unwrap()
+            .id;
+        let channel = store
+            .create_channel(
+                ChannelInput {
+                    kind: ChannelKind::Feishu,
+                    name: "test".into(),
+                    space_id: space.clone(),
+                    app_id: "app".into(),
+                    app_secret: Some("example".into()),
+                    allowed_open_ids: vec![],
+                    bound_chat_ids: vec!["a".into(), "b".into()],
+                },
+                1,
+            )
+            .await
+            .unwrap()
+            .id;
+        Self {
+            store,
+            db: Connection::open(path).unwrap(),
+            space,
+            channel,
+            _dir: dir,
+        }
+    }
+    async fn send(&self, chat: &str, thread: &str, user: &str, text: &str) -> String {
+        self.send_on(
+            (&self.space, &self.channel, "app"),
+            chat,
+            thread,
+            user,
+            text,
+        )
+        .await
+    }
+    async fn send_on(
+        &self,
+        (space, channel, app): (&str, &str, &str),
+        chat: &str,
+        thread: &str,
+        user: &str,
+        text: &str,
+    ) -> String {
+        let private = chat == "dm";
+        let session = self
+            .store
+            .open_window(
+                OpenWindow {
+                    space_id: space.into(),
+                    channel_id: channel.into(),
+                    chat_id: chat.into(),
+                    thread_id: thread.into(),
+                    kind: if private {
+                        SessionKind::Main
+                    } else {
+                        SessionKind::Thread
+                    },
+                    anchor_message_id: None,
+                    prewarm_card_id: None,
+                },
+                2,
+            )
+            .await
+            .unwrap();
+        let message = ChatMessage {
+            direct: Some(DirectMessage {
+                app_id: app.into(),
+                private,
+                text: text.into(),
+            }),
+            message_id: meepo_core::new_id("msg"),
+            text: format!("hidden_quote {text}"),
+            author_id: user.into(),
+            author_name: "same name".into(),
+            chat_label: Some(chat.into()),
+            sent_at: Some(5),
+            attachments: vec![],
+        };
+        let id = self
+            .store
+            .post_chat_turn(channel, &session.id, message, 5)
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        self.start(&id);
+        id
+    }
+    fn start(&self, id: &str) {
+        self.db.execute("UPDATE runs SET status='running',worker_id='w',dispatch_epoch=2,lease_expires_at=500 WHERE id=?",[id]).unwrap();
+    }
+    async fn call(&self, id: &str, name: &str, args: Value) -> Result<Value, DomainError> {
+        self.store
+            .session_lookup(
+                "w",
+                ToolCallParams {
+                    run_id: id.into(),
+                    dispatch_epoch: 2,
+                    name: name.into(),
+                    args,
+                    binding_id: None,
+                    idempotency_key: "call".into(),
+                },
+                Arc::new(Now),
+            )
+            .await
+    }
+    async fn search(&self, id: &str, text: &str) -> Vec<Value> {
+        self.call(id, "session_search", json!({"query":text}))
+            .await
+            .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+    async fn link(&self) -> String {
+        let p = self
+            .store
+            .retrieval_settings(&self.space)
+            .await
+            .unwrap()
+            .people
+            .into_iter()
+            .find(|x| x.sender == "alice")
+            .unwrap();
+        self.store
+            .change_retrieval(
+                &self.space,
+                "owner",
+                RetrievalChange::Link {
+                    person: p.id.clone(),
+                    member: None,
+                },
+                30,
+            )
+            .await
+            .unwrap();
+        p.id
+    }
+}
+#[tokio::test]
+async fn visibility_precedes_search_paging_and_neighbor_selection() {
+    let f = Fixture::new().await;
+    f.send("a", "first", "alice", "发布窗口 Friday").await;
+    f.send("a", "first", "bob", "发布窗口 Monday").await;
+    f.send("b", "second", "bob", "发布窗口 other").await;
+    f.send("dm", "alice", "alice", "发布窗口 private").await;
+    f.send("dm", "bob", "bob", "发布窗口 unknown").await;
+    let r = f.send("a", "third", "alice", "find").await;
+    assert_eq!(f.search(&r, "发布").await.len(), 2);
+    assert!(f.search(&r, "hidden_quote").await.is_empty());
+    let q = json!({"query":"发布窗口","limit":1});
+    let page = f.call(&r, "session_search", q.clone()).await.unwrap();
+    let item = &page["items"][0];
+    assert_eq!(item["text"], "发布窗口 Monday");
+    let args = json!({"sessionRef":item["sessionRef"],"anchor":item["hitRef"]});
+    let context = f.call(&r, "session_read", args.clone()).await.unwrap();
+    assert_eq!(context["items"][0]["text"], "发布窗口 Friday");
+    let other = f.send("b", "fresh", "bob", "query").await;
+    assert!(f.call(&other, "session_read", args).await.is_err());
+    f.send("a", "extra", "alice", "发布窗口 later").await;
+    let mut next = q;
+    next["cursor"] = page["nextCursor"].clone();
+    let last = f.call(&r, "session_search", next.clone()).await.unwrap();
+    assert_eq!(last["items"][0]["text"], "发布窗口 Friday");
+    next["query"] = "Monday".into();
+    assert!(f.call(&r, "session_search", next).await.is_err());
+    let person = f.link().await;
+    assert_eq!(f.search(&r, "发布窗口").await.len(), 3);
+    let member = f.send("a", "third", "alice", "list all").await;
+    assert_eq!(f.search(&member, "发布窗口").await.len(), 3);
+    assert_eq!(
+        f.call(
+            &member,
+            "session_search",
+            json!({"scope":"space","query":"发布窗口"})
+        )
+        .await
+        .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(
+        f.call(
+            &member,
+            "session_search",
+            json!({"query":"发布","author":"self"})
+        )
+        .await
+        .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        f.call(&member, "session_list", json!({"scope":"space"}))
+            .await
+            .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert!(
+        f.call(&member, "session_list", json!({"scope":"private"}))
+            .await
+            .is_err()
+    );
+    let share = f.send("a", "third", "alice", "+我的私聊 查询").await;
+    let records = f.search(&share, "发布窗口").await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["text"], "发布窗口 private");
+    assert!(
+        f.call(&share, "session_list", json!({"scope":"space"}))
+            .await
+            .is_err()
+    );
+    let dm = f.send("dm", "alice", "alice", "汇总").await;
+    assert_eq!(f.search(&dm, "发布窗口").await.len(), 4);
+    f.store
+        .change_retrieval(&f.space, "owner", RetrievalChange::Unlink { person }, 60)
+        .await
+        .unwrap();
+    f.link().await;
+    assert!(f.call(&member, "session_list", json!({})).await.is_err());
+    f.db.execute("UPDATE runs SET lease_expires_at=99 WHERE id=?", [&r])
+        .unwrap();
+    assert!(f.call(&r, "session_list", json!({})).await.is_err());
+}
+#[tokio::test]
+async fn membership_is_not_management_and_share_consent_is_one_shot() {
+    let f = Fixture::new().await;
+    f.send("a", "1", "alice", "hello").await;
+    f.link().await;
+    let person = f
+        .store
+        .retrieval_settings(&f.space)
+        .await
+        .unwrap()
+        .people
+        .remove(0);
+    let member = person.member.unwrap();
+    assert_eq!(
+        f.store.role_of(&f.space, &member).await.unwrap(),
+        Some(SpaceRole::Member)
+    );
+    assert!(
+        f.store
+            .managed_memberships(&member)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(f.store.list_spaces(&member).await.unwrap().is_empty());
+    assert!(
+        f.store
+            .transfer_owner(&f.space, "owner", &member)
+            .await
+            .is_err()
+    );
+    let offer = f.send("a", "2", "alice", "查一下我的私聊").await;
+    f.db.execute(
+        "UPDATE runs SET status='completed',completed_at=10 WHERE id=?",
+        [&offer],
+    )
+    .unwrap();
+    assert!(
+        !f.store
+            .confirm_share(&f.channel, &offer, "bob", 11)
+            .await
+            .unwrap()
+    );
+    assert!(
+        f.store
+            .confirm_share(&f.channel, &offer, "alice", 11)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !f.store
+            .confirm_share(&f.channel, &offer, "alice", 12)
+            .await
+            .unwrap()
+    );
+    let stale = f.send("a", "3", "alice", "ask").await;
+    f.store
+        .bind_chats(&f.space, &f.channel, vec!["b".into()], 50)
+        .await
+        .unwrap();
+    f.store
+        .bind_chats(&f.space, &f.channel, vec!["a".into(), "b".into()], 51)
+        .await
+        .unwrap();
+    assert!(f.call(&stale, "session_list", json!({})).await.is_err());
+    let fresh = f.send("a", "4", "alice", "ask").await;
+    assert!(f.search(&fresh, "hello").await.is_empty());
+    f.store.remove_member(&f.space, &member).await.unwrap();
+    assert!(f.call(&fresh, "session_list", json!({})).await.is_err());
+}
+
+#[tokio::test]
+async fn long_context_keeps_the_hit_and_rebinding_expires_remote_references() {
+    let f = Fixture::new().await;
+    f.send("a", "one", "alice", "unique hit").await;
+    for _ in 0..10 {
+        f.send("a", "one", "alice", &"全".repeat(4000)).await;
+    }
+    f.link().await;
+    let r = f.send("b", "other", "alice", "ask").await;
+    let hit = f
+        .call(
+            &r,
+            "session_search",
+            json!({"scope":"space","query":"unique"}),
+        )
+        .await
+        .unwrap()["items"][0]
+        .clone();
+    let args = json!({"sessionRef":hit["sessionRef"],"anchor":hit["hitRef"],"limit":20});
+    let page = f.call(&r, "session_read", args).await.unwrap();
+    assert_eq!(page["items"][0]["text"], "unique hit");
+    assert_eq!(page["items"][1]["excerpt"], true);
+    assert!(serde_json::to_vec(&page).unwrap().len() <= 16 * 1024);
+    f.store
+        .bind_chats(&f.space, &f.channel, vec!["b".into()], 50)
+        .await
+        .unwrap();
+    f.store
+        .bind_chats(&f.space, &f.channel, vec!["a".into(), "b".into()], 51)
+        .await
+        .unwrap();
+    f.send("a", "one", "alice", "fresh").await;
+    assert!(
+        f.call(&r, "session_read", json!({"sessionRef":hit["sessionRef"]}))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn self_requires_verified_links_and_private_access_stays_with_the_receiving_app() {
+    let f = Fixture::new().await;
+    f.send("a", "local", "alice", "release local").await;
+    f.link().await;
+    let other = f
+        .store
+        .create_space(
+            "owner",
+            NewSpace {
+                name: "other".into(),
+                ..Default::default()
+            },
+            1,
+        )
+        .await
+        .unwrap()
+        .id;
+    for (space, app) in [(&f.space, "second"), (&other, "other")] {
+        let channel = f
+            .store
+            .create_channel(
+                ChannelInput {
+                    kind: ChannelKind::Feishu,
+                    name: app.into(),
+                    space_id: space.clone(),
+                    app_id: app.into(),
+                    app_secret: Some("example".into()),
+                    allowed_open_ids: vec![],
+                    bound_chat_ids: vec!["a".into()],
+                },
+                1,
+            )
+            .await
+            .unwrap()
+            .id;
+        for chat in ["a", "dm"] {
+            f.send_on(
+                (space, &channel, app),
+                chat,
+                "same",
+                "alice",
+                &format!("release {app} {chat}"),
+            )
+            .await;
+        }
+    }
+    let r = f.send("a", "new", "alice", "query").await;
+    let args = json!({"scope":"space","author":"self","query":"release"});
+    let before = f.call(&r, "session_search", args.clone()).await.unwrap();
+    assert_eq!(before["items"].as_array().unwrap().len(), 1);
+    let people = f.store.retrieval_settings(&f.space).await.unwrap().people;
+    assert_eq!(people.len(), 2);
+    let member = people.iter().find_map(|p| p.member.clone()).unwrap();
+    let person = people.iter().find(|p| p.channel == "second").unwrap();
+    f.store
+        .change_retrieval(
+            &f.space,
+            "owner",
+            RetrievalChange::Link {
+                person: person.id.clone(),
+                member: Some(member),
+            },
+            10,
+        )
+        .await
+        .unwrap();
+    let next = f.send("b", "next", "alice", "query").await;
+    let after = f.call(&next, "session_search", args).await.unwrap();
+    assert_eq!(after["items"].as_array().unwrap().len(), 2);
+    assert_eq!(after["items"][0]["text"], "release second a");
+    assert_eq!(
+        f.call(
+            &next,
+            "session_search",
+            json!({"scope":"space","query":"release"})
+        )
+        .await
+        .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let share = f
+        .send("a", "publication", "alice", "+我的私聊 release")
+        .await;
+    assert!(f.search(&share, "release").await.is_empty());
+}
+
+#[tokio::test]
+async fn retrieval_budget_is_shared_across_calls_and_independent_between_runs() {
+    let f = Fixture::new().await;
+    f.send("a", "old", "alice", &"长".repeat(4000)).await;
+    let r = f.send("a", "new", "alice", "query").await;
+    let hit = f.search(&r, "长").await.remove(0);
+    let args = json!({"sessionRef":hit["sessionRef"]});
+    let mut bytes = 0;
+    for _ in 0..25 {
+        let Ok(page) = f.call(&r, "session_read", args.clone()).await else {
+            break;
+        };
+        bytes += serde_json::to_vec(&page).unwrap().len();
+    }
+    assert!((40 * 1024..=48 * 1024).contains(&bytes));
+    assert!(f.call(&r, "session_read", args).await.is_err());
+    let next = f.send("a", "next", "alice", "query").await;
+    assert_eq!(f.search(&next, "长").await.len(), 1);
+}

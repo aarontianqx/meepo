@@ -2,6 +2,8 @@
 
 > **Scope**: Defines **Tickets** — independent, self-contained background tasks — including their state machine, attempt isolation, conservative retry eligibility, idempotency propagation, cancellation fencing, creation entry points, and origin-session receipts.
 
+A Ticket retains the creator’s [group retrieval authority](session-retrieval.md) across attempts. A receipt destination grants no access. Private access is never delegated.
+
 ## 1. Purpose and Isolation Model
 
 Interactive sessions optimize for stateful human dialogue pinned to one machine. Long-running, deferred, scheduled, or webhook-triggered jobs (audits, multi-step investigations, CI/alert triage, batch refactorings) are modeled as **Tickets**:

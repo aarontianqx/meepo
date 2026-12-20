@@ -379,6 +379,7 @@ impl QuestionService {
                         channel_id,
                         &session.id,
                         ChatMessage {
+                            direct: None,
                             message_id: format!("question:{}", question.id),
                             text: answer_text(question, answer),
                             author_id: answer.answered_by_open_id.clone(),

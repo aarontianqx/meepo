@@ -68,10 +68,11 @@ fn query(
 
 #[async_trait]
 impl ScheduleStore for SqliteStore {
-    async fn create_schedule(
+    async fn create_schedule_as(
         &self,
         schedule: NewSchedule,
         now: i64,
+        actor: meepo_server_domain::Initiator,
     ) -> Result<Schedule, DomainError> {
         self.write(move |tx| {
             let space = load_space(tx, &schedule.space_id)?;
@@ -125,6 +126,7 @@ impl ScheduleStore for SqliteStore {
                     target
                 ],
             )?;
+            crate::retrieval::delegate(tx, &space.id, &id, actor)?;
             load_schedule(tx, &id)
         })
         .await
@@ -222,7 +224,9 @@ impl ScheduleStore for SqliteStore {
                         origin_session_id,
                         idempotent: false,
                     };
-                    Ok(Fired::Ticket(insert_ticket(tx, &request, &space, fire.fired_at)?))
+                    let ticket=insert_ticket(tx,&request,&space,fire.fired_at)?;
+                    crate::retrieval::inherit(tx,&space.id,&schedule.id,&ticket.id)?;
+                    Ok(Fired::Ticket(ticket))
                 }
                 (ScheduleAction::ResumeSession { prompt, .. }, Some(session)) => {
                     let text = schedule_fire_text(
@@ -232,6 +236,7 @@ impl ScheduleStore for SqliteStore {
                         &prompt,
                     );
                     let (_, run) = queue_turn(tx, &session, &Turn::System { text }, fire.fired_at)?;
+                    crate::retrieval::inherit(tx,&schedule.space_id,&schedule.id,&run.id)?;
                     Ok(Fired::Turn(run))
                 }
                 (ScheduleAction::ResumeSession { .. }, None) => Ok(Fired::Skipped),

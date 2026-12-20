@@ -158,6 +158,8 @@ impl fmt::Debug for ModelConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RunDispatchParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_share: Option<PrivateShare>,
     pub run_id: String,
     /// 1 for the first dispatch; raised when the server redispatches before `run_started`.
     pub dispatch_epoch: u32,
@@ -210,4 +212,12 @@ pub struct UploadParams {
     pub kind: MediaKind,
     pub file_name: String,
     pub target_chat_id: Option<String>,
+}
+
+/// A single isolated publication. No private evidence travels in the dispatch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum PrivateShare {
+    Offer,
+    Answer { request: String },
 }

@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use meepo_core::{DomainError, SpaceMember, SpaceRole};
-use meepo_server_domain::MemberStore;
+use meepo_server_domain::{ImPerson, MemberStore, RetrievalChange, RetrievalSettings};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::error::StoreError;
@@ -16,7 +16,7 @@ fn member_from_row(row: &Row) -> rusqlite::Result<SpaceMember> {
     Ok(SpaceMember {
         space_id: row.get(0)?,
         user_id: row.get(1)?,
-        role: SpaceRole::parse(&role).unwrap_or(SpaceRole::Operator),
+        role: SpaceRole::parse(&role).unwrap_or(SpaceRole::Member),
         created_at: row.get(3)?,
     })
 }
@@ -39,6 +39,95 @@ fn find_member(
 
 #[async_trait]
 impl MemberStore for SqliteStore {
+    async fn retrieval_settings(&self, space: &str) -> Result<RetrievalSettings, DomainError> {
+        let space = space.to_owned();
+        self.read(move |db| {
+            let mut stmt = db.prepare(
+                "SELECT p.id,c.name,p.display_name,p.sender,p.member
+               FROM im_people p JOIN channels c ON c.id=p.channel_id
+               WHERE c.space_id=? ORDER BY c.name,p.display_name,p.id",
+            )?;
+            let people = stmt
+                .query_map([&space], |r| {
+                    Ok(ImPerson {
+                        id: r.get(0)?,
+                        channel: r.get(1)?,
+                        name: r.get(2)?,
+                        sender: r.get(3)?,
+                        member: r.get(4)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            let webhook_enabled = db
+                .query_row(
+                    "SELECT search_grant IS NOT NULL FROM webhook_tokens WHERE space_id=?",
+                    [space],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(RetrievalSettings {
+                people,
+                webhook_enabled,
+            })
+        })
+        .await
+    }
+
+    async fn change_retrieval(
+        &self,
+        space: &str,
+        actor: &str,
+        change: RetrievalChange,
+        now: i64,
+    ) -> Result<(), DomainError> {
+        let (space, actor) = (space.to_owned(), actor.to_owned());
+        self.write(move |tx| {
+            if find_member(tx, &space, &actor)?.is_none_or(|m| m.role != SpaceRole::Owner) {
+                return Err(DomainError::Unauthorized("space owner required".into()).into());
+            }
+            let affected = match change {
+                RetrievalChange::Link { person, member } => {
+                    let user = if let Some(user) = member {
+                        find_member(tx, &space, &user)?
+                            .ok_or_else(|| DomainError::NotFound("member".into()))?;
+                        user
+                    } else {
+                        let id = meepo_core::new_id("member");
+                        tx.execute(
+                            "INSERT INTO space_members(space_id,user_id,role,created_at)
+                             VALUES(?,?,'member',?)",
+                            params![space, id, now],
+                        )?;
+                        id
+                    };
+                    tx.execute(
+                        "UPDATE im_people SET member=?,link=? WHERE id=? AND member IS NULL
+                          AND channel_id IN (SELECT id FROM channels WHERE space_id=?)",
+                        params![user, meepo_core::new_id("link"), person, space],
+                    )?
+                }
+                RetrievalChange::Unlink { person } => tx.execute(
+                    "UPDATE im_people SET member=NULL,link=NULL WHERE id=? AND member IS NOT NULL
+                      AND channel_id IN (SELECT id FROM channels WHERE space_id=?)",
+                    params![person, space],
+                )?,
+                RetrievalChange::Webhook { enabled } => tx.execute(
+                    "UPDATE webhook_tokens SET search_grant=CASE WHEN ? THEN
+                      coalesce(search_grant,?) ELSE NULL END WHERE space_id=?",
+                    params![enabled, meepo_core::new_id("service"), space],
+                )?,
+            };
+            if affected != 1 {
+                return Err(DomainError::Conflict(
+                    "Identity or webhook changed. Refresh and retry.".into(),
+                )
+                .into());
+            }
+            Ok(())
+        })
+        .await
+    }
+
     async fn role_of(
         &self,
         space_id: &str,
@@ -49,11 +138,11 @@ impl MemberStore for SqliteStore {
             .await
     }
 
-    async fn memberships(&self, user_id: &str) -> Result<Vec<SpaceMember>, DomainError> {
+    async fn managed_memberships(&self, user_id: &str) -> Result<Vec<SpaceMember>, DomainError> {
         let user_id = user_id.to_owned();
         self.read(move |conn| {
             let mut statement = conn.prepare(&format!(
-                "SELECT {MEMBER_COLUMNS} FROM space_members WHERE user_id = ?1 ORDER BY created_at, space_id"
+                "SELECT {MEMBER_COLUMNS} FROM space_members WHERE user_id = ?1 AND role IN ('owner','operator') ORDER BY created_at, space_id"
             ))?;
             let rows = statement.query_map([user_id], member_from_row)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -134,9 +223,11 @@ impl MemberStore for SqliteStore {
             if current.map(|m| m.role) != Some(SpaceRole::Owner) {
                 return Err(DomainError::Validation(format!("{from} is not the owner")).into());
             }
-            if from == to || find_member(tx, &space_id, &to)?.is_none() {
+            if from == to
+                || find_member(tx, &space_id, &to)?.is_none_or(|m| m.role == SpaceRole::Member)
+            {
                 return Err(DomainError::Validation(
-                    "the new owner must be another member of the space".to_owned(),
+                    "the new owner must be an operator in the space".to_owned(),
                 )
                 .into());
             }

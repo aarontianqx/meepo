@@ -17,6 +17,10 @@ type Shared = State<Arc<AppState>>;
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(
+            "/api/spaces/{id}/retrieval",
+            get(retrieval).post(change_retrieval),
+        )
+        .route(
             "/api/spaces/{id}/members",
             get(list_members).post(add_member),
         )
@@ -30,6 +34,22 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
         .route("/api/enrollments/{id}/spaces", post(add_enrollment_space))
         .route("/api/enrollments/{id}/revoke", post(revoke_enrollment))
+}
+
+async fn retrieval(
+    State(state): Shared,
+    Extension(who): Extension<Identity>,
+    Path(id): Path<String>,
+) -> Result<Json<meepo_server_domain::RetrievalSettings>, ApiError> {
+    Ok(Json(state.console.retrieval_settings(&id, &who).await?))
+}
+async fn change_retrieval(
+    State(state): Shared,
+    Extension(who): Extension<Identity>,
+    Path(id): Path<String>,
+    Body(body): Body<meepo_server_domain::RetrievalChange>,
+) -> Result<Json<meepo_server_domain::RetrievalSettings>, ApiError> {
+    Ok(Json(state.console.change_retrieval(&id, &who, body).await?))
 }
 
 async fn list_members(

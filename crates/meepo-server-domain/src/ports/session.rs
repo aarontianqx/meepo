@@ -21,7 +21,11 @@ pub enum Turn {
         author_name: String,
     },
     /// An attributed console note (`POST /api/sessions/:id/mailbox`).
-    ConsoleNote { text: String, from: String },
+    ConsoleNote {
+        text: String,
+        from: String,
+        author_id: String,
+    },
     /// A note the server writes to wake the session: a schedule fire or a ticket receipt.
     System { text: String },
     /// A message a person sent in an IM window.
@@ -45,7 +49,9 @@ impl Turn {
     pub fn prompt(&self) -> String {
         match self {
             Turn::User { text, .. } => text.clone(),
-            Turn::ConsoleNote { text, from } => format!("[Console message from {from}]\n{text}"),
+            Turn::ConsoleNote { text, from, .. } => {
+                format!("[Console message from {from}]\n{text}")
+            }
             Turn::System { text } => text.clone(),
             Turn::Chat(chat) => format_user_message(
                 &chat.text,

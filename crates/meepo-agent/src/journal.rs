@@ -62,11 +62,19 @@ struct Line {
 pub struct Journal {
     pub(crate) reported: Option<Reported>,
     pub(crate) degraded: bool,
-    file: File,
+    file: Option<File>,
     entries: usize,
 }
 
 impl Journal {
+    pub(crate) fn transient() -> Self {
+        Self {
+            reported: None,
+            degraded: false,
+            file: None,
+            entries: 0,
+        }
+    }
     /// Only a complete first line can prove this is a usable local generation.
     pub fn current(path: &Path) -> Result<bool, JournalError> {
         use std::io::{BufRead, BufReader};
@@ -93,7 +101,9 @@ impl Journal {
         File::create(&tmp)?;
         let (mut journal, _) = Self::open(&tmp)?;
         journal.append_compaction(messages, 0, degraded)?;
-        journal.file.sync_all()?;
+        if let Some(file) = &journal.file {
+            file.sync_all()?;
+        }
         drop(journal);
         std::fs::rename(tmp, path)?;
         Ok(())
@@ -174,7 +184,7 @@ impl Journal {
         }
         Ok((
             Journal {
-                file,
+                file: Some(file),
                 entries,
                 reported,
                 degraded,
@@ -221,6 +231,10 @@ impl Journal {
     }
 
     fn append(&mut self, entry: Entry) -> Result<(), JournalError> {
+        let Some(file) = &mut self.file else {
+            self.entries += 1;
+            return Ok(());
+        };
         let mut line = serde_json::to_string(&Line {
             v: FORMAT_VERSION,
             entry,
@@ -228,7 +242,7 @@ impl Journal {
         .map_err(JournalError::Encode)?;
         line.push('\n');
         // One write call keeps the window for a torn line as small as the OS allows.
-        self.file.write_all(line.as_bytes())?;
+        file.write_all(line.as_bytes())?;
         self.entries += 1;
         Ok(())
     }

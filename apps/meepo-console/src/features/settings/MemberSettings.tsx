@@ -1,12 +1,13 @@
 import { useState } from 'react';
 
+import type { RetrievalChange } from '../../api/contract.generated';
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { invalidate, useQuery } from '../../api/query';
 import { useMe, useSpace } from '../../app/context';
 import { Avatar, Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
-import { Field, Input } from '../../ui/Form';
+import { Field, Input, Select, Switch } from '../../ui/Form';
 import { ErrorState, ListSkeleton, Time } from '../../ui/Misc';
 import { useConfirm } from '../../ui/Modal';
 import { useAction } from '../../ui/useAction';
@@ -19,12 +20,35 @@ export function MemberSettings(): React.JSX.Element {
   const members = useQuery(keys.members(space.id), () => api.listMembers(space.id));
   const [userId, setUserId] = useState('');
 
+  const settings = useQuery(keys.retrieval(space.id), () => api.retrieval(space.id));
+  const [person, setPerson] = useState('');
+  const [target, setTarget] = useState('');
+  if (settings.error && !settings.data)
+    return <ErrorState message={settings.error} onRetry={() => void settings.refresh()} />;
   if (members.error && !members.data)
     return <ErrorState message={members.error} onRetry={() => void members.refresh()} />;
-  if (!members.data) return <ListSkeleton rows={3} />;
+  if (!members.data || !settings.data) return <ListSkeleton rows={3} />;
 
   const isOwner = members.data.some((m) => m.userId === me.userId && m.role === 'owner');
-  const refresh = (): void => invalidate(keys.members(space.id));
+  const refresh = (): void => {
+    invalidate(keys.members(space.id));
+    invalidate(keys.retrieval(space.id));
+  };
+  const { people, webhookEnabled } = settings.data;
+  const available = people.filter((p) => !p.member);
+  const selected = available.find((p) => p.id === person);
+  const display = (id: string): string => people.find((p) => p.member === id)?.name ?? id;
+  const change = async (body: RetrievalChange): Promise<void> => {
+    const result = await run(() => api.changeRetrieval(space.id, body), {
+      success: 'Retrieval permissions updated',
+      key: body.action,
+    });
+    if (result) {
+      setPerson('');
+      setTarget('');
+      refresh();
+    }
+  };
 
   const add = async (): Promise<void> => {
     const id = userId.trim();
@@ -69,6 +93,65 @@ export function MemberSettings(): React.JSX.Element {
 
   return (
     <>
+      {isOwner ? (
+        <section className='card card-pad stack'>
+          <div>
+            <h3 className='card-title'>Link a chat identity</h3>
+            <p className='muted'>
+              Members can search recorded messages across all current and future groups in this
+              space, even groups they have not joined. Removing access cannot recall shared answers.
+              A new member has no console access.
+            </p>
+          </div>
+          {available.length ? (
+            <>
+              <Field
+                label='Chat identity'
+                hint='Check the sender ID before linking accounts with similar names.'
+              >
+                <Select value={person} onChange={(e) => setPerson(e.target.value)}>
+                  <option value=''>Choose a sender</option>
+                  {available.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} · {p.channel} · {p.sender}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label='Space member'>
+                <Select value={target} onChange={(e) => setTarget(e.target.value)}>
+                  <option value=''>Create a new member</option>
+                  {members.data.map((m) => (
+                    <option key={m.userId} value={m.userId}>
+                      {display(m.userId)} · {m.role} · {m.userId}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <div className='row'>
+                <Button
+                  variant='primary'
+                  icon='plus'
+                  loading={pendingKey === 'link'}
+                  disabled={pending || !selected}
+                  onClick={() => void change({ action: 'link', person, member: target || null })}
+                >
+                  {target ? 'Link identity' : 'Add member'}
+                </Button>
+              </div>
+            </>
+          ) : (
+            <p className='faint'>
+              No unlinked senders. Send a message to a connected bot, then refresh.
+            </p>
+          )}
+          <div className='row'>
+            <Button size='sm' variant='ghost' onClick={refresh}>
+              Refresh senders
+            </Button>
+          </div>
+        </section>
+      ) : null}
       <form
         className='card card-pad stack'
         onSubmit={(event) => {
@@ -77,10 +160,10 @@ export function MemberSettings(): React.JSX.Element {
         }}
       >
         <div>
-          <h3 className='card-title'>Add a teammate</h3>
+          <h3 className='card-title'>Add a console operator</h3>
           <p className='muted'>
-            Members can use every part of the space. The owner additionally manages membership and
-            can delete it.
+            Operators can manage space settings, workers and conversations. Link their chat
+            identities separately for cross-group search.
           </p>
         </div>
         <div className='row-end'>
@@ -101,7 +184,7 @@ export function MemberSettings(): React.JSX.Element {
             loading={pending && pendingKey === undefined}
             disabled={!userId.trim()}
           >
-            Add
+            Add operator
           </Button>
         </div>
       </form>
@@ -113,27 +196,51 @@ export function MemberSettings(): React.JSX.Element {
         <ul className='member-list'>
           {members.data.map((m) => (
             <li key={m.userId} className='member-row'>
-              <Avatar name={m.userId} round />
+              <Avatar name={display(m.userId)} round />
               <div className='member-main'>
-                <strong className='truncate'>{m.userId}</strong>
+                <strong className='truncate'>{display(m.userId)}</strong>
+                {display(m.userId) !== m.userId ? (
+                  <div className='faint truncate'>{m.userId}</div>
+                ) : null}
+                {people
+                  .filter((p) => p.member === m.userId)
+                  .map((p) => (
+                    <div className='row' key={p.id}>
+                      <span className='muted truncate' title={p.sender}>
+                        {p.channel} · {p.name} · {p.sender}
+                      </span>
+                      {isOwner ? (
+                        <Button
+                          disabled={pending}
+                          size='sm'
+                          variant='ghost'
+                          onClick={() => void change({ action: 'unlink', person: p.id })}
+                        >
+                          Unlink
+                        </Button>
+                      ) : null}
+                    </div>
+                  ))}
                 {m.userId === me.userId ? <span className='faint'> (you)</span> : null}
                 <div className='faint' style={{ fontSize: 12 }}>
                   Joined <Time at={m.createdAt} />
                 </div>
               </div>
               <Badge tone={m.role === 'owner' ? 'accent' : 'neutral'} size='sm'>
-                {m.role === 'owner' ? 'Owner' : 'Member'}
+                {m.role === 'owner' ? 'Owner' : m.role === 'operator' ? 'Operator' : 'Member'}
               </Badge>
               {isOwner && m.role !== 'owner' ? (
                 <div className='row'>
-                  <Button
-                    size='sm'
-                    variant='ghost'
-                    loading={pendingKey === `tx:${m.userId}`}
-                    onClick={() => void transfer(m.userId)}
-                  >
-                    Make owner
-                  </Button>
+                  {m.role === 'operator' ? (
+                    <Button
+                      size='sm'
+                      variant='ghost'
+                      loading={pendingKey === `tx:${m.userId}`}
+                      onClick={() => void transfer(m.userId)}
+                    >
+                      Make owner
+                    </Button>
+                  ) : null}
                   <Button
                     size='sm'
                     variant='ghost'
@@ -148,6 +255,21 @@ export function MemberSettings(): React.JSX.Element {
           ))}
         </ul>
       </section>
+      {webhookEnabled !== null ? (
+        <section className='card card-pad stack'>
+          <h3 className='card-title'>Webhook tickets</h3>
+          <Switch
+            checked={webhookEnabled}
+            label='Allow cross-group search'
+            disabled={!isOwner || pending}
+            onChange={(enabled) => void change({ action: 'webhook', enabled })}
+          />
+          <p className='muted'>
+            Applies to new tickets created with the current webhook token. Disabling access or
+            replacing the token revokes future reads for existing tickets.
+          </p>
+        </section>
+      ) : null}
     </>
   );
 }

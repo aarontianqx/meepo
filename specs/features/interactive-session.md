@@ -59,7 +59,7 @@ Inbound turns normalize **text**, **rich text**, **explicit user quotes**, **fil
 
 ### Queued Turn Merging
 
-The server queues session turns while the worker is busy or offline. At claim time it dispatches the earliest queued run and folds the other queued inputs of that session into it in order, including their attachments. Each absorbed run ends as `merged` with `mergedIntoRunId` pointing to the survivor. This happens in the same transaction as the claim, so the worker receives one [combined input](prompt-and-context.md#session-turn-envelopes) and never drains a second queue.
+The server queues session turns while the worker is busy or offline. At claim time it dispatches the earliest queued run and folds only consecutive compatible inputs from the same principal with identical [retrieval authority](session-retrieval.md) into it in order, including their attachments. Each absorbed run ends as `merged` with `mergedIntoRunId` pointing to the survivor. This happens in the same transaction as the claim, so the worker receives one [combined input](prompt-and-context.md#session-turn-envelopes) and never drains a second queue.
 
 ### Delivery Modes
 
@@ -92,7 +92,8 @@ _Rationale: Rebinding is most urgently needed when a developer laptop goes offli
   1. Collapsible thinking panel (`💭 思考中` while streaming, `思考过程` once settled; retains latest `6,000` chars of reasoning). Shown on the **first card only**.
   2. Tool status pills (`⏳` running, `✓` completed, `⚠️` failed + backticked tool name; latest `10` tools; never arguments or results). Shown on the **first card only**; any pill still `running` when a run fails transitions to `⚠️`.
   3. Markdown answer body (paginated by the card's serialized size: the platform refuses cards past 30 KB, so a page takes what fits in about 26 KB next to the thinking panel and pills, counting JSON escapes — overflowing streams finalize the current card with `↓ 内容较长，后续见下一张卡片` and open a continuation card). Page splits prefer a nearby line break and automatically close/reopen fenced code blocks cut across pages. The platform also caps the syntax tokens of highlighted code (roughly 550 lines of ordinary code per card, whatever the byte size); a card refused for that reason is rendered again with fences stripped of their language, and the run's later cards stay that way. A run cut off inside a code fence closes it before the failure notice.
-  4. `停止` danger button (`action: 'abort_run'`, `runId`), shown **only** while streaming and available to any author of a user message in the surviving run or its merged inputs (Console members may also abort via `/api/sessions/:id/runs/:runId/abort`).
+  4. A completed [private sharing offer](session-retrieval.md) carries a one-use `share_private` action for the original sender.
+  5. `停止` danger button (`action: 'abort_run'`, `runId`), shown **only** while streaming and available to any author of a user message in the surviving run or its merged inputs (Space managers may also abort via `/api/sessions/:id/runs/:runId/abort`).
 - **Localized settlement & failure notices**:
   - User stop (`abort_run` / Console Stop / worker `aborted`): appends neutral `> ⏹ 已停止` rather than an error banner.
   - Session reset, rebind, or close (`session_changed`): `会话已被重置或换绑，本次执行已中断。` A run fenced as `interrupted` in storage renders `本次执行已中断。`; a `cancelled` ticket renders `任务已取消。`.

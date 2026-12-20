@@ -98,11 +98,12 @@ pub(crate) fn insert_ticket(
 
 #[async_trait]
 impl TicketStore for SqliteStore {
-    async fn create_ticket(
+    async fn create_ticket_as(
         &self,
         ticket: NewTicket,
         webhook: Option<WebhookKey>,
         now: i64,
+        actor: meepo_server_domain::Initiator,
     ) -> Result<Ticket, DomainError> {
         let ticket = normalize_new_ticket(ticket)?;
         self.write(move |tx| {
@@ -127,6 +128,7 @@ impl TicketStore for SqliteStore {
                 }
             }
             let created = insert_ticket(tx, &ticket, &space, now)?;
+            crate::retrieval::delegate(tx,&space.id,&created.id,actor)?;
             if let Some(webhook) = webhook {
                 tx.execute(
                     "INSERT INTO webhook_requests (space_id, key, fingerprint, ticket_id, created_at) \

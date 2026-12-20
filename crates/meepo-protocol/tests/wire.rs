@@ -221,7 +221,7 @@ mod golden {
     #[test]
     fn hello() {
         let params = serde_json::from_value::<HelloParams>(json!({
-            "protocol": {"min": 5, "max": 5}, "workerId": "w1", "hostname": "h", "os": "linux",
+            "protocol": {"min": 6, "max": 6}, "workerId": "w1", "hostname": "h", "os": "linux",
             "arch": "aarch64", "tags": ["gpu"], "capacity": {"maxSlots": 4}, "version": "0.1.0",
             "features": []
         }))
@@ -308,6 +308,7 @@ mod golden {
                 image_input: false,
             },
             server_tools: vec![],
+            private_share: None,
             timeout_seconds: None,
         };
         let value = serde_json::to_value(&params).unwrap();

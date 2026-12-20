@@ -110,8 +110,8 @@ impl ConsoleApi {
         }
     }
 
-    /// The caller's role in the space; `Unauthorized` for a non-member.
-    pub async fn require_member(
+    /// Only owners and operators may administer the space.
+    pub async fn require_manager(
         &self,
         space_id: &str,
         who: &Identity,
@@ -119,13 +119,18 @@ impl ConsoleApi {
         self.store
             .role_of(space_id, &who.user_id)
             .await?
-            .ok_or_else(|| DomainError::Unauthorized(format!("not a member of space {space_id}")))
+            .filter(|r| matches!(r, SpaceRole::Owner | SpaceRole::Operator))
+            .ok_or_else(|| {
+                DomainError::Unauthorized(format!(
+                    "management access required for space {space_id}"
+                ))
+            })
     }
 
     async fn require_owner(&self, space_id: &str, who: &Identity) -> Result<(), DomainError> {
-        match self.require_member(space_id, who).await? {
+        match self.require_manager(space_id, who).await? {
             SpaceRole::Owner => Ok(()),
-            SpaceRole::Operator => {
+            SpaceRole::Operator | SpaceRole::Member => {
                 Err(DomainError::Unauthorized("space owner required".to_owned()))
             }
         }
@@ -147,7 +152,7 @@ impl ConsoleApi {
         space_id: &str,
         who: &Identity,
     ) -> Result<SpaceView, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.space_view(space_id).await
     }
 
@@ -169,7 +174,7 @@ impl ConsoleApi {
         who: &Identity,
         update: SpaceUpdate,
     ) -> Result<SpaceView, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.store
             .update_space(space_id, update, self.clock.now_ms())
             .await?;
@@ -192,7 +197,7 @@ impl ConsoleApi {
         who: &Identity,
         choice: Option<ModelChoice>,
     ) -> Result<SpaceView, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.store.set_space_model(space_id, choice).await?;
         self.space_view(space_id).await
     }
@@ -204,7 +209,7 @@ impl ConsoleApi {
         who: &Identity,
         worker_id: &str,
     ) -> Result<(SpaceView, Fallout), DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         let (_, fallout) = self
             .store
             .switch_binding(space_id, worker_id, self.clock.now_ms())
@@ -217,7 +222,7 @@ impl ConsoleApi {
         space_id: &str,
         who: &Identity,
     ) -> Result<SpaceUsage, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.store.space_usage(space_id).await
     }
 
@@ -226,7 +231,7 @@ impl ConsoleApi {
         space_id: &str,
         who: &Identity,
     ) -> Result<Vec<Channel>, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         let channels = self.store.list_channels().await?;
         Ok(channels
             .into_iter()
@@ -241,7 +246,7 @@ impl ConsoleApi {
         channel_id: &str,
         chat_ids: Vec<String>,
     ) -> Result<(), DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.store
             .bind_chats(space_id, channel_id, chat_ids, self.clock.now_ms())
             .await
@@ -255,12 +260,33 @@ impl ConsoleApi {
 
     // --- members ---
 
+    pub async fn retrieval_settings(
+        &self,
+        id: &str,
+        who: &Identity,
+    ) -> Result<crate::RetrievalSettings, DomainError> {
+        self.require_manager(id, who).await?;
+        self.store.retrieval_settings(id).await
+    }
+    pub async fn change_retrieval(
+        &self,
+        id: &str,
+        who: &Identity,
+        change: crate::RetrievalChange,
+    ) -> Result<crate::RetrievalSettings, DomainError> {
+        self.require_owner(id, who).await?;
+        self.store
+            .change_retrieval(id, &who.user_id, change, self.clock.now_ms())
+            .await?;
+        self.retrieval_settings(id, who).await
+    }
+
     pub async fn list_members(
         &self,
         space_id: &str,
         who: &Identity,
     ) -> Result<Vec<SpaceMember>, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.store.list_members(space_id).await
     }
 
@@ -270,7 +296,7 @@ impl ConsoleApi {
         who: &Identity,
         user_id: &str,
     ) -> Result<SpaceMember, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         let user_id = user_id.trim();
         if user_id.is_empty() {
             return Err(DomainError::Validation(
@@ -318,9 +344,9 @@ impl ConsoleApi {
         space_id: Option<&str>,
     ) -> Result<Vec<WorkerNode>, DomainError> {
         if let Some(space_id) = space_id {
-            self.require_member(space_id, who).await?;
+            self.require_manager(space_id, who).await?;
         }
-        let mine = self.member_space_ids(who).await?;
+        let mine = self.managed_space_ids(who).await?;
         let workers = self
             .store
             .list_workers(space_id, self.clock.now_ms(), self.offline_after_ms)
@@ -340,7 +366,7 @@ impl ConsoleApi {
             .store
             .get_worker(worker_id, self.clock.now_ms(), self.offline_after_ms)
             .await?;
-        let mine = self.member_space_ids(who).await?;
+        let mine = self.managed_space_ids(who).await?;
         if worker.space_ids.iter().any(|id| mine.contains(id)) {
             Ok(worker)
         } else {
@@ -358,7 +384,7 @@ impl ConsoleApi {
     ) -> Result<Vec<EnrollmentRecord>, DomainError> {
         match space_id {
             Some(space_id) => {
-                self.require_member(space_id, who).await?;
+                self.require_manager(space_id, who).await?;
                 self.store.list_enrollments(space_id).await
             }
             None => self.store.list_enrollments_issued_by(&who.user_id).await,
@@ -407,8 +433,8 @@ impl ConsoleApi {
             .await
     }
 
-    async fn member_space_ids(&self, who: &Identity) -> Result<Vec<String>, DomainError> {
-        let memberships = self.store.memberships(&who.user_id).await?;
+    async fn managed_space_ids(&self, who: &Identity) -> Result<Vec<String>, DomainError> {
+        let memberships = self.store.managed_memberships(&who.user_id).await?;
         Ok(memberships.into_iter().map(|m| m.space_id).collect())
     }
 
@@ -419,7 +445,7 @@ impl ConsoleApi {
         who: &Identity,
         space_id: &str,
     ) -> Result<Session, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.store
             .create_session(space_id, &who.user_id, self.clock.now_ms())
             .await
@@ -430,7 +456,7 @@ impl ConsoleApi {
         who: &Identity,
         space_id: &str,
     ) -> Result<Vec<SessionItem>, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.store.list_sessions(space_id).await
     }
 
@@ -441,7 +467,7 @@ impl ConsoleApi {
         session_id: &str,
     ) -> Result<Session, DomainError> {
         let session = self.store.get_session(session_id).await?;
-        self.require_member(&session.space_id, who).await?;
+        self.require_manager(&session.space_id, who).await?;
         Ok(session)
     }
 
@@ -489,6 +515,7 @@ impl ConsoleApi {
         text: String,
     ) -> Result<PostedTurn, DomainError> {
         let turn = Turn::ConsoleNote {
+            author_id: who.user_id.clone(),
             text,
             from: who.display_name.clone(),
         };
@@ -537,7 +564,7 @@ impl ConsoleApi {
 
     pub async fn run_for(&self, who: &Identity, run_id: &str) -> Result<Run, DomainError> {
         let run = self.store.get_run(run_id).await?;
-        self.require_member(&run.space_id, who).await?;
+        self.require_manager(&run.space_id, who).await?;
         Ok(run)
     }
 
@@ -558,9 +585,14 @@ impl ConsoleApi {
         who: &Identity,
         ticket: NewTicket,
     ) -> Result<Ticket, DomainError> {
-        self.require_member(&ticket.space_id, who).await?;
+        self.require_manager(&ticket.space_id, who).await?;
         self.store
-            .create_ticket(ticket, None, self.clock.now_ms())
+            .create_ticket_as(
+                ticket,
+                None,
+                self.clock.now_ms(),
+                crate::Initiator::Console(who.user_id.clone()),
+            )
             .await
     }
 
@@ -572,17 +604,17 @@ impl ConsoleApi {
     ) -> Result<Vec<Ticket>, DomainError> {
         let spaces = match space_id {
             Some(space_id) => {
-                self.require_member(space_id, who).await?;
+                self.require_manager(space_id, who).await?;
                 vec![space_id.to_owned()]
             }
-            None => self.member_space_ids(who).await?,
+            None => self.managed_space_ids(who).await?,
         };
         self.store.list_tickets(&spaces).await
     }
 
     pub async fn get_ticket(&self, who: &Identity, ticket_id: &str) -> Result<Ticket, DomainError> {
         let ticket = self.store.get_ticket(ticket_id).await?;
-        self.require_member(&ticket.space_id, who).await?;
+        self.require_manager(&ticket.space_id, who).await?;
         Ok(ticket)
     }
 
@@ -636,7 +668,7 @@ impl ConsoleApi {
         who: &Identity,
         space_id: &str,
     ) -> Result<Vec<ScheduleItem>, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.schedules.list(space_id).await
     }
 
@@ -647,7 +679,7 @@ impl ConsoleApi {
         timing: ScheduleTiming,
         action: ScheduleAction,
     ) -> Result<Schedule, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.schedules
             .create(space_id, timing, action, &who.user_id)
             .await
@@ -659,13 +691,13 @@ impl ConsoleApi {
         schedule_id: &str,
     ) -> Result<Schedule, DomainError> {
         let schedule = self.schedules.get(schedule_id).await?;
-        self.require_member(&schedule.space_id, who).await?;
+        self.require_manager(&schedule.space_id, who).await?;
         self.schedules.cancel(schedule_id).await
     }
 
     // --- webhook token ---
 
-    /// Creates a ticket from a webhook request on behalf of a signed-in member.
+    /// Creates a ticket from a webhook request on behalf of a signed-in manager.
     pub async fn create_webhook_ticket(
         &self,
         who: &Identity,
@@ -673,9 +705,14 @@ impl ConsoleApi {
         request: WebhookTicket,
         idempotency_key: Option<&str>,
     ) -> Result<Ticket, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.webhooks
-            .create_ticket(space_id, WebhookAuth::Member, request, idempotency_key)
+            .create_ticket(
+                space_id,
+                WebhookAuth::Manager(who.user_id.clone()),
+                request,
+                idempotency_key,
+            )
             .await
     }
 
@@ -703,7 +740,7 @@ impl ConsoleApi {
         who: &Identity,
         space_id: &str,
     ) -> Result<String, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.webhooks.issue_token(space_id).await
     }
 
@@ -712,7 +749,7 @@ impl ConsoleApi {
         who: &Identity,
         space_id: &str,
     ) -> Result<(), DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.webhooks.revoke_token(space_id).await?;
         Ok(())
     }
@@ -726,7 +763,7 @@ impl ConsoleApi {
         prefix: Option<&str>,
         limit: Option<u64>,
     ) -> Result<Vec<MemoryMetadata>, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.memory.list(space_id, prefix, limit).await
     }
 
@@ -738,7 +775,7 @@ impl ConsoleApi {
         prefix: Option<&str>,
         limit: Option<u64>,
     ) -> Result<Vec<MemorySearchHit>, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.memory.search(space_id, query, prefix, limit).await
     }
 
@@ -749,7 +786,7 @@ impl ConsoleApi {
         path: &str,
         window: ReadWindow,
     ) -> Result<MemoryWindow, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.memory.read(space_id, path, window).await
     }
 
@@ -760,7 +797,7 @@ impl ConsoleApi {
         path: &str,
         input: MemoryWriteInput,
     ) -> Result<MemoryMetadata, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         let actor = MemoryActor::Console {
             user_id: who.user_id.clone(),
         };
@@ -775,7 +812,7 @@ impl ConsoleApi {
         path: &str,
         expected_revision: u64,
     ) -> Result<u64, DomainError> {
-        self.require_member(space_id, who).await?;
+        self.require_manager(space_id, who).await?;
         self.memory.delete(space_id, path, expected_revision).await
     }
 

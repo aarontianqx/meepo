@@ -21,9 +21,17 @@ pub struct OpenWindow {
     pub prewarm_card_id: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectMessage {
+    pub app_id: String,
+    pub private: bool,
+    pub text: String,
+}
 /// One chat message that becomes a turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
+    /// Verified inbound text before quoted history or attachment notes were folded in.
+    pub direct: Option<DirectMessage>,
     /// The platform's id: the dedup key and the turn's external id.
     pub message_id: String,
     pub text: String,
@@ -40,6 +48,7 @@ pub struct ChatMessage {
 /// A run the card streamer should follow, with the session it belongs to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveRun {
+    pub offer_share: bool,
     pub run: Run,
     pub session: Session,
 }
@@ -77,6 +86,13 @@ pub struct HistoryEntry {
 
 #[async_trait]
 pub trait ImStore: Send + Sync {
+    async fn confirm_share(
+        &self,
+        channel: &str,
+        run: &str,
+        sender: &str,
+        now: i64,
+    ) -> Result<bool, DomainError>;
     /// Whether the channel already turned `message_id` into work or answered it.
     async fn message_processed(
         &self,

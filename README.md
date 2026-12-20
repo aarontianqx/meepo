@@ -80,6 +80,8 @@ In the Feishu Developer Console:
 
 In a bound group, mentioning `@bot` in the main stream opens a dedicated thread session; subsequent replies inside an engaged thread require no mention, while replying to a main-stream message with `@bot` continues the group's main session. `/new` resets a private-chat or group-main session (group `/new` requires `@bot`). Use the streaming card's **停止** button or the console's **Stop** action to interrupt an active run.
 
+Deploy the server and workers together using worker protocol v6. To enable cross-group retrieval, have the user message the bot first. In **Settings → Members**, the Space owner can link that verified sender to an existing identity or create an ordinary member. This opens recorded history in all bound groups, including future bindings. Review the [sharing and retention rules](specs/features/session-retrieval.md) before adding members or groups. Webhook access is a separate opt-in for the current token.
+
 ## Worker configuration
 
 A worker reads its configuration from the environment and from `~/.meepo/worker.toml` (override the path with `MEEPO_WORKER_CONFIG`; `.json` is also supported). The environment wins over the file. Protect files containing MCP credentials with mode `0600`.

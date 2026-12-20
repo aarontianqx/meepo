@@ -109,7 +109,7 @@ function ChannelCard({ channel }: { channel: Channel }): React.JSX.Element {
       <Field
         label='Group chats'
         optional
-        hint='Chat ids look like oc_1234abcd. Press Enter after each one.'
+        hint='Press Enter after each chat ID. Space members can search recorded messages from all bound groups. Removing a group clears its search index.'
       >
         <TagInput
           value={chats}

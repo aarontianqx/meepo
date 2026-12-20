@@ -13,6 +13,7 @@
 ## 2. Working Directories and Media Cache
 
 - **Per-task directory isolation**: Separate sessions and ticket attempts have independent directories. [Subagents](../features/subagents.md) share the parent session directory and its file locks.
+  - [Private publication](../features/session-retrieval.md) uses an ephemeral conversation with no group journal, files, steering or inherited tool environment. An expired grant fails the request without falling back to an ordinary group turn.
   - Interactive sessions execute in `<dataDir>/sessions/<sessionId>`, preserved across turns and ordinary worker restarts so session-local state stays intact. Their conversation journals live apart, in `<dataDir>/journals/<sessionId>.jsonl`, so that neither a tool nor a cleanup of the directory can touch them.
   - Ticket attempts execute in `<dataDir>/tickets/<ticketId>/attempt-<N>` (`N = 1..3`), giving every retry a clean workspace while retaining prior attempt directories for local inspection. Each attempt starts a new conversation, journaled under `<dataDir>/journals/tickets/`.
 - **Repository neutrality**: Meepo never clones repositories or manages git credentials on behalf of tasks. Repository URLs on a space are optional prompt hints; cloning, branching, or creating a `git worktree` (required by the opt-in `coding` preset) is performed by the agent using the worker host's ambient SSH/git environment.

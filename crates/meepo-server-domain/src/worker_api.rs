@@ -217,6 +217,14 @@ impl WorkerApi {
                 result: host.invoke(worker_id, &params).await?,
             });
         }
+        if meepo_protocol::tool::RETRIEVAL.contains(&params.name.as_str()) {
+            return Ok(ToolCallResult {
+                result: self
+                    .store
+                    .session_lookup(worker_id, params, self.clock.clone())
+                    .await?,
+            });
+        }
         let tool = self
             .tools
             .get(&params.name)
@@ -449,8 +457,17 @@ impl WorkerApi {
             .await?;
         let mut dispatches = Vec::new();
         for c in claimed {
-            let mut tools = self.tools.specs_for(c.ticket.is_some());
-            if let Some(host) = &self.extensions {
+            let mut tools = if c.private_share.is_none() {
+                self.tools.specs_for(c.ticket.is_some())
+            } else {
+                vec![]
+            };
+            if !c.retrieval.is_empty() {
+                tools.extend(crate::server_tools::retrieval_specs(&c.retrieval));
+            }
+            if c.private_share.is_none()
+                && let Some(host) = &self.extensions
+            {
                 tools.extend(host.dispatch(&c.run).await?);
             }
             dispatches.push(build_dispatch(c, tools, now)?);

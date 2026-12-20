@@ -86,7 +86,12 @@ impl Streamer {
         let live = self.store.live_runs(&channel_id, since).await?;
         let alive: Vec<String> = live.iter().map(|item| item.run.id.clone()).collect();
         tracked.retain(|run_id, _| alive.contains(run_id));
-        for LiveRun { run, session } in live {
+        for LiveRun {
+            run,
+            session,
+            offer_share,
+        } in live
+        {
             if !tracked.contains_key(&run.id) {
                 let card = match self.store.load_card(&run.id).await? {
                     Some(record) => serde_json::from_value(record.state)
@@ -106,6 +111,7 @@ impl Streamer {
             let Some(entry) = tracked.get_mut(&run.id) else {
                 continue;
             };
+            entry.card.offer_share = offer_share;
             entry.session = session;
             for stored in self
                 .store

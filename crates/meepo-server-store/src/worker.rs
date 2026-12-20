@@ -160,9 +160,9 @@ fn attachments_of(payload: &Value) -> Vec<Attachment> {
         .unwrap_or_default()
 }
 
-/// Folds the session's other queued turns into `survivor`, the oldest of them, as it is
-/// dispatched: they are answered together in one turn instead of one reply each. Each absorbed run
-/// ends `merged` pointing at the survivor, whose prompt then holds every message in order.
+/// Fold only the contiguous queue prefix with the survivor's authority.
+/// Skipping a different sender would reorder inputs and running them together
+/// would let one sender act with another sender's retrieval grant.
 fn merge_queued(conn: &Connection, survivor: &Run, now: i64) -> Result<(), StoreError> {
     let Some(session_id) = &survivor.session_id else {
         return Ok(());
@@ -182,6 +182,9 @@ fn merge_queued(conn: &Connection, survivor: &Run, now: i64) -> Result<(), Store
     }
     let mut prompts = vec![survivor.prompt.clone()];
     for id in &ids {
+        if !crate::retrieval::mergeable(conn, &survivor.id, id)? {
+            break;
+        }
         let run = load_run(conn, id)?;
         let seq = run.acked_seq + 1;
         let event = CanonicalEvent::RunMerged {
@@ -198,6 +201,9 @@ fn merge_queued(conn: &Connection, survivor: &Run, now: i64) -> Result<(), Store
         )?;
         project_event(conn, &run, &event, now)?;
         prompts.push(run.prompt);
+    }
+    if prompts.len() == 1 {
+        return Ok(());
     }
     let merged = prompts
         .iter()
@@ -483,6 +489,26 @@ impl WorkerStore for SqliteStore {
         .await
     }
 
+    async fn session_lookup(
+        &self,
+        worker: &str,
+        params: meepo_protocol::tool::ToolCallParams,
+        clock: std::sync::Arc<dyn meepo_core::Clock>,
+    ) -> Result<Value, DomainError> {
+        let worker = worker.to_owned();
+        let (who, call, timer) = (worker.clone(), params.clone(), clock.clone());
+        let page = self
+            .read(move |db| {
+                let tx = db.unchecked_transaction()?;
+                let page = crate::retrieval::select(&tx, &who, &call, timer.now_ms())?;
+                tx.commit()?;
+                Ok(page)
+            })
+            .await?;
+        self.write(move |db| crate::retrieval::release(db, &worker, &params, clock.as_ref(), page))
+            .await
+    }
+
     async fn run_gate(
         &self,
         worker_id: &str,
@@ -494,6 +520,9 @@ impl WorkerStore for SqliteStore {
         self.read(move |conn| {
             let run = load_run(conn, &run_id)?;
             check_owner(&run, &worker_id, epoch, now)?;
+            if crate::retrieval::isolated(conn, &run_id)? {
+                return Err(DomainError::Unauthorized("Isolated publication".into()).into());
+            }
             if run.status != RunStatus::Running {
                 return Err(DomainError::Fenced(format!("run {run_id} has not started")).into());
             }
@@ -883,8 +912,11 @@ impl WorkerStore for SqliteStore {
                      lease_expires_at = ?3, updated_at = ?4 WHERE id = ?1",
                     params![run.id, worker_id, now + lease_ms, now],
                 )?;
+                let (retrieval, private_share) = crate::retrieval::access(tx, &run.id)?;
                 claimed.push(ClaimedRun {
-            timeout_seconds:None,
+                    retrieval,
+                    private_share,
+                    timeout_seconds: None,
                     run: load_run(tx, &run.id)?,
                     model,
                     ticket: None,
@@ -1073,7 +1105,11 @@ fn claim_tickets(
                 now
             ],
         )?;
+        crate::retrieval::inherit(tx, &ticket.space_id, &ticket_id, &run_id)?;
+        let (retrieval, private_share) = crate::retrieval::access(tx, &run_id)?;
         claimed.push(ClaimedRun {
+            retrieval,
+            private_share,
             timeout_seconds: None,
             run: load_run(tx, &run_id)?,
             model,

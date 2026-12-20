@@ -16,6 +16,7 @@ export const keys = {
   allWorkers: 'workers:all',
   enrollments: (spaceId: string) => `enrollments:${spaceId}`,
   myEnrollments: 'enrollments:mine',
+  retrieval: (spaceId: string) => `retrieval:${spaceId}`,
   members: (spaceId: string) => `members:${spaceId}`,
   usage: (spaceId: string) => `usage:${spaceId}`,
   extensions: (id: string) => 'extensions:' + id,

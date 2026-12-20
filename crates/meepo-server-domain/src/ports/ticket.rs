@@ -42,6 +42,13 @@ pub struct TicketAttempt {
 
 #[async_trait]
 pub trait TicketStore: Send + Sync {
+    async fn create_ticket_as(
+        &self,
+        ticket: NewTicket,
+        webhook: Option<WebhookKey>,
+        now: i64,
+        actor: super::Initiator,
+    ) -> Result<Ticket, DomainError>;
     /// Creates a `pending` ticket. With a webhook key, a repeat of the same request returns the
     /// first ticket and a repeat with another payload fails with `Conflict`.
     async fn create_ticket(
@@ -49,7 +56,10 @@ pub trait TicketStore: Send + Sync {
         ticket: NewTicket,
         webhook: Option<WebhookKey>,
         now: i64,
-    ) -> Result<Ticket, DomainError>;
+    ) -> Result<Ticket, DomainError> {
+        self.create_ticket_as(ticket, webhook, now, super::Initiator::System)
+            .await
+    }
 
     async fn get_ticket(&self, ticket_id: &str) -> Result<Ticket, DomainError>;
 

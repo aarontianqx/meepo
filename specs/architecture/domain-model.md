@@ -61,8 +61,15 @@ A **Space** is the sovereign unit of isolation:
 
 **SpaceMember** (`unique (spaceId, userId)`):
 
-- Fields: `spaceId`, `userId`, `role` (`'owner' | 'operator'`), `createdAt`.
-- Every space has at least one `owner` (initially its creator). Removing the sole owner is forbidden; ownership changes via atomic ownership transfer.
+- Fields: `spaceId`, `userId`, `role` (`'owner' | 'operator' | 'member'`), `createdAt`.
+- Every space has at least one `owner` (initially its creator). Removing the sole owner is forbidden; ownership changes via atomic ownership transfer to an operator. A membership has an internal lifetime identifier that changes on recreation.
+
+### Retrieval records
+
+- **IM identity**: stable id, Channel, provider sender id, latest display name, optional member id and link generation. A sender is unique within a Channel application. A member may have multiple identities. Replacing the application or moving it to another Space removes its identities. Removing a member clears all related links.
+- **Source**: unique generation per Channel and bound group, or one private source per application. A **visible message** has a monotonic id, source, Session, unique external key within source (inbound message id or reply Run id), optional human speaker and private recipient, chat label, author label, body, timestamp and recording-time flag. The recipient identifies the sole direct-chat audience.
+- **Authority**: subject id (Run, Ticket or Schedule), Space, origin kind, applicable source, person, link, membership and credential grant generations, optional publication request and per-Run usage. The record captures an upper bound even if the related grant is later deleted. Service grants rotate independently of membership.
+- **Retrieval reference**: opaque id, running Run id, kind (session, hit or cursor) and bound value. References expire when the Run leaves running state. [Session Retrieval](../features/session-retrieval.md) defines visibility, cleanup and paging.
 
 ### Channel (ChannelRegistry)
 

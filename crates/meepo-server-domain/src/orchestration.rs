@@ -198,7 +198,7 @@ impl ServerTool for OrchestrationTool {
                 let timing = o.timing(a.timing, &timezone)?;
                 let schedule = o
                     .schedules
-                    .create(
+                    .create_as(
                         &ctx.space_id,
                         timing,
                         ScheduleAction::ResumeSession {
@@ -206,6 +206,7 @@ impl ServerTool for OrchestrationTool {
                             prompt: a.prompt,
                         },
                         author,
+                        crate::Initiator::Run(ctx.run_id.clone()),
                     )
                     .await?;
                 Ok(local.view(&crate::scheduler::item(schedule)))
@@ -231,7 +232,7 @@ impl ServerTool for OrchestrationTool {
                 let Some(timing) = a.timing else {
                     let ticket = o
                         .store
-                        .create_ticket(
+                        .create_ticket_as(
                             NewTicket {
                                 space_id: ctx.space_id.clone(),
                                 title: derived_title(a.objective.trim()),
@@ -243,6 +244,7 @@ impl ServerTool for OrchestrationTool {
                             },
                             None,
                             o.clock.now_ms(),
+                            crate::Initiator::Run(ctx.run_id.clone()),
                         )
                         .await?;
                     return Ok(json!({
@@ -256,7 +258,7 @@ impl ServerTool for OrchestrationTool {
                 };
                 let schedule = o
                     .schedules
-                    .create(
+                    .create_as(
                         &ctx.space_id,
                         o.timing(timing, &timezone)?,
                         ScheduleAction::CreateTicket {
@@ -266,6 +268,7 @@ impl ServerTool for OrchestrationTool {
                             origin_session_id: Some(session_id.to_owned()),
                         },
                         author,
+                        crate::Initiator::Run(ctx.run_id.clone()),
                     )
                     .await?;
                 Ok(json!({
