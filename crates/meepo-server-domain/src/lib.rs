@@ -64,10 +64,10 @@ pub use ports::{
     MemoryStore, MemoryWrite, NewCompaction, NewSchedule, NewSpace, NewTicket, OpenWindow,
     OutboundStore, PromptOrigin, PromptSource, QuestionEffects, QuestionStore, Reconciled,
     RegistryStore, Resolution, RetrievalChange, RetrievalSettings, RunContext, ScheduleStore,
-    SessionItem, SessionRef, SessionStore, SettingsStore, ShareConfirmation, SpaceStore,
-    SpaceUpdate, SpaceUsage, Store, StoredCompaction, TicketAttempt, TicketBrief, TicketStore,
-    TranscriptPage, Turn, TurnBrief, TurnCursor, WebhookKey, WebhookStore, WorkerGrant, WorkerInfo,
-    WorkerStore,
+    SessionItem, SessionRef, SessionStore, SettingsStore, ShareCardUpdate, ShareConfirmation,
+    SpaceStore, SpaceUpdate, SpaceUsage, Store, StoredCompaction, TicketAttempt, TicketBrief,
+    TicketStore, TranscriptPage, Turn, TurnBrief, TurnCursor, WebhookKey, WebhookStore,
+    WorkerGrant, WorkerInfo, WorkerStore,
 };
 pub use prompt::{Window, render_base};
 pub use questions::{

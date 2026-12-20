@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0015_run_deadline.sql"),
     include_str!("../migrations/0016_cleanup_warnings.sql"),
     include_str!("../migrations/0017_retrieval.sql"),
+    include_str!("../migrations/0018_share_cards.sql"),
 ];
 
 /// Applies every migration the database has not seen, tracked in `PRAGMA user_version`, and

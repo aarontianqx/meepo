@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use meepo_core::{DomainError, Run, Session, SessionEvent, SessionKind, StoredEvent, new_id};
 use meepo_server_domain::{
     CardRecord, ChatMessage, ChatTurn, Fallout, HistoryEntry, ImStore, LiveRun, OpenWindow,
-    ShareConfirmation, Turn, TurnCursor, validate_message_text,
+    ShareCardUpdate, ShareConfirmation, Turn, TurnCursor, validate_message_text,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -482,6 +482,49 @@ impl ImStore for SqliteStore {
                 .collect()
         })
         .await
+    }
+
+    async fn share_card_updates(
+        &self,
+        channel_id: &str,
+        now: i64,
+    ) -> Result<Vec<ShareCardUpdate>, DomainError> {
+        let channel_id = channel_id.to_owned();
+        self.read(move |conn| {
+            // Settlement can race a very fast click. Derive the desired state from
+            // the committed offer, regardless of which transaction finished first.
+            // An absent retry is a first attempt. A null next time ends retries.
+            let mut statement = conn.prepare(
+                "SELECT c.run_id, c.state, a.used
+                 FROM run_cards c JOIN search_authority a ON a.subject=c.run_id
+                 JOIN runs r ON r.id=c.run_id
+                 JOIN im_people p ON p.id=a.person AND p.channel_id=c.channel_id
+                 WHERE c.channel_id=?1 AND c.settled=1 AND json_extract(c.state,'$.offerShare')=1
+                   AND json_type(c.state,'$.shareRetry.nextAt') IS NOT 'null'
+                   AND json_extract(c.state,'$.replied')=1 AND json_extract(c.state,'$.cardId') IS NOT NULL
+                   AND a.mode='offer' AND r.status='completed'
+                   AND (a.used=1 OR r.completed_at<=?2)
+                   AND (json_type(c.state,'$.shareRetry') IS NULL
+                        OR json_extract(c.state,'$.shareRetry.nextAt')<=?3)
+                 ORDER BY c.updated_at LIMIT 16",
+            )?;
+            let rows = statement.query_map(
+                params![channel_id, now.saturating_sub(crate::retrieval::SHARE_WINDOW_MS), now],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)),
+            )?;
+            rows.map(|row| {
+                let (run_id, state, confirmed) = row?;
+                Ok(ShareCardUpdate {
+                    card: CardRecord {
+                        run_id,
+                        channel_id: channel_id.clone(),
+                        settled: true,
+                        state: serde_json::from_str(&state)?,
+                    },
+                    confirmed,
+                })
+            }).collect()
+        }).await
     }
 
     async fn load_card(&self, run_id: &str) -> Result<Option<CardRecord>, DomainError> {

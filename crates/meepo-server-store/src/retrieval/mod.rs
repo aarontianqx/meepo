@@ -343,6 +343,8 @@ fn asks_private(text: &str) -> bool {
     .any(|word| text.contains(word))
 }
 
+pub(crate) const SHARE_WINDOW_MS: i64 = 15 * 60 * 1000;
+
 pub(crate) fn confirm(
     db: &Connection,
     channel: &str,
@@ -379,7 +381,7 @@ pub(crate) fn confirm(
     if used {
         return Ok(AlreadyConfirmed);
     }
-    if now.saturating_sub(completed) >= 15 * 60 * 1000 {
+    if now.saturating_sub(completed) >= SHARE_WINDOW_MS {
         return Ok(Expired);
     }
     if !a.valid(db)? {
@@ -420,7 +422,8 @@ pub(crate) fn delivered(db: &Connection, card: &CardRecord, now: i64) -> Result<
     let Some(a) = Authority::load(db, &card.run_id)? else {
         return Ok(());
     };
-    if !matches!(a.mode.as_str(), "group" | "dm" | "share" | "offer") {
+    // Consent notices change after delivery and are not conversation evidence.
+    if !matches!(a.mode.as_str(), "group" | "dm" | "share") {
         return Ok(());
     }
     let row = db

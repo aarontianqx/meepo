@@ -82,6 +82,7 @@ impl CardLog {
 struct Inner {
     calls: Mutex<Vec<Call>>,
     cards: Mutex<HashMap<String, CardLog>>,
+    reject_update: Mutex<Option<(String, Arc<tokio::sync::Notify>)>>,
     counter: AtomicU64,
     socket: Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>,
     acks: Mutex<HashMap<String, oneshot::Sender<Option<Value>>>>,
@@ -106,6 +107,7 @@ impl FakeFeishu {
         let inner = Arc::new(Inner {
             calls: Mutex::new(vec![]),
             cards: Mutex::new(HashMap::new()),
+            reject_update: Mutex::new(None),
             counter: AtomicU64::new(0),
             socket: Mutex::new(None),
             acks: Mutex::new(HashMap::new()),
@@ -132,6 +134,13 @@ impl FakeFeishu {
     /// before it records a question: the card is on screen and can be pressed meanwhile.
     pub fn slow_card_lookup(&self, delay: std::time::Duration) {
         *self.0.lookup_delay.lock().unwrap() = delay;
+    }
+
+    /// Hold one edit until the test releases it, then simulate a platform rejection.
+    pub fn reject_next_update(&self, card_id: &str) -> Arc<tokio::sync::Notify> {
+        let release = Arc::new(tokio::sync::Notify::new());
+        *self.0.reject_update.lock().unwrap() = Some((card_id.to_owned(), release.clone()));
+        release
     }
 
     pub fn base_url(&self) -> String {
@@ -602,6 +611,16 @@ async fn api(State(inner): State<Arc<Inner>>, method: Method, uri: Uri, body: By
             }
         }
         ("PUT", ["open-apis", "cardkit", "v1", "cards", id]) => {
+            let reject = inner
+                .reject_update
+                .lock()
+                .unwrap()
+                .take_if(|(target, _)| target == *id);
+            if let Some((_, release)) = reject {
+                release.notified().await;
+                return Json(json!({"code": 500, "msg": "temporarily unavailable"}))
+                    .into_response();
+            }
             let mut cards = inner.cards.lock().unwrap();
             match cards.get_mut(*id) {
                 Some(card) => {

@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use futures::future::join_all;
 use meepo_core::{Clock, Session, SessionKind};
-use meepo_server_domain::{CardRecord, Channel, LiveBus, LiveKind, LiveRun, Store};
+use meepo_server_domain::{
+    CardRecord, Channel, LiveBus, LiveKind, LiveRun, ShareCardUpdate, Store,
+};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, watch};
@@ -15,7 +17,7 @@ use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{ApiError, CardMatch, FeishuApi, ReplyQuery};
-use crate::card::{CardState, Phase, fixed_bytes, no_output_text, page_of, render};
+use crate::card::{CardState, Phase, ShareRetry, fixed_bytes, no_output_text, page_of, render};
 
 const TICK: Duration = Duration::from_millis(500);
 const FLUSH_EVERY: Duration = Duration::from_millis(500);
@@ -51,6 +53,79 @@ enum FlushError {
 impl Streamer {
     /// Follows runs until `shutdown` fires.
     pub async fn run(self, shutdown: CancellationToken) {
+        // Never put a slow cosmetic update on the answer card's flush path.
+        tokio::select! {
+            () = self.follow_runs(shutdown) => {},
+            () = self.refresh_offers() => {},
+        }
+    }
+
+    async fn refresh_offers(&self) {
+        let mut ticks = interval(Duration::from_secs(1));
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            ticks.tick().await;
+            let channel = self.channel.borrow().id.clone();
+            match self
+                .store
+                .share_card_updates(&channel, self.clock.now_ms())
+                .await
+            {
+                Ok(updates) => {
+                    join_all(updates.into_iter().map(|update| self.refresh_offer(update))).await;
+                }
+                Err(_) => tracing::warn!("could not load pending share card updates"),
+            }
+        }
+    }
+
+    async fn refresh_offer(&self, update: ShareCardUpdate) {
+        const BACKOFF_MS: [i64; 4] = [2_000, 8_000, 30_000, 120_000];
+        let channel = update.card.channel_id;
+        let Ok(mut card) = serde_json::from_value::<CardState>(update.card.state) else {
+            tracing::warn!("invalid share card state");
+            return;
+        };
+        let Some(id) = card.card_id.clone() else {
+            return;
+        };
+        let attempts = card.share_retry.as_ref().map_or(0, |r| r.attempts);
+        // Reserve a higher sequence and the next retry before network I/O.
+        // A lost response or a restart can repeat only the same in-place edit.
+        card.sequence += 1;
+        card.share_retry = Some(ShareRetry {
+            attempts: attempts + 1,
+            next_at: BACKOFF_MS
+                .get(attempts)
+                .map(|delay| self.clock.now_ms() + delay),
+        });
+        if self.persist(&channel, &card, true).await.is_err() {
+            tracing::warn!("could not reserve share card update");
+            return;
+        }
+        card.offer_share = false;
+        card.share_retry = None;
+        card.text = if update.confirmed {
+            "✓ 已确认分享"
+        } else {
+            "已过期。如需分享，请重新提问。"
+        }
+        .into();
+        let page = page_of(&card.text, 0, fixed_bytes(&card));
+        let body = render(&card, &page, Phase::Completed);
+        let uuid = format!("{id}_{}", card.sequence);
+        let call = self.api.update_card(&id, &body, card.sequence, &uuid);
+        match tokio::time::timeout(Duration::from_secs(5), call).await {
+            Ok(Ok(())) => {
+                if self.persist(&channel, &card, true).await.is_err() {
+                    tracing::warn!("could not record share card update");
+                }
+            }
+            _ => tracing::warn!(attempt = attempts + 1, "share card update failed"),
+        }
+    }
+
+    async fn follow_runs(&self, shutdown: CancellationToken) {
         let mut tracked: HashMap<String, Tracked> = HashMap::new();
         let mut deltas = self.live.subscribe();
         let mut ticks = interval(TICK);
@@ -322,7 +397,7 @@ impl Streamer {
         Ok(())
     }
 
-    /// Marks everything up to now as shown; a run that ended is settled for good.
+    /// Settling ends streaming. Only a share offer may later need its control removed.
     async fn finish(
         &self,
         channel_id: &str,

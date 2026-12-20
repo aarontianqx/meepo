@@ -585,3 +585,56 @@ async fn isolated_publications_leave_group_history_for_the_next_regular_turn() {
         .unwrap();
     assert_eq!(delivered, regular);
 }
+
+#[tokio::test]
+async fn confirmation_before_card_settlement_and_exhausted_retries_are_durable() {
+    let f = Fixture::new().await;
+    let offer = f.send("a", "thread", "alice", "查我的私聊").await;
+    f.db.execute(
+        "UPDATE runs SET status='completed', completed_at=10 WHERE id=?",
+        [&offer],
+    )
+    .unwrap();
+    let mut card = CardRecord {
+        channel_id: f.channel.clone(),
+        run_id: offer.clone(),
+        state: json!({"phase":"completed","offerShare":true,"replied":true,"cardId":"card"}),
+        settled: false,
+    };
+    f.store.save_card(card.clone(), 10).await.unwrap();
+    assert_eq!(
+        f.store
+            .confirm_share(&f.channel, &offer, "alice", 11)
+            .await
+            .unwrap(),
+        ShareConfirmation::Accepted
+    );
+    let due = |now| f.store.share_card_updates(&f.channel, now);
+    assert!(due(11).await.unwrap().is_empty());
+    card.settled = true;
+    f.store.save_card(card.clone(), 12).await.unwrap();
+    let updates = due(12).await.unwrap();
+    assert_eq!(updates.len(), 1);
+    assert!(updates[0].confirmed);
+    assert!(
+        f.store
+            .share_card_updates("other", 12)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    card.state["shareRetry"] = json!({"attempts":1,"nextAt":2012});
+    f.store.save_card(card.clone(), 12).await.unwrap();
+    assert!(due(2011).await.unwrap().is_empty());
+    assert_eq!(due(2012).await.unwrap().len(), 1);
+    card.state["shareRetry"] = json!({"attempts":5,"nextAt":null});
+    f.store.save_card(card, 2012).await.unwrap();
+    assert!(due(999999).await.unwrap().is_empty());
+    assert_eq!(
+        f.store
+            .confirm_share(&f.channel, &offer, "alice", 2013)
+            .await
+            .unwrap(),
+        ShareConfirmation::AlreadyConfirmed
+    );
+}

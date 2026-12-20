@@ -69,7 +69,7 @@ pub struct TurnCursor {
 pub struct CardRecord {
     pub run_id: String,
     pub channel_id: String,
-    /// Nothing more will be sent for the run.
+    /// Streaming is complete. A confirmation control can still be retired in place.
     pub settled: bool,
     pub state: Value,
 }
@@ -82,6 +82,13 @@ pub struct HistoryEntry {
     pub external_id: String,
     pub kind: String,
     pub payload: Value,
+}
+
+/// A delivered offer whose button no longer authorizes an action.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShareCardUpdate {
+    pub card: CardRecord,
+    pub confirmed: bool,
 }
 
 /// Only the original sender receives details about a confirmation's state.
@@ -220,6 +227,13 @@ pub trait ImStore: Send + Sync {
         run_id: &str,
         after_seq: u64,
     ) -> Result<Vec<StoredEvent>, DomainError>;
+
+    /// A bounded batch of settled cards, independent of streaming and answer dispatch.
+    async fn share_card_updates(
+        &self,
+        channel_id: &str,
+        now: i64,
+    ) -> Result<Vec<ShareCardUpdate>, DomainError>;
 
     async fn load_card(&self, run_id: &str) -> Result<Option<CardRecord>, DomainError>;
     async fn save_card(&self, record: CardRecord, now: i64) -> Result<(), DomainError>;

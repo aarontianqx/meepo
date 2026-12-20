@@ -42,12 +42,21 @@ pub struct Pill {
     pub state: ToolState,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareRetry {
+    pub attempts: usize,
+    pub next_at: Option<i64>,
+}
+
 /// Everything the streamer remembers about one run's card; stored so a restart resumes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardState {
     #[serde(default)]
     pub offer_share: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_retry: Option<ShareRetry>,
     pub run_id: String,
     /// Highest run event folded in.
     pub last_seq: u64,
@@ -81,6 +90,7 @@ impl CardState {
     pub fn new(run_id: &str) -> CardState {
         CardState {
             offer_share: false,
+            share_retry: None,
             run_id: run_id.to_owned(),
             last_seq: 0,
             text: String::new(),
