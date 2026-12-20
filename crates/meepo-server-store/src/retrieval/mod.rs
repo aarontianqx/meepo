@@ -3,12 +3,12 @@
 mod query;
 
 use meepo_core::{DomainError, Session, SessionStatus, new_id};
-use meepo_server_domain::{CardRecord, ChatMessage, ChatTurn, Initiator, Turn};
+use meepo_server_domain::{CardRecord, ChatMessage, ChatTurn, Initiator, ShareConfirmation, Turn};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
     error::StoreError,
-    rows::{load_session, queue_turn},
+    rows::{load_session, queue_publication},
 };
 pub(crate) use query::{release, select};
 type Result<T> = std::result::Result<T, StoreError>;
@@ -27,9 +27,28 @@ pub(crate) struct Authority {
 }
 
 impl Authority {
+    pub(crate) fn publication_request(&self) -> Option<&str> {
+        self.request.as_deref()
+    }
+
     pub(crate) fn save(&self, db: &Connection, id: &str) -> Result<()> {
-        db.execute("INSERT INTO search_authority(subject,space,source,person,link,member,generation,service,mode,request) VALUES(?,?,?,?,?,?,?,?,?,?)",
-          params![id,self.space,self.source,self.person,self.link,self.member,self.generation,self.service,self.mode,self.request])?;
+        db.execute(
+            "INSERT INTO search_authority
+             (subject,space,source,person,link,member,generation,service,mode,request)
+             VALUES(?,?,?,?,?,?,?,?,?,?)",
+            params![
+                id,
+                self.space,
+                self.source,
+                self.person,
+                self.link,
+                self.member,
+                self.generation,
+                self.service,
+                self.mode,
+                self.request
+            ],
+        )?;
         Ok(())
     }
     fn load(db: &Connection, id: &str) -> Result<Option<Self>> {
@@ -215,7 +234,7 @@ pub(crate) fn inbound(
     session: &Session,
     m: &ChatMessage,
     now: i64,
-) -> Result<Option<(Authority, Option<String>)>> {
+) -> Result<Option<Authority>> {
     let Some(direct) = &m.direct else {
         return Ok(None);
     };
@@ -287,7 +306,6 @@ pub(crate) fn inbound(
             ],
         )?;
     }
-    let mut replacement = None;
     a.mode = if direct.private {
         "dm"
     } else if let Some(task) = text
@@ -296,7 +314,6 @@ pub(crate) fn inbound(
         .filter(|t| !t.is_empty())
     {
         a.request = Some(task.into());
-        replacement = Some(task.into());
         "share"
     } else if asks_private(text) {
         a.request = Some(text.into());
@@ -305,7 +322,7 @@ pub(crate) fn inbound(
         "group"
     }
     .into();
-    Ok(Some((a, replacement)))
+    Ok(Some(a))
 }
 
 fn asks_private(text: &str) -> bool {
@@ -332,33 +349,52 @@ pub(crate) fn confirm(
     id: &str,
     sender: &str,
     now: i64,
-) -> Result<bool> {
+) -> Result<ShareConfirmation> {
+    use ShareConfirmation::*;
     let Some(mut a) = Authority::load(db, id)? else {
-        return Ok(false);
+        return Ok(Unavailable);
     };
-    if a.mode != "offer" || !a.valid(db)? {
-        return Ok(false);
+    if a.mode != "offer" {
+        return Ok(Unavailable);
     }
     let record = db
         .query_row(
-            "SELECT r.session_id,p.display_name FROM runs r JOIN im_people p ON p.id=?
-          WHERE r.id=? AND r.status='completed' AND p.channel_id=? AND p.sender=?
-          AND r.completed_at>?",
-            params![a.person, id, channel, sender, now - 900_000],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            "SELECT r.session_id,p.display_name,r.completed_at,g.used
+           FROM runs r JOIN im_people p ON p.id=? JOIN search_authority g ON g.subject=r.id
+          WHERE r.id=? AND r.status='completed' AND p.channel_id=? AND p.sender=?",
+            params![a.person, id, channel, sender],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, bool>(3)?,
+                ))
+            },
         )
         .optional()?;
-    let Some((sid, name)) = record else {
-        return Ok(false);
+    let Some((sid, name, completed, used)) = record else {
+        return Ok(Unavailable);
     };
+    if used {
+        return Ok(AlreadyConfirmed);
+    }
+    if now.saturating_sub(completed) >= 15 * 60 * 1000 {
+        return Ok(Expired);
+    }
+    if !a.valid(db)? {
+        return Ok(AccessChanged);
+    }
     let session = load_session(db, &sid)?;
-    if session.status == SessionStatus::Closed
-        || db.execute(
-            "UPDATE search_authority SET used=1 WHERE subject=? AND used=0",
-            [id],
-        )? != 1
+    if session.status == SessionStatus::Closed {
+        return Ok(Unavailable);
+    }
+    if db.execute(
+        "UPDATE search_authority SET used=1 WHERE subject=? AND used=0",
+        [id],
+    )? != 1
     {
-        return Ok(false);
+        return Ok(AlreadyConfirmed);
     }
     let turn = Turn::Chat(ChatTurn {
         message_id: new_id("confirmation"),
@@ -369,10 +405,10 @@ pub(crate) fn confirm(
         sent_at: Some(now),
         attachments: vec![],
     });
-    let (_, run) = queue_turn(db, &session, &turn, now)?;
+    let (_, run) = queue_publication(db, &session, &turn, now)?;
     a.mode = "share".into();
     a.save(db, &run.id)?;
-    Ok(true)
+    Ok(Accepted)
 }
 
 /// Settled includes silent and failed runs too. Require both actual delivery and

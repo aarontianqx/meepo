@@ -229,12 +229,17 @@ impl ModelClient for Interactive {
                     vec![call(
                         "barrier",
                         "wait_agent",
-                        json!({"targets":[{"agentId":s.agent,"targetSeq":2}]}),
+                        json!({"targets":[
+                            {"agentId":s.agent,"targetSeq":1},
+                            {"agentId":s.agent,"targetSeq":2}
+                        ]}),
                     )]
                 }
                 6 => {
                     let v = last(&req);
-                    assert_eq!(v["items"][0]["result"]["summary"], "blue");
+                    assert_eq!(v["items"][0]["targetSeq"], 1);
+                    assert_eq!(v["items"][1]["targetSeq"], 2);
+                    assert_eq!(v["items"][1]["result"]["summary"], "blue");
                     vec![text("verified latest")]
                 }
                 _ => panic!(),

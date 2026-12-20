@@ -14,8 +14,12 @@ const KEY_CHARS: usize = 128;
 /// The characters of an objective a schedule uses as the ticket title.
 const DERIVED_TITLE_CHARS: usize = 80;
 
-/// The tools whose recorded calls prove an attempt changed nothing outside its own directory.
-use meepo_protocol::tool::SAFE_RETRY as READ_ONLY_TOOLS;
+/// Lease loss and deadline expiry must agree on which calls have no external effects.
+/// Other reads can still incur external costs or have an unknown outcome.
+pub fn is_read_only_ticket_tool(name: &str) -> bool {
+    use meepo_protocol::tool::{LOCAL_READ_ONLY, RETRIEVAL};
+    LOCAL_READ_ONLY.contains(&name) || RETRIEVAL.contains(&name)
+}
 
 /// Checks and normalizes a ticket request.
 pub fn normalize_new_ticket(mut ticket: NewTicket) -> Result<NewTicket, DomainError> {
@@ -110,11 +114,7 @@ pub fn retry_decision<'a>(
     if attempt >= MAX_TICKET_ATTEMPTS {
         return Retry::GiveUp;
     }
-    let safe = !started
-        || idempotent
-        || tool_names.into_iter().all(|name| {
-            READ_ONLY_TOOLS.contains(&name) || meepo_protocol::tool::RETRIEVAL.contains(&name)
-        });
+    let safe = !started || idempotent || tool_names.into_iter().all(is_read_only_ticket_tool);
     if safe {
         Retry::Automatic
     } else {
@@ -135,10 +135,13 @@ pub fn is_reported(status: TicketStatus) -> bool {
 
 /// The note a ticket's outcome wakes its origin session with.
 pub fn receipt_text(ticket: &Ticket) -> String {
-    let summary = match (&ticket.result, &ticket.terminal_reason) {
-        (Some(result), _) => result.summary.clone(),
-        (None, Some(reason)) => reason.clone(),
-        (None, None) => ticket.status.as_str().to_owned(),
+    // The origin can be a group. Keep worker diagnostics in the management
+    // record even when the failed attempt returned a detailed error summary.
+    let summary = match (&ticket.result, ticket.terminal_reason.as_deref()) {
+        (_, Some("error")) => "Ticket failed. Ask a space manager to review the attempt.",
+        (Some(result), _) => &result.summary,
+        (None, Some(reason)) => reason,
+        (None, None) => ticket.status.as_str(),
     };
     format!(
         "<ticket-result ticketId=\"{}\" status=\"{}\">\n{summary}\n</ticket-result>",
@@ -203,7 +206,13 @@ mod tests {
 
     #[test]
     fn only_a_provably_harmless_attempt_is_replayed() {
-        let read_only = ["read", "grep"];
+        let read_only = [
+            "read",
+            "grep",
+            "session_search",
+            "session_list",
+            "session_read",
+        ];
         let writes = ["read", "bash"];
         assert_eq!(retry_decision(1, false, false, writes), Retry::Automatic);
         assert_eq!(retry_decision(1, true, true, writes), Retry::Automatic);

@@ -1,6 +1,7 @@
 //! Model-facing lifecycle and sequence-based barriers.
 use super::*;
 use async_trait::async_trait;
+use std::collections::BTreeSet;
 
 struct Operation {
     team: Arc<Team>,
@@ -12,6 +13,22 @@ struct Operation {
 struct Target {
     agent_id: String,
     target_seq: u64,
+}
+
+fn validate_targets(targets: &[Target]) -> Result<()> {
+    if !(1..=32).contains(&targets.len()) {
+        return Err("Expected 1 to 32 targets".into());
+    }
+    let mut seen = BTreeSet::new();
+    for t in targets {
+        if t.agent_id.trim().is_empty()
+            || t.target_seq == 0
+            || !seen.insert((&t.agent_id, t.target_seq))
+        {
+            return Err("Expected distinct agentId and positive targetSeq pairs".into());
+        }
+    }
+    Ok(())
 }
 
 fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
@@ -43,7 +60,18 @@ impl Tool for Operation {
             ),
             "wait_agent" => (
                 "Wait for specific instruction sequences. Default all, 60 seconds. Timeout leaves work running. Do not send or close the same agent in this step.",
-                json!({"targets":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","properties":{"agentId":string,"targetSeq":{"type":"integer","minimum":1}},"required":["agentId","targetSeq"],"additionalProperties":false}},"mode":{"type":"string","enum":["any","all"]},"timeoutSeconds":{"type":"integer","minimum":0,"maximum":600}}),
+                json!({
+                    "targets": {
+                        "type":"array", "minItems":1, "maxItems":32, "uniqueItems":true,
+                        "items":{
+                            "type":"object",
+                            "properties":{"agentId":string,"targetSeq":{"type":"integer","minimum":1}},
+                            "required":["agentId","targetSeq"], "additionalProperties":false
+                        }
+                    },
+                    "mode":{"type":"string","enum":["any","all"]},
+                    "timeoutSeconds":{"type":"integer","minimum":0,"maximum":600}
+                }),
                 vec!["targets"],
             ),
             _ => (
@@ -64,7 +92,12 @@ impl Tool for Operation {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|t| t["agentId"].as_str().map(String::from))
+                .filter_map(|t| t["agentId"].as_str())
+                // Several sequences of one child belong to a single wait.
+                // Exclusivity applies between calls, not between targets.
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(String::from)
                 .collect(),
             "send_message" | "close_agent" => args["agentId"]
                 .as_str()
@@ -127,9 +160,7 @@ impl Team {
             "wait_agent" => {
                 let targets: Vec<Target> = serde_json::from_value(args["targets"].clone())
                     .map_err(|_| "Expected targets with agentId and targetSeq")?;
-                if targets.is_empty() || targets.len() > 32 {
-                    return Err("Expected 1 to 32 targets".into());
-                }
+                validate_targets(&targets)?;
                 let mode = args.get("mode").map_or(Some("all"), Value::as_str);
                 let timeout = args
                     .get("timeoutSeconds")
@@ -358,6 +389,17 @@ fn bounded(mut value: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wait_targets_are_distinct_by_agent_and_sequence() {
+        let target = |seq| Target {
+            agent_id: "a".into(),
+            target_seq: seq,
+        };
+        assert!(validate_targets(&[target(1), target(2)]).is_ok());
+        assert!(validate_targets(&[target(1), target(1)]).is_err());
+        assert!(validate_targets(&[target(0)]).is_err());
+    }
+
     #[test]
     fn multi_wait_preserves_every_sequence_under_the_utf8_budget() {
         let items:Vec<_>=(1..=32).map(|seq|json!({"targetSeq":seq,"state":"idle","result":{"status":"completed","summary":"界".repeat(2048)}})).collect();

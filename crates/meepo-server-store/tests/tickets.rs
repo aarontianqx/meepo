@@ -304,6 +304,31 @@ mod attempts {
     }
 
     #[tokio::test]
+    async fn worker_error_details_stay_out_of_the_origin_receipt() {
+        let f = fixture().await;
+        let session = f.store.create_session(&f.space.id, "u1", 0).await.unwrap();
+        let mut input = new_ticket(&f, false);
+        input.origin_session_id = Some(session.id.clone());
+        let t = f.store.create_ticket(input, None, 1).await.unwrap();
+        let run = claim(&f, 2).await;
+        start(&f, &t.id, &run, 3).await;
+        let failed = CanonicalEvent::RunFailed {
+            error: "internal diagnostic".into(),
+            code: Some("workspace".into()),
+        };
+        f.store
+            .append_events("w1", &run.0, run.1, vec![event(2, failed)], 4)
+            .await
+            .unwrap();
+        let runs = f.store.session_runs(&session.id).await.unwrap();
+        assert_eq!(runs.len(), 1);
+        assert!(runs[0].prompt.contains("Ticket failed"));
+        assert!(!runs[0].prompt.contains("internal diagnostic"));
+        let ticket = f.store.get_ticket(&t.id).await.unwrap();
+        assert_eq!(ticket.result.unwrap().summary, "internal diagnostic");
+    }
+
+    #[tokio::test]
     async fn an_agent_error_fails_the_ticket_and_the_third_lost_attempt_gives_up() {
         let f = fixture().await;
         let errored = ticket(&f, true, 1).await;
@@ -609,6 +634,9 @@ mod schedules {
 async fn timeout_never_retries_and_only_unconfirmed_writes_require_review() {
     for (tool, expected) in [
         ("read", TicketStatus::Failed),
+        ("session_list", TicketStatus::Failed),
+        ("session_search", TicketStatus::Failed),
+        ("session_read", TicketStatus::Failed),
         ("write", TicketStatus::ManualReview),
     ] {
         let mut f = fixture().await;

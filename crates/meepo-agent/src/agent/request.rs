@@ -41,7 +41,10 @@ pub(super) async fn request_model(
             let event = tokio::select! {
                 biased;
                 ()=cancel.cancelled()=>return Err(Outcome::Cancelled),
-                ()=tokio::time::sleep_until(deadline)=>break ModelError::Retryable{reason:if progress{"model_stream_idle"}else{"model_first_packet_timeout"}.to_owned(),after:None},
+                () = tokio::time::sleep_until(deadline) => {
+                    let reason = if progress { "model_stream_idle" } else { "model_first_packet_timeout" };
+                    break ModelError::Retryable { reason: reason.to_owned(), after: None };
+                },
                 event=stream.recv()=>event,
             };
             match event {

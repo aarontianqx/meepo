@@ -131,18 +131,25 @@ async fn confirmation_is_author_only_and_group_journal_never_sees_private_eviden
                 .map(|e| e["value"].clone())
         })
         .expect("confirmation");
-    let sid=c.stack.console.run(button["runId"].as_str().unwrap()).await["work"]["turnRef"]["sessionId"].as_str().unwrap().to_owned();
-    for (sender, status) in [
-        ("ou_other", "warning"),
-        ("ou_user", "success"),
-        ("ou_user", "warning"),
+    let offer = c.stack.console.run(button["runId"].as_str().unwrap()).await;
+    let sid = offer["work"]["turnRef"]["sessionId"].as_str().unwrap();
+    for (sender, status, feedback) in [
+        ("ou_other", "warning", "仅原提问者"),
+        ("ou_user", "success", "正在生成"),
+        ("ou_user", "warning", "无需重复点击"),
     ] {
         let toast = c.feishu.press(sender, button.clone(), None).await.unwrap();
         assert_eq!(toast["toast"]["type"], status, "{toast}");
+        assert!(
+            toast["toast"]["content"]
+                .as_str()
+                .unwrap()
+                .contains(feedback)
+        );
     }
     c.settled_cards(3).await;
     assert!(prompt(&models, 2).contains("hidden-evidence"));
-    let transcript = format!("{:?}", c.stack.console.transcript(&sid).await);
+    let transcript = format!("{:?}", c.stack.console.transcript(sid).await);
     assert!(transcript.contains("Public answer"));
     assert!(!transcript.contains("hidden-evidence"));
     assert!(!transcript.contains("session_search"));

@@ -311,24 +311,19 @@ async fn membership_is_not_management_and_share_consent_is_one_shot() {
         [&offer],
     )
     .unwrap();
-    assert!(
-        !f.store
-            .confirm_share(&f.channel, &offer, "bob", 11)
-            .await
-            .unwrap()
-    );
-    assert!(
-        f.store
-            .confirm_share(&f.channel, &offer, "alice", 11)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !f.store
-            .confirm_share(&f.channel, &offer, "alice", 12)
-            .await
-            .unwrap()
-    );
+    for (sender, now, expected) in [
+        ("bob", 11, ShareConfirmation::Unavailable),
+        ("alice", 11, ShareConfirmation::Accepted),
+        ("alice", 12, ShareConfirmation::AlreadyConfirmed),
+    ] {
+        assert_eq!(
+            f.store
+                .confirm_share(&f.channel, &offer, sender, now)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
     let stale = f.send("a", "3", "alice", "ask").await;
     f.store
         .bind_chats(&f.space, &f.channel, vec!["b".into()], 50)
@@ -492,4 +487,101 @@ async fn retrieval_budget_is_shared_across_calls_and_independent_between_runs() 
     assert!(f.call(&r, "session_read", args).await.is_err());
     let next = f.send("a", "next", "alice", "query").await;
     assert_eq!(f.search(&next, "长").await.len(), 1);
+}
+
+#[tokio::test]
+async fn revoked_and_expired_offers_explain_the_reason_only_to_the_requester() {
+    let f = Fixture::new().await;
+    f.send("a", "first", "alice", "hello").await;
+    let person = f.link().await;
+    let offer = f.send("a", "second", "alice", "查我的私聊").await;
+    f.db.execute(
+        "UPDATE runs SET status='completed',completed_at=10 WHERE id=?",
+        [&offer],
+    )
+    .unwrap();
+    f.store
+        .change_retrieval(&f.space, "owner", RetrievalChange::Unlink { person }, 11)
+        .await
+        .unwrap();
+    for (sender, now, expected) in [
+        ("bob", 12, ShareConfirmation::Unavailable),
+        ("alice", 12, ShareConfirmation::AccessChanged),
+        ("alice", 900_010, ShareConfirmation::Expired),
+        ("bob", 900_010, ShareConfirmation::Unavailable),
+    ] {
+        assert_eq!(
+            f.store
+                .confirm_share(&f.channel, &offer, sender, now)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        f.db.query_row(
+            "SELECT used FROM search_authority WHERE subject=?",
+            [&offer],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn isolated_publications_leave_group_history_for_the_next_regular_turn() {
+    let f = Fixture::new().await;
+    let first = f.send("a", "thread", "alice", "hello").await;
+    let session: String =
+        f.db.query_row("SELECT session_id FROM runs WHERE id=?", [first], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    f.store
+        .append_history(
+            &session,
+            vec![HistoryEntry {
+                external_id: "previous".into(),
+                kind: "user_message".into(),
+                payload: json!({"content":"pending-history"}),
+            }],
+            6,
+        )
+        .await
+        .unwrap();
+    let offer = f.send("a", "thread", "alice", "查我的私聊").await;
+    f.db.execute(
+        "UPDATE runs SET status='completed',completed_at=10 WHERE id=?",
+        [&offer],
+    )
+    .unwrap();
+    assert_eq!(
+        f.store
+            .confirm_share(&f.channel, &offer, "alice", 11)
+            .await
+            .unwrap(),
+        ShareConfirmation::Accepted
+    );
+    f.send("a", "thread", "alice", "+我的私聊 查询").await;
+    let count = || {
+        f.db.query_row(
+            "SELECT count(*) FROM runs WHERE instr(prompt,'pending-history')>0",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(count(), 0);
+    let regular = f.send("a", "thread", "alice", "continue").await;
+    f.send("a", "thread", "alice", "later").await;
+    assert_eq!(count(), 1);
+    let delivered: String =
+        f.db.query_row(
+            "SELECT delivered_run_id FROM session_events WHERE external_id='previous'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(delivered, regular);
 }

@@ -84,6 +84,16 @@ pub struct HistoryEntry {
     pub payload: Value,
 }
 
+/// Only the original sender receives details about a confirmation's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareConfirmation {
+    Accepted,
+    Unavailable,
+    Expired,
+    AlreadyConfirmed,
+    AccessChanged,
+}
+
 #[async_trait]
 pub trait ImStore: Send + Sync {
     async fn confirm_share(
@@ -92,7 +102,7 @@ pub trait ImStore: Send + Sync {
         run: &str,
         sender: &str,
         now: i64,
-    ) -> Result<bool, DomainError>;
+    ) -> Result<ShareConfirmation, DomainError>;
     /// Whether the channel already turned `message_id` into work or answered it.
     async fn message_processed(
         &self,

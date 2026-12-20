@@ -57,7 +57,9 @@ The worker records the rendered prompt through `prompt.record` on each turn for 
 
 ### Session Turn Envelopes
 
-Before dispatching a session turn, the server formats source metadata into `prompt`:
+[Private sharing](session-retrieval.md) bypasses regular prompt assembly. Confirmation offers require no model input. A confirmed or explicitly requested publication carries only the original direct request as task text, excluding folded quotes, attachments and pending history.
+
+Before dispatching a regular session turn, the server formats source metadata into `prompt`:
 
 - **User message (`source.kind === 'user_message'`)**:
   - The bot's own `@mention` is removed from the message text before formatting; other mentions stay as `@name`.

@@ -555,7 +555,10 @@ pub(crate) fn attempt_timeout(conn: &Connection, run: &Run, now: i64) -> Result<
     )?;
     let mut unknown = false;
     for name in calls.query_map([&run.id], |r| r.get::<_, String>(0))? {
-        unknown |= !meepo_protocol::tool::SAFE_RETRY.contains(&name?.as_str());
+        if !meepo_server_domain::is_read_only_ticket_tool(&name?) {
+            unknown = true;
+            break;
+        }
     }
     let message = if unknown {
         "Run timed out. A tool outcome is unknown."
@@ -563,8 +566,14 @@ pub(crate) fn attempt_timeout(conn: &Connection, run: &Run, now: i64) -> Result<
         "Run timed out."
     };
     if unknown && run.attempt < meepo_core::MAX_TICKET_ATTEMPTS {
-        if conn.execute("UPDATE tickets SET status='manual_review',assigned_worker_id=NULL,result_summary=?2,updated_at=?3 WHERE id=?1 AND status IN ('claimed','running') AND attempt=?4",params![id,message,now,run.attempt])?>0{
-            report(conn,id,now)?;
+        if conn.execute(
+            "UPDATE tickets SET status='manual_review',assigned_worker_id=NULL,
+                    result_summary=?2,updated_at=?3
+             WHERE id=?1 AND status IN ('claimed','running') AND attempt=?4",
+            params![id, message, now, run.attempt],
+        )? > 0
+        {
+            report(conn, id, now)?;
         }
         Ok(())
     } else {

@@ -458,15 +458,18 @@ impl Gateway {
         if value["action"] == "share_private" {
             let id = value["runId"].as_str()?;
             let channel = self.channel.borrow().id.clone();
-            let ok = self
+            use meepo_server_domain::ShareConfirmation::*;
+            let outcome = self
                 .store
                 .confirm_share(&channel, id, &operator, self.clock.now_ms())
-                .await
-                .unwrap_or(false);
-            let (kind, message) = if ok {
-                ("success", "正在生成分享答复")
-            } else {
-                ("warning", "仅原提问者可确认一次，请检查请求是否已失效")
+                .await;
+            let (kind, message) = match outcome {
+                Ok(Accepted) => ("success", "正在生成分享答复"),
+                Ok(AlreadyConfirmed) => ("warning", "已确认过这次分享，无需重复点击。"),
+                Ok(Expired) => ("warning", "已超过 15 分钟，请重新提问。"),
+                Ok(AccessChanged) => ("warning", "授权已变更，请重新提问。"),
+                Ok(Unavailable) => ("warning", "仅原提问者可确认有效请求。"),
+                Err(_) => ("error", "暂时无法确认，请稍后重试。"),
             };
             return Some(serde_json::json!({"toast":{"type":kind,"content":message}}));
         }

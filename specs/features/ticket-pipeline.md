@@ -49,7 +49,7 @@ When a worker's execution lease expires mid-attempt (`TxExpire`), Meepo never bl
 
 1. **Never started (`run.startedAt === undefined`)**: Safe to auto-retry (`pending`).
 2. **Explicitly idempotent (`ticket.idempotent === true`)**: Safe to auto-retry (`pending`).
-3. **Proven read-only tool trace**: Safe to auto-retry if every persisted `tool_call` event in that run's `RunEvent` journal belongs to the local read-only allowlist (`read`, `grep`, `find`, `ls`). All other calls, including unknown names such as `glob`, require review. External reads may incur costs. A filename pattern is an argument to `find`.
+3. **Proven read-only tool trace**: Safe to auto-retry if every persisted `tool_call` event in that run's `RunEvent` journal is either a local read (`read`, `grep`, `find`, `ls`) or a [session retrieval](session-retrieval.md) call (`session_list`, `session_search`, `session_read`). The same classification determines whether an unresolved call requires review on timeout. All other calls, including unknown names such as `glob`, require review. External reads may incur costs. A filename pattern is an argument to `find`.
 4. **Otherwise**: If `attempt < 3`, the ticket parks in **`manual_review`** so a human operator can inspect the recorded attempt trace in the Console and choose either **Retry** (`requeue`) or **Abandon**. If `attempt >= 3`, the ticket terminates as `failed(max_attempts)`.
 
 ### `pendingSince` Expiration Clock
@@ -70,7 +70,7 @@ _Rationale: Distinguishes per-attempt execution keys (`<ticketId>-<attempt>`) fr
 
 - **Cancellation (`POST /api/tickets/:id/cancel`)**: Commits ticket `cancelled`, fences active runs as `failed(cancelled)`, and enqueues the origin receipt in one transaction before sending `run.abort` to assigned workers. Repeating cancel on an already-`cancelled` ticket is idempotent (returning the unchanged ticket and re-sending `run.abort`); cancelling a `completed` or `failed` ticket returns `409`. Session card `Stop` buttons in IM do **not** cancel independent tickets. Cancellation stops active subprocesses and prevents retries, but does not roll back external effects already performed.
 - **Per-attempt execution trace**: Non-delta events (`run_started`, `tool_call`, `tool_result`, `assistant_text`, `context_note`, terminal events) are persisted in `RunEvent` per `runId` and inspectable per attempt via `GET /api/tickets/:id/runs`.
-- **Origin session receipts**: With `originSessionId`, transitions to `completed`, `failed`, `cancelled` or `manual_review` record a [receipt](../architecture/domain-model.md) and write the summary to the origin in the same transaction. Automatic retries to `pending` stay silent so transient failures do not generate chat noise.
+- **Origin session receipts**: With `originSessionId`, transitions to `completed`, `failed`, `cancelled` or `manual_review` record a [receipt](../architecture/domain-model.md) and write the summary to the origin in the same transaction. When an attempt fails with a Worker error, the receipt contains a generic failure notice. Detailed diagnostics remain in the management record because the origin may be a shared chat. Automatic retries to `pending` stay silent so transient failures do not generate chat noise.
   - If the origin session is **open** (`active` or `idle`): dispatches a `system_note` turn with `delivery: 'wait'` (waking the session agent to report or act on the outcome; queued behind active work if busy).
   - If the origin session is **`closed`**: records a transcript-only note without waking a runner or posting to IM.
 
@@ -78,9 +78,9 @@ _Rationale: Distinguishes per-attempt execution keys (`<ticketId>-<attempt>`) fr
 
 | Entry Point                                     | Authentication                 | `originSessionId`        | `idempotent` Flag                                             |
 | ----------------------------------------------- | ------------------------------ | ------------------------ | ------------------------------------------------------------- |
-| Direct API (`POST /api/tickets`)                | Space member                   | Optional (same space)    | Supported (`boolean`, defaults to `false`)                    |
-| Webhook (`POST /api/webhooks/:spaceId/tickets`) | Space Bearer secret or member  | Forbidden (always unset) | Supported (`boolean`); separate from `Idempotency-Key` header |
-| Console ticket form                             | Space member                   | Unset                    | Omitted by design (uses conservative trace-based retry)       |
+| Direct API (`POST /api/tickets`)                | Space manager                  | Optional (same space)    | Supported (`boolean`, defaults to `false`)                    |
+| Webhook (`POST /api/webhooks/:spaceId/tickets`) | Space Bearer secret or manager | Forbidden (always unset) | Supported (`boolean`); separate from `Idempotency-Key` header |
+| Console ticket form                             | Space manager                  | Unset                    | Omitted by design (uses conservative trace-based retry)       |
 | Agent `ticket_create` tool                      | Active session `running` lease | Bound to calling session | Omitted by design (never inferred from natural language)      |
 | `Schedule` (`action.kind = 'create_ticket'`)    | Stored schedule creator        | Preserved from schedule  | Omitted by design (`false`)                                   |
 

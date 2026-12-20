@@ -65,7 +65,7 @@ The server queues session turns while the worker is busy or offline. At claim ti
 
 | Mode      | Behavior                                                                                           | Current Producers                                                         |
 | --------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `wait`    | Queue behind active execution; consecutive `wait` turns merge.                                     | All active sources: IM messages, HTTP turns, mailbox, receipts, schedules |
+| `wait`    | Queue behind active execution. Only compatible consecutive inputs merge.                           | All active sources: IM messages, HTTP turns, mailbox, receipts, schedules |
 | `urgent`  | Abort active run immediately (`failed(interrupted)`) and start a new turn ahead of queued `wait`s. | Protocol-reserved (`400` on HTTP `/turns`)                                |
 | `if_idle` | Execute if idle; drop immediately as `dropped` if the session is busy.                             | Protocol-reserved (`400` on HTTP `/turns`)                                |
 
@@ -99,6 +99,7 @@ _Rationale: Rebinding is most urgently needed when a developer laptop goes offli
   - Session reset, rebind, or close (`session_changed`): `会话已被重置或换绑，本次执行已中断。` A run fenced as `interrupted` in storage renders `本次执行已中断。`; a `cancelled` ticket renders `任务已取消。`.
   - Worker disconnect / lease loss: `worker_lost` renders `Worker 连接中断，本次执行无法继续。`; `lease_lost` renders `Worker 连接中断，本次执行已终止。已发生的外部操作可能仍需核实。`.
   - Model provider errors (`error`): classified into localized user-safe summaries (authentication/configuration failure, rate limit/quota exceeded, upstream `5xx` unavailable, or generic `模型调用失败，请稍后再试。`) — raw provider error payloads are never echoed into chat cards.
+  - An expired publication grant asks the user to submit the request again. For missing or unrecognized failure codes, display a generic notice directing the user to an administrator. Raw diagnostics stay off the card.
 
 ### Feishu Adapter Mechanics
 
@@ -112,7 +113,7 @@ People answer what they see in the chat. A message a bot posted into a window is
 
 ### Imported History Reaches the Model
 
-Everything this section and the main-stream rules above import (thread seeding, main-stream context, other bots' messages, the bot's own posts) is stored as **history-only** transcript entries: it never starts a turn. The server gives the entries to the agent with the next turn it dispatches for the session: the turn's prompt begins with the entries not yet delivered, oldest first, rendered as the model reads any chat message (a speaker, a time and the text; the agent's own earlier words as assistant messages), followed by a line saying the background ends and the turn's own message follows, then the turn's own message. Each entry is delivered once, together with the turn that carried it, and a re-dispatched turn repeats exactly its own prompt. If the delivered context exceeds a size bound (**60,000** characters) the oldest entries give way, with a note.
+Everything this section and the main-stream rules above import (thread seeding, main-stream context, other bots' messages, the bot's own posts) is stored as **history-only** transcript entries: it never starts a turn. The next regular session turn consumes pending history. An isolated publication or confirmation offer cannot consume it. The regular prompt begins with the entries not yet delivered, oldest first, rendered as the model reads any chat message (a speaker, a time and the text; the agent's own earlier words as assistant messages), followed by a line saying the background ends and the turn's own message follows, then the turn's own message. Each entry is delivered once, together with the turn that carried it, and a re-dispatched turn repeats exactly its own prompt. If the delivered context exceeds a size bound (**60,000** characters) the oldest entries give way, with a note.
 
 _Rationale: The closing line matters: with a long context and no marker, models read the live message as one more background message and answer that nothing was asked. A warm worker cannot be pushed history between turns without a second channel that must stay consistent with the first; the next turn is the only moment the model reads anything, so riding in its prompt serves warm, cold and offline workers identically and cannot trigger an unintended turn. The transcript stays the single truth: delivery is a mark on the entry, not separate state._
 

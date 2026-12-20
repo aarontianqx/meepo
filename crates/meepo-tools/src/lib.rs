@@ -68,7 +68,9 @@ fn build(
     ];
     tools
         .into_iter()
-        .filter(|t| !readonly || meepo_protocol::tool::SAFE_RETRY.contains(&t.spec().name.as_str()))
+        .filter(|t| {
+            !readonly || meepo_protocol::tool::LOCAL_READ_ONLY.contains(&t.spec().name.as_str())
+        })
         .map(|tool| {
             let guarded: Arc<dyn Tool> = if readonly {
                 tool

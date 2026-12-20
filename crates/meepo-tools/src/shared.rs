@@ -101,7 +101,7 @@ impl Tool for Checked {
             let Ok(resolved) = target.canonicalize() else {
                 return reject("Path unavailable in this session directory");
             };
-            if !meepo_protocol::tool::SAFE_RETRY.contains(&name.as_str())
+            if !meepo_protocol::tool::LOCAL_READ_ONLY.contains(&name.as_str())
                 || !args.is_object()
                 || !resolved.starts_with(root)
                 || !(resolved.is_file() || resolved.is_dir())

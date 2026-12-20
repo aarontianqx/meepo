@@ -244,7 +244,8 @@ fn failure_notice(code: Option<&str>, error: &str) -> String {
             "> ⚠️ 无法准备本次任务，请联系管理员检查运行记录。".to_owned()
         }
         Some("model_error" | "error") => format!("> ⚠️ 任务失败：{}", model_failure_text(error)),
-        _ => format!("> ⚠️ 任务失败：{error}"),
+        Some("permission") => "> ⚠️ 授权已变更，请重新提问。".to_owned(),
+        _ => "> ⚠️ 任务失败，请联系管理员检查运行记录。".to_owned(),
     }
 }
 
@@ -567,6 +568,19 @@ mod tests {
         );
         assert!(state.text.contains("频繁或额度不足"));
         assert!(!state.text.contains("secret-detail"));
+    }
+
+    #[test]
+    fn unfamiliar_failure_codes_do_not_echo_internal_details() {
+        for code in [Some("new_error"), None] {
+            let mut state = CardState::new("r1");
+            state.apply(
+                1,
+                &json!({"type":"run_failed","code":code,"error":"internal detail"}),
+            );
+            assert!(state.text.contains("任务失败"));
+            assert!(!state.text.contains("internal detail"));
+        }
     }
 
     #[test]

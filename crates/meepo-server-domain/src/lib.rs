@@ -64,9 +64,10 @@ pub use ports::{
     MemoryStore, MemoryWrite, NewCompaction, NewSchedule, NewSpace, NewTicket, OpenWindow,
     OutboundStore, PromptOrigin, PromptSource, QuestionEffects, QuestionStore, Reconciled,
     RegistryStore, Resolution, RetrievalChange, RetrievalSettings, RunContext, ScheduleStore,
-    SessionItem, SessionRef, SessionStore, SettingsStore, SpaceStore, SpaceUpdate, SpaceUsage,
-    Store, StoredCompaction, TicketAttempt, TicketBrief, TicketStore, TranscriptPage, Turn,
-    TurnBrief, TurnCursor, WebhookKey, WebhookStore, WorkerGrant, WorkerInfo, WorkerStore,
+    SessionItem, SessionRef, SessionStore, SettingsStore, ShareConfirmation, SpaceStore,
+    SpaceUpdate, SpaceUsage, Store, StoredCompaction, TicketAttempt, TicketBrief, TicketStore,
+    TranscriptPage, Turn, TurnBrief, TurnCursor, WebhookKey, WebhookStore, WorkerGrant, WorkerInfo,
+    WorkerStore,
 };
 pub use prompt::{Window, render_base};
 pub use questions::{
@@ -88,8 +89,8 @@ pub use schedule_rules::{
 pub use scheduler::{ScheduleService, TickReport};
 pub use server_tools::{ServerTool, ServerTools};
 pub use ticket_rules::{
-    Retry, derived_title, is_reported, normalize_new_ticket, receipt_text, retry_decision,
-    validate_idempotency_key, webhook_fingerprint,
+    Retry, derived_title, is_read_only_ticket_tool, is_reported, normalize_new_ticket,
+    receipt_text, retry_decision, validate_idempotency_key, webhook_fingerprint,
 };
 pub use webhook::{WebhookAuth, WebhookService, WebhookTicket};
 pub use worker_api::WorkerApi;

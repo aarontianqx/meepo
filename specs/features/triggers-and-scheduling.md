@@ -55,7 +55,7 @@ A session turn has a queued `Run` before dispatch. Each ticket attempt receives 
 | From                                | Event / Transition                                                 | To           | `terminalReason` & Notes                                  |
 | ----------------------------------- | ------------------------------------------------------------------ | ------------ | --------------------------------------------------------- |
 | `queued`                            | Claimed by its worker and sent as `run.dispatch` (`TxMergeQueue`)  | `dispatched` | `leaseExpiresAt` armed (`now + 45s`)                      |
-| `queued`                            | Merged into the earliest queued turn at claim                      | `merged`     | `mergedIntoRunId` points to surviving `Run`               |
+| `queued`                            | Merged with the compatible queue prefix at claim                   | `merged`     | `mergedIntoRunId` points to surviving `Run`               |
 | `queued`                            | `if_idle` turn arrives while session is busy                       | `dropped`    | Reserved delivery mode                                    |
 | `dispatched`                        | Worker emits `run_started` (`TxAppend`)                            | `running`    | `startedAt` set                                           |
 | `dispatched`                        | Lease expires or reconciliation misses an unstarted session turn   | `queued`     | Same run, next claim raises the epoch                     |

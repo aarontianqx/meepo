@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use async_trait::async_trait;
 use meepo_core::{DomainError, Run, RunStatus, SessionKind, TicketStatus, new_id};
 use meepo_protocol::dispatch::{Attachment, DispatchSource, RejectReason};
-use meepo_protocol::events::{CanonicalEvent, SequencedEvent};
+use meepo_protocol::events::{CanonicalEvent, ChildActivity, SequencedEvent};
 use meepo_protocol::handshake::ReconcileRun;
 use meepo_server_domain::{
     ClaimedRun, ExpiredOutcome, ExpiredRun, FrozenIdentity, NewCompaction, PromptOrigin,
@@ -66,11 +66,15 @@ fn turn_brief(
         attachments.extend(attachments_of(&payload));
         merged_source_ids.push(message_id_of(&payload).unwrap_or(id).to_owned());
     }
-    // Only a run that started counts: one a rebind re-targeted before it ran changed nothing.
+    // Only regular turns that started can establish journal affinity. In
+    // particular, a publication after a rebind never opened the journal.
     let last_worker: Option<String> = conn
         .query_row(
             "SELECT json_extract(payload, '$.workerId') FROM session_events \
-             WHERE session_id = ?1 AND type = 'run_started' ORDER BY seq DESC LIMIT 1",
+             WHERE session_id = ?1 AND type = 'run_started'
+               AND NOT EXISTS (SELECT 1 FROM search_authority a
+                               WHERE a.subject=session_events.run_id AND a.mode IN ('share','offer'))
+             ORDER BY seq DESC LIMIT 1",
             [session_id],
             |row| row.get(0),
         )
@@ -333,7 +337,7 @@ impl WorkerStore for SqliteStore {
         let (active, finished) = (active.to_vec(), recently_finished.to_vec());
         self.write(move |tx| {
             let mut outcome = Reconciled {
-                retired_sessions:Vec::new(),
+                retired_sessions: Vec::new(),
                 remaining_ms: BTreeMap::new(),
                 valid: vec![],
                 invalid: vec![],
@@ -341,11 +345,16 @@ impl WorkerStore for SqliteStore {
             };
             // Only explicit closed/rebound sessions the worker actually ran can be reclaimed.
             // A missing row or a never-started dispatch proves no ownership.
-            let mut retired=tx.prepare("SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.id=?1
-                AND (s.closed_at IS NOT NULL OR s.bound_worker_id<>?2)
-                AND EXISTS (SELECT 1 FROM runs WHERE session_id=s.id AND worker_id=?2 AND started_at IS NOT NULL))")?;
-            for id in local_sessions{
-                if retired.query_row(params![id,worker_id],|r|r.get::<_,bool>(0))?{outcome.retired_sessions.push(id)}
+            let mut retired = tx.prepare(
+                "SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.id=?1
+                   AND (s.closed_at IS NOT NULL OR s.bound_worker_id<>?2)
+                   AND EXISTS (SELECT 1 FROM runs WHERE session_id=s.id
+                               AND worker_id=?2 AND started_at IS NOT NULL))",
+            )?;
+            for id in local_sessions {
+                if retired.query_row(params![id, worker_id], |r| r.get::<_, bool>(0))? {
+                    outcome.retired_sessions.push(id);
+                }
             }
             let mut reported = HashSet::new();
             for report in &active {
@@ -444,7 +453,12 @@ impl WorkerStore for SqliteStore {
                 project_event(tx, &run, &sequenced.event, now)?;
                 match &sequenced.event {
                     CanonicalEvent::RunStarted { .. } => {
-                        tx.execute("UPDATE runs SET deadline_at=?2+1000*timeout_seconds, lease_expires_at=min(lease_expires_at,?2+1000*timeout_seconds) WHERE id=?1 AND timeout_seconds IS NOT NULL AND deadline_at IS NULL",params![run_id,now])?;
+                        tx.execute(
+                            "UPDATE runs SET deadline_at = ?2 + 1000 * timeout_seconds,
+                                    lease_expires_at = min(lease_expires_at, ?2 + 1000 * timeout_seconds)
+                              WHERE id=?1 AND timeout_seconds IS NOT NULL AND deadline_at IS NULL",
+                            params![run_id, now],
+                        )?;
                         if let Some(session_id) = &run.session_id {
                             tx.execute(
                                 "UPDATE sessions SET bound_worker_id = COALESCE(bound_worker_id, ?2) WHERE id = ?1",
@@ -455,8 +469,16 @@ impl WorkerStore for SqliteStore {
                             attempt_started(tx, ticket_id, now)?;
                         }
                     }
-                    CanonicalEvent::RunMetric {measurement:m,..}|CanonicalEvent::Subagent{progress:meepo_protocol::events::ChildActivity{measurement:Some(m),..}} if [m.input,m.output,m.cache_read,m.cache_write].iter().any(|v|*v>0)=>{
-                        tx.execute("UPDATE runs SET input_tokens=COALESCE(input_tokens,0)+?2, output_tokens=COALESCE(output_tokens,0)+?3 WHERE id=?1",params![run_id,int(m.input.saturating_add(m.cache_read).saturating_add(m.cache_write)),int(m.output)])?;
+                    CanonicalEvent::RunMetric { measurement: m, .. }
+                    | CanonicalEvent::Subagent {
+                        progress: ChildActivity { measurement: Some(m), .. },
+                    } if m.input > 0 || m.output > 0 || m.cache_read > 0 || m.cache_write > 0 => {
+                        let input = m.input.saturating_add(m.cache_read).saturating_add(m.cache_write);
+                        tx.execute(
+                            "UPDATE runs SET input_tokens = COALESCE(input_tokens,0) + ?2,
+                                    output_tokens = COALESCE(output_tokens,0) + ?3 WHERE id=?1",
+                            params![run_id, int(input), int(m.output)],
+                        )?;
                     }
                     CanonicalEvent::RunCompleted { usage, result_summary } => {
                         if let Some(usage) = usage {
@@ -467,7 +489,9 @@ impl WorkerStore for SqliteStore {
                         }
                         attempt_completed(tx, &run, result_summary.as_deref(), now)?;
                     }
-                    CanonicalEvent::RunFailed{code:Some(code),..} if code=="timeout"=>crate::tickets::attempt_timeout(tx,&run,now)?,
+                    CanonicalEvent::RunFailed { code: Some(code), .. } if code == "timeout" => {
+                        crate::tickets::attempt_timeout(tx, &run, now)?;
+                    }
                     CanonicalEvent::RunFailed { error, .. } => {
                         attempt_errored(tx, &run, error, now)?;
                     }
@@ -484,7 +508,13 @@ impl WorkerStore for SqliteStore {
                     params![run_id, plan.status.as_str(), int(plan.acked_through), plan.error_code, now],
                 )?;
             }
-            Ok(meepo_protocol::events::AppendResult{acked_through:plan.acked_through,remaining_ms: if events.iter().any(|e|matches!(e.event,CanonicalEvent::RunStarted{..})){remaining(tx,&run_id,now)?}else{None}})
+            // A replayed start must also return the remaining time without
+            // moving the original deadline.
+            let started = events.iter().any(|e| matches!(e.event, CanonicalEvent::RunStarted { .. }));
+            Ok(meepo_protocol::events::AppendResult {
+                acked_through: plan.acked_through,
+                remaining_ms: if started { remaining(tx, &run_id, now)? } else { None },
+            })
         })
         .await
     }
@@ -928,8 +958,15 @@ impl WorkerStore for SqliteStore {
                 claim_tickets(tx, &secrets, &worker_id, &worker_tags, free, lease_ms, now, &mut claimed)?;
             }
             for claim in &mut claimed {
-                claim.timeout_seconds=if claim.ticket.is_some(){Some(ticket_timeout)}else{turn_timeout};
-                tx.execute("UPDATE runs SET timeout_seconds=?2 WHERE id=?1",params![claim.run.id,claim.timeout_seconds])?;
+                claim.timeout_seconds = if claim.ticket.is_some() {
+                    Some(ticket_timeout)
+                } else {
+                    turn_timeout
+                };
+                tx.execute(
+                    "UPDATE runs SET timeout_seconds=?2 WHERE id=?1",
+                    params![claim.run.id, claim.timeout_seconds],
+                )?;
             }
             Ok(claimed)
         })

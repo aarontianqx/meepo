@@ -29,7 +29,8 @@ pub use channel::{
 };
 pub use enrollment::{EnrollmentStore, IssueEnrollment};
 pub use im::{
-    CardRecord, ChatMessage, DirectMessage, HistoryEntry, ImStore, LiveRun, OpenWindow, TurnCursor,
+    CardRecord, ChatMessage, DirectMessage, HistoryEntry, ImStore, LiveRun, OpenWindow,
+    ShareConfirmation, TurnCursor,
 };
 pub use members::{ImPerson, MemberStore, RetrievalChange, RetrievalSettings};
 pub use memory::{MemoryStore, MemoryWrite};

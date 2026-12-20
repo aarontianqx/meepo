@@ -3,8 +3,8 @@
 use async_trait::async_trait;
 use meepo_core::{DomainError, Run, Session, SessionEvent, SessionKind, StoredEvent, new_id};
 use meepo_server_domain::{
-    CardRecord, ChatMessage, ChatTurn, Fallout, HistoryEntry, ImStore, LiveRun, OpenWindow, Turn,
-    TurnCursor, validate_message_text,
+    CardRecord, ChatMessage, ChatTurn, Fallout, HistoryEntry, ImStore, LiveRun, OpenWindow,
+    ShareConfirmation, Turn, TurnCursor, validate_message_text,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -25,7 +25,7 @@ impl ImStore for SqliteStore {
         run: &str,
         sender: &str,
         now: i64,
-    ) -> Result<bool, DomainError> {
+    ) -> Result<ShareConfirmation, DomainError> {
         let (channel, run, sender) = (channel.to_owned(), run.to_owned(), sender.to_owned());
         self.write(move |tx| crate::retrieval::confirm(tx, &channel, &run, &sender, now))
             .await
@@ -203,10 +203,14 @@ impl ImStore for SqliteStore {
             }
             let mut message = message;
             let source = crate::retrieval::inbound(tx, &channel_id, &session, &message, now)?;
-            if let Some((_, Some(text))) = &source {
-                message.text = text.clone();
-                message.attachments.clear();
-            }
+            let enqueue =
+                if let Some(request) = source.as_ref().and_then(|a| a.publication_request()) {
+                    message.text = request.to_owned();
+                    message.attachments.clear();
+                    crate::rows::queue_publication
+                } else {
+                    queue_turn
+                };
             let turn = Turn::Chat(ChatTurn {
                 message_id: message.message_id,
                 text: message.text,
@@ -216,8 +220,8 @@ impl ImStore for SqliteStore {
                 sent_at: message.sent_at,
                 attachments: message.attachments,
             });
-            let (_, run) = queue_turn(tx, &session, &turn, now)?;
-            if let Some((authority, _)) = source {
+            let (_, run) = enqueue(tx, &session, &turn, now)?;
+            if let Some(authority) = source {
                 authority.save(tx, &run.id)?;
             } else {
                 crate::retrieval::unverified(tx, &session, &run.id, &turn)?;

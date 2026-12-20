@@ -213,27 +213,48 @@ pub fn queue_turn(
     turn: &Turn,
     now: i64,
 ) -> Result<(SessionEvent, Run), StoreError> {
-    let (kind, payload) = turn.event();
-    let run_id = new_id("run");
     let timezone = load_space(conn, &session.space_id)?.timezone;
     let context = take_pending_context(conn, &session.id, &timezone)?;
+    enqueue(conn, session, turn, now, Some(context))
+}
+
+/// A publication runs outside the session journal. Leave imported history
+/// pending until a normal turn can actually consume it.
+pub(crate) fn queue_publication(
+    conn: &Connection,
+    session: &Session,
+    turn: &Turn,
+    now: i64,
+) -> Result<(SessionEvent, Run), StoreError> {
+    enqueue(conn, session, turn, now, None)
+}
+
+fn enqueue(
+    conn: &Connection,
+    session: &Session,
+    turn: &Turn,
+    now: i64,
+    context: Option<PendingContext>,
+) -> Result<(SessionEvent, Run), StoreError> {
+    let (kind, payload) = turn.event();
+    let run_id = new_id("run");
+    let prompt = turn.prompt();
+    let prompt = match &context {
+        Some(context) => compose_prompt(&context.text, &prompt),
+        None => prompt,
+    };
     conn.execute(
         "INSERT INTO runs (id, space_id, session_id, prompt, status, created_at, updated_at) \
          VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?5)",
-        params![
-            run_id,
-            session.space_id,
-            session.id,
-            compose_prompt(&context.text, &turn.prompt()),
-            now
-        ],
+        params![run_id, session.space_id, session.id, prompt, now],
     )?;
-    // The delivered entries are marked with the run only now that it exists.
-    conn.execute(
-        "UPDATE session_events SET delivered_run_id = ?2 WHERE session_id = ?1 AND seq <= ?3 \
+    if let Some(context) = context {
+        conn.execute(
+            "UPDATE session_events SET delivered_run_id = ?2 WHERE session_id = ?1 AND seq <= ?3 \
          AND history_only = 1 AND delivered_run_id IS NULL",
-        params![session.id, run_id, int(context.through_seq)],
-    )?;
+            params![session.id, run_id, int(context.through_seq)],
+        )?;
+    }
     if let Turn::User { author_id, .. } | Turn::ConsoleNote { author_id, .. } = turn {
         crate::retrieval::delegate(
             conn,
@@ -323,7 +344,13 @@ pub(crate) fn deadline_passed(conn: &Connection, run: &Run, now: i64) -> Result<
     if run.lease_expires_at > now {
         return Ok(false);
     }
-    Ok(conn.query_row("SELECT deadline_at IS NOT NULL AND deadline_at<=?2 AND lease_expires_at>=deadline_at FROM runs WHERE id=?1",params![run.id,now],|r|r.get(0))?)
+    // An earlier lease loss still owns the outcome if the sweep ran late.
+    Ok(conn.query_row(
+        "SELECT deadline_at IS NOT NULL AND deadline_at<=?2 AND lease_expires_at>=deadline_at
+           FROM runs WHERE id=?1",
+        params![run.id, now],
+        |r| r.get(0),
+    )?)
 }
 
 /// Ends a run the server gave up on: failed with `code`, and a `run_failed` event after the last
