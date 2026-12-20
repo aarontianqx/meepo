@@ -63,6 +63,7 @@ Before dispatching a regular session turn, the server formats source metadata in
 
 - **User message (`source.kind === 'user_message'`)**:
   - The bot's own `@mention` is removed from the message text before formatting; other mentions stay as `@name`.
+  - For a direct [card or merged forward](interactive-session.md#shared-cards-and-merged-forwards), the user body labels the shared content as reference material. Forwarded entries use Markdown quote depth for nesting. Only the outer sender appears in the speaker wrapper.
   - Optional quoted reply block (when replying in the same chat):
     ```xml
     <quoted_message>

@@ -89,6 +89,7 @@ struct Inner {
     addr: Mutex<Option<SocketAddr>>,
     /// Messages the platform lists and returns by id, as the OpenAPI items.
     messages: Mutex<Vec<Value>>,
+    raw_details: Mutex<HashMap<String, Vec<Value>>>,
     /// The reply a `uuid` produced, so a repeated send returns the first message.
     uuids: Mutex<HashMap<String, Value>>,
     /// Image resources by file key: bytes and mime type.
@@ -113,6 +114,7 @@ impl FakeFeishu {
             acks: Mutex::new(HashMap::new()),
             addr: Mutex::new(None),
             messages: Mutex::new(vec![]),
+            raw_details: Mutex::new(HashMap::new()),
             uuids: Mutex::new(HashMap::new()),
             resources: Mutex::new(HashMap::new()),
             message_cards: Mutex::new(HashMap::new()),
@@ -207,6 +209,15 @@ impl FakeFeishu {
             }),
         )
         .await;
+    }
+
+    /// Extra detail visible only on a single-message lookup with raw cards.
+    pub fn seed_detail(&self, id: &str, items: Vec<Value>) {
+        self.0
+            .raw_details
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), items);
     }
 
     /// Puts a message into the chat's history, as the list and get calls will show it.
@@ -646,6 +657,11 @@ async fn api(State(inner): State<Arc<Inner>>, method: Method, uri: Uri, body: By
         }
         ("GET", ["open-apis", "im", "v1", "messages"]) => list(&inner, &query),
         ("GET", ["open-apis", "im", "v1", "messages", id]) => {
+            if query.contains("card_msg_content_type=raw_card_content")
+                && let Some(items) = inner.raw_details.lock().unwrap().get(*id)
+            {
+                return Json(json!({ "code": 0, "data": { "items": items } })).into_response();
+            }
             let found = inner
                 .messages
                 .lock()

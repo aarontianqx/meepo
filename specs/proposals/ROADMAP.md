@@ -32,6 +32,12 @@
 | G. 正式身份接入   | 当前有管理员令牌和显式启用的可信请求头模式                                                            | 多人部署前选择网关 SSO 或服务端校验身份令牌，区分用户、管理员、Webhook 令牌和 Worker 凭据                 |
 | H. 工具发现评测   | 已支持按需发现，默认全量声明。[对照实验](20261217-tool-discovery-evaluation.md)及旧版本资源上限待验证 | 工具规模增长后固定任务、模型和工具集，比较选择准确率、完成率、追问、输入量、延迟与成本，再决定默认值      |
 
+### P. 合并转发与附件按需读取（待讨论）
+
+[合并转发与卡片](../features/interactive-session.md#shared-cards-and-merged-forwards)目前限制首次展开的正文和附件数量。Worker 在推理前下载选中的附件，Agent 无法通过现有附件接口补读超限部分。后续可评估先提供正文预览和附件清单，再按需续读正文、展开表格或下载指定文件，减少无关下载和首轮等待。
+
+比较两种途径。Server 可以在当前任务授权范围内代理补读。已由机器所有者安装并授权 `lark-cli` 的 Worker 也可以尝试自行读取。先验证不同应用身份下的消息标识和资源访问权限，明确群聊中的结果可见范围，以及未安装、无权限或资源失效时如何降级。保留 Worker 自主选择环境的原则，不预设 CLI 可用。
+
 ## 实现缺口与待补验证
 
 以下条目来自旧提案与现行实现的交叉核对。验证项没有可靠结论时应保持开放。已有自动化覆盖、历史部署验收和本版本实测要分开记录。
@@ -72,6 +78,6 @@ L、M 的后续验收还需保留以下对照。
 ## 交付基线
 
 - [系统边界](../architecture/system-overview.md)、[Worker 协议](../architecture/worker-protocol.md)与[分层](../architecture/backend-layering.md)覆盖 Rust Server、Worker 和独立 Console。已完成旧后端切换，无双栈迁移任务。
-- [交互会话](../features/interactive-session.md)覆盖群主流、机器人历史、文件图片、主动发送和结构化提问。机器人历史不主动唤醒。提问的真实回归见 IM-15 至 IM-20。
+- [交互会话](../features/interactive-session.md)覆盖群主流、机器人历史、合并转发与卡片、文件图片、主动发送和结构化提问。机器人历史不主动唤醒。提问的真实回归见 IM-15 至 IM-20。
 - [提示词与上下文](../features/prompt-and-context.md)及[Worker 数据面](../architecture/worker-data-plane.md)覆盖模型能力、项目指令、技能目录、本地 journal、压缩、MCP、Wasm 和联网。现有能力不能作为上表中长轮次、故障或性能验收通过的证据。
 - [Ticket](../features/ticket-pipeline.md) 已支持取消运行中的独立任务和投递回执。重试只信任明确的本地只读工具或显式幂等声明。Worker 就绪门控、模型能力配置和目录内容版本已落地，无需照搬早期清单。

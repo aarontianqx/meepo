@@ -194,7 +194,7 @@ mod tests {
                 app_id: "cli_x".into()
             }
         );
-        assert_eq!(card.read().0, "[卡片消息]\nBuild");
+        assert_eq!(card.read().0, "[卡片消息]\nBuild\nx");
 
         let image = ListedMessage::from_item(&item(json!({
             "msg_type": "image",

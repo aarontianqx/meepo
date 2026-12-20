@@ -210,19 +210,24 @@ impl Gateway {
         };
         if let Some(kind) = &msg.unsupported_type {
             let text = format!("暂不支持「{kind}」类型的消息，请改用文字、文件、图片或富文本。");
-            self.api
-                .reply_text(
-                    &msg.message_id,
-                    &text,
-                    &self.reply_options(&channel, &msg, "unsupported", false),
-                )
-                .await?;
-            self.store
-                .mark_processed(&channel.id, &msg.message_id, self.clock.now_ms())
-                .await?;
-            return Ok(());
+            self.reply(&channel, &msg, "unsupported", &text).await?;
+            return self.mark_done(&channel, &msg).await;
         }
-        self.dispatch(&channel, &msg, dispatch).await
+        let Some(folded) = self
+            .history
+            .fold_references(&channel, &msg, &event.message)
+            .await
+        else {
+            self.reply(
+                &channel,
+                &msg,
+                "unavailable",
+                "暂时无法读取分享的内容，请重新转发或粘贴文字。",
+            )
+            .await?;
+            return self.mark_done(&channel, &msg).await;
+        };
+        self.dispatch(&channel, &msg, dispatch, folded).await
     }
 
     /// Whether the sender and chat may use the bot at all.
@@ -276,6 +281,7 @@ impl Gateway {
         channel: &Channel,
         msg: &InboundMessage,
         dispatch: Dispatch,
+        folded: crate::quote::Folded,
     ) -> Result<(), GatewayError> {
         let window = self.window_for(channel, msg, &dispatch).await?;
         let session = self.store.open_window(window, self.clock.now_ms()).await?;
@@ -316,7 +322,6 @@ impl Gateway {
             ChatType::P2p => PRIVATE_CHAT_LABEL.to_owned(),
             ChatType::Group => self.api.chat_name(&msg.chat_id).await,
         };
-        let folded = self.history.fold_quote(channel, msg).await;
         let message = ChatMessage {
             direct: Some(meepo_server_domain::DirectMessage {
                 app_id: channel.app_id.clone(),

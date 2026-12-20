@@ -35,7 +35,10 @@ impl Gateway {
             for message in listing.messages {
                 // A replayed `/new` would reset a session that has moved on since; stickers and
                 // the like were answered with a notice when they arrived.
-                let readable = matches!(message.message_type.as_str(), "text" | "post" | "image");
+                let readable = matches!(
+                    message.message_type.as_str(),
+                    "text" | "post" | "image" | "interactive" | "merge_forward"
+                );
                 let reset = is_new_command(&message.read().0);
                 if message.deleted
                     || is_own(&channel, &message)

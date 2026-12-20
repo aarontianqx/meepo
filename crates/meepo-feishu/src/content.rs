@@ -60,7 +60,7 @@ pub struct CardAction {
     pub form_value: Option<Value>,
 }
 
-fn image(message_id: &str, file_key: String) -> Attachment {
+pub(crate) fn image(message_id: &str, file_key: String) -> Attachment {
     Attachment {
         message_id: message_id.into(),
         file_key,
@@ -213,45 +213,12 @@ pub fn history_text(
                 .unwrap_or_default();
             ("[图片]".to_owned(), keys)
         }
-        "interactive" => {
-            let text = card_text(raw);
-            let text = if text.is_empty() {
-                "[卡片消息]".to_owned()
-            } else {
-                format!("[卡片消息]\n{text}")
-            };
-            (text, Vec::new())
-        }
+        "interactive" => crate::card_content::read_card(message_id, raw)
+            .map(|body| (body.text, body.attachments))
+            .unwrap_or_else(|| ("[卡片内容不可用]".into(), Vec::new())),
+        "merge_forward" => ("[合并转发]".into(), Vec::new()),
         other => (format!("[{other}]"), Vec::new()),
     }
-}
-
-/// The visible text of a card body (wire input): every `content` string of its markdown and
-/// text elements, in order.
-fn card_text(raw: &str) -> String {
-    fn walk(value: &Value, out: &mut Vec<String>) {
-        match value {
-            Value::Object(map) => {
-                for (key, child) in map {
-                    match (key.as_str(), child) {
-                        ("content", Value::String(text)) if !text.trim().is_empty() => {
-                            out.push(text.trim().to_owned());
-                        }
-                        _ => walk(child, out),
-                    }
-                }
-            }
-            Value::Array(items) => items.iter().for_each(|item| walk(item, out)),
-            _ => {}
-        }
-    }
-    let Ok(card) = serde_json::from_str::<Value>(raw) else {
-        return String::new();
-    };
-    let mut parts = Vec::new();
-    walk(&card, &mut parts);
-    parts.dedup();
-    parts.join("\n")
 }
 
 /// Whether the text is the `/new` command, ignoring mentions.
@@ -264,6 +231,11 @@ pub fn is_new_command(text: &str) -> bool {
 
 /// Reads a message body by type (wire input); `None` when a readable type has an invalid body.
 pub fn read_body(message_id: &str, message_type: &str, raw: &str) -> Option<Body> {
+    // Resolve these only after admission. Their contents are reference material, never
+    // the sender's direct text for commands or retrieval.
+    if matches!(message_type, "merge_forward" | "interactive") {
+        return Some(Body::default());
+    }
     if !matches!(message_type, "text" | "image" | "post" | "file") {
         return Some(Body {
             unsupported: true,

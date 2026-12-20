@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
+use crate::forward::MessageDetail;
 use crate::listing::ListedMessage;
 
 /// Where the OpenAPI lives and which app calls it.
@@ -362,13 +363,19 @@ impl FeishuApi {
             .map(str::to_owned))
     }
 
-    /// One message by id; deleted or unknown messages are an error of the platform.
-    pub async fn get_message(&self, message_id: &str) -> Result<Option<ListedMessage>, ApiError> {
-        let path = format!("/open-apis/im/v1/messages/{message_id}");
+    /// The default card projection omits table cells and rich links.
+    pub(crate) async fn get_message(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<MessageDetail>, ApiError> {
+        let path = format!(
+            "/open-apis/im/v1/messages/{message_id}?card_msg_content_type=raw_card_content"
+        );
         let data = self.call("get a message", Method::GET, &path, None).await?;
         Ok(data
-            .pointer("/data/items/0")
-            .and_then(ListedMessage::from_item))
+            .pointer("/data/items")
+            .and_then(Value::as_array)
+            .and_then(|items| MessageDetail::from_items(message_id, items)))
     }
 
     /// Reads up to `query.limit` messages, returned oldest first.

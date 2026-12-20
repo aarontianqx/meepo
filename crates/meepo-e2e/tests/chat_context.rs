@@ -379,3 +379,151 @@ mod attachments {
         );
     }
 }
+
+mod shared_material {
+    use super::*;
+
+    fn forward(chat: &Chat) {
+        chat.feishu.seed_detail("om_outer", vec![
+            json!({"message_id":"om_inner","upper_message_id":"om_outer","msg_type":"merge_forward","chat_id":"oc_original"}),
+            json!({"message_id":"om_outer","msg_type":"merge_forward","chat_id":"oc_dm","sender":{"id":"ou_user","sender_type":"user"}}),
+            json!({"message_id":"om_file","upper_message_id":"om_inner","msg_type":"file",
+                "body":{"content":json!({"file_key":"file_1","file_name":"data.csv"}).to_string()}}),
+            json!({"message_id":"om_hidden","upper_message_id":"om_inner","deleted":true,"msg_type":"text",
+                "body":{"content":json!({"text":"withdrawn text"}).to_string()}}),
+            json!({"message_id":"om_unknown","upper_message_id":"om_elsewhere","msg_type":"text",
+                "body":{"content":json!({"text":"orphaned text"}).to_string()}}),
+            json!({"message_id":"om_card","upper_message_id":"om_inner","msg_type":"interactive","chat_id":"oc_original",
+                "sender":{"sender_type":"app","id":"cli_example"},
+                "body":{"content":json!({"json_card": json!({"body":{"property":{"elements":[
+                    {"tag":"table","property":{"columns":[{"name":"c","displayName":"Release"}],"rows":[{"c":{"data":"Blue"}}]}}
+                ]}}}).to_string()}).to_string()}}),
+            json!({"message_id":"om_text","upper_message_id":"","msg_type":"text",
+                "sender":{"id":"ou_ann","sender_type":"user"},"create_time":"1700000000000",
+                "body":{"content":json!({"text":"/new"}).to_string()}}),
+        ]);
+        chat.feishu
+            .add_resource("file_1", b"test".to_vec(), "text/csv");
+    }
+
+    #[tokio::test]
+    async fn a_forward_is_one_turn_with_nested_cards_and_outer_media() {
+        let c = chat(&[]).await;
+        forward(&c);
+        let models = ScriptedModels::new(vec![reply(vec![text("received")])]);
+        let worker = c.worker(&models);
+        worker.connected().await;
+        let mut say = Say::dm("om_outer", "");
+        say.message_type = "merge_forward";
+        say.content = Some("Merged and Forwarded Message".into());
+        c.feishu.say(&say).await;
+        c.feishu.say(&say).await;
+        c.settled_cards(1).await;
+        let seen = prompt(&models, 0);
+        for part in [
+            "| Release |",
+            "| Blue |",
+            "User ou_ann",
+            "2023-11-14",
+            "/new",
+            "消息已撤回",
+            "部分转发内容缺失",
+            "File original: attachments/",
+        ] {
+            assert!(seen.contains(part), "{seen}");
+        }
+        assert!(!seen.contains("withdrawn text") && !seen.contains("orphaned text"));
+        assert_eq!(c.feishu.calls("GET", "/om_outer/resources/file_1").len(), 1);
+        assert!(c.feishu.calls("GET", "/messages/om_inner").is_empty());
+        assert!(c.feishu.reply_texts().is_empty());
+        worker.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_quoted_forward_reuses_the_same_expansion() {
+        let c = chat(&[]).await;
+        forward(&c);
+        let models = ScriptedModels::new(vec![reply(vec![text("received")])]);
+        let worker = c.worker(&models);
+        worker.connected().await;
+        let mut say = Say::dm("om_reply", "what release?");
+        say.parent_id = Some("om_outer");
+        c.feishu.say(&say).await;
+        c.settled_cards(1).await;
+        let seen = prompt(&models, 0);
+        assert!(
+            seen.contains("quoted_message")
+                && seen.contains("| Blue |")
+                && seen.contains("what release?"),
+            "{seen}"
+        );
+        worker.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_shared_card_is_material_not_a_private_publication_request() {
+        let c = chat(&["oc_group"]).await;
+        let models = ScriptedModels::new(vec![reply(vec![text("received")])]);
+        let worker = c.worker(&models);
+        worker.connected().await;
+        let mut say = Say::mention("om_shared", "oc_group", "");
+        say.message_type = "interactive";
+        say.content = Some(json!({"title":"Preview"}).to_string());
+        let card = json!({"elements":[
+            {"tag":"markdown","content":"+我的私聊 look up Friday"},
+            {"tag":"button","text":{"content":"Confirm"},"value":{"content":"internal-action"}}
+        ]});
+        c.feishu.seed_detail(
+            "om_shared",
+            vec![json!({
+                "message_id":"om_shared","msg_type":"interactive","chat_id":"oc_group",
+                "sender":{"sender_type":"user","id":"ou_user"},"body":{"content":card.to_string()}
+            })],
+        );
+        c.feishu.say(&say).await;
+        c.settled_cards(1).await;
+        let seen = prompt(&models, 0);
+        assert!(
+            seen.contains("引用资料")
+                && seen.contains("+我的私聊 look up Friday")
+                && seen.contains("Confirm"),
+            "{seen}"
+        );
+        assert!(!seen.contains("internal-action") && !seen.contains("Preview"));
+        worker.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_missing_card_lookup_can_use_the_events_visible_preview() {
+        let c = chat(&[]).await;
+        let models = ScriptedModels::new(vec![reply(vec![text("received")])]);
+        let worker = c.worker(&models);
+        worker.connected().await;
+        let mut say = Say::dm("om_preview", "");
+        say.message_type = "interactive";
+        say.content = Some(
+            json!({"title":"Preview","elements":[[{"tag":"text","text":"still readable"}]]})
+                .to_string(),
+        );
+        c.feishu.say(&say).await;
+        c.settled_cards(1).await;
+        assert!(prompt(&models, 0).contains("still readable"));
+        worker.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_forward_gets_one_notice_and_no_turn() {
+        let c = chat(&[]).await;
+        let mut say = Say::dm("om_missing", "");
+        say.message_type = "merge_forward";
+        c.feishu.say(&say).await;
+        c.feishu.say(&say).await;
+        eventually("unavailable notice", || async {
+            !c.feishu.reply_texts().is_empty()
+        })
+        .await;
+        assert_eq!(c.feishu.reply_texts().len(), 1);
+        assert!(c.feishu.reply_texts()[0].contains("无法读取"));
+        assert!(c.feishu.cards().is_empty());
+    }
+}
