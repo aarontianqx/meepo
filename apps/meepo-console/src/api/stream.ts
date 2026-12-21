@@ -9,8 +9,10 @@
 import { EVENTS_PAGE, type SessionEvent } from './contract.generated';
 import { useEffect, useState } from 'react';
 
+import { evictResource } from './query';
+import { keys } from './keys';
 import { api } from './endpoints';
-import { enc, errorMessage } from './client';
+import { ApiError, enc, errorMessage } from './client';
 
 export type StreamState = 'loading' | 'live' | 'reconnecting' | 'error';
 
@@ -86,14 +88,35 @@ export function useSessionStream(sessionId: string): SessionStream {
         socket.onmessage = (message) => {
           enqueue(JSON.parse(message.data as string) as SessionEvent);
         };
-        socket.onclose = () => {
+        socket.onclose = (event) => {
           if (stopped) return;
+          if (event.code === 1008) {
+            evictResource(keys.session(sessionId));
+            seq = 0;
+            pending = [];
+            setStream({
+              events: [],
+              state: 'error',
+              error: 'Checking access',
+              historyLoaded: false,
+            });
+          }
           setStream((prev) => ({ ...prev, state: 'reconnecting' }));
           timer = setTimeout(() => void connect(), RECONNECT_DELAY_MS);
         };
       } catch (error) {
         if (stopped) return;
-        setStream((prev) => ({ ...prev, state: 'error', error: errorMessage(error) }));
+        if (error instanceof ApiError && [401, 403, 404, 410].includes(error.status)) {
+          evictResource(keys.session(sessionId));
+          seq = 0;
+          pending = [];
+          setStream({
+            events: [],
+            state: 'error',
+            error: errorMessage(error),
+            historyLoaded: false,
+          });
+        } else setStream((prev) => ({ ...prev, state: 'error', error: errorMessage(error) }));
         timer = setTimeout(() => void connect(), RECONNECT_DELAY_MS * 1.5);
       }
     };

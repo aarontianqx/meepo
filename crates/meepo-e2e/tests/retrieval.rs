@@ -253,6 +253,12 @@ async fn interleaved_senders_cannot_borrow_the_first_senders_authority() {
         s.thread_id = Some("thread");
         s.sender = sender;
         c.feishu.say(&s).await;
+        if id == "om_1" {
+            support::eventually("first request in flight", || async {
+                !models.seen.lock().unwrap().is_empty()
+            })
+            .await;
+        }
     }
     support::eventually("three inputs queued", || async {
         let db = rusqlite::Connection::open(c.stack.db_path()).unwrap();
@@ -266,7 +272,8 @@ async fn interleaved_senders_cannot_borrow_the_first_senders_authority() {
     })
     .await;
     gate.notify_one();
-    c.settled_cards(3).await;
+    c.settled_cards(2).await;
+    assert!(prompt(&models, 1).contains("om_2"));
     assert!(!prompt(&models, 1).contains("om_3"));
     assert!(prompt(&models, 2).contains("om_3"));
     worker.stop().await;

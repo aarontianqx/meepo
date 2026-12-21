@@ -179,11 +179,10 @@ impl ImService {
             return Ok(Placement::Duplicate);
         };
         self.link.wake();
-        let eligible = self.store.eligible_workers(&session.id, now).await?;
-        let online = self.link.online_workers();
+
         Ok(Placement::Queued {
             run_id: run.id,
-            waiting_for_worker: !eligible.iter().any(|id| online.contains(id)),
+            waiting_for_worker: self.waiting(&session.id).await?,
         })
     }
 
@@ -205,40 +204,22 @@ impl ImService {
         }))
     }
 
-    /// Stops a run on behalf of `operator`, who must be one of the people who started its turn.
-    /// False when the operator may not or the run already ended.
-    pub async fn stop_run(
-        &self,
-        channel_id: &str,
-        run_id: &str,
-        operator: &str,
-    ) -> Result<bool, DomainError> {
-        let run = self.store.get_run(run_id).await?;
-        let Some(session_id) = run.session_id else {
-            return Ok(false);
-        };
-        let session = self.store.get_session(&session_id).await?;
-        if session.channel_id.as_deref() != Some(channel_id) {
-            return Ok(false);
-        }
-        if !self
+    pub async fn stop(&self, request: crate::WindowStop) -> Result<Option<usize>, DomainError> {
+        let result = self.store.stop_window(request, self.clock.now_ms()).await?;
+        Ok(result.map(|(count, fallout)| {
+            self.link.tell_fallout(&fallout, "aborted");
+            self.link.wake();
+            count
+        }))
+    }
+
+    pub async fn waiting(&self, session_id: &str) -> Result<bool, DomainError> {
+        let eligible = self
             .store
-            .run_initiators(run_id)
-            .await?
-            .iter()
-            .any(|id| id == operator)
-        {
-            return Ok(false);
-        }
-        let outcome = self
-            .store
-            .abort_run(&session_id, run_id, self.clock.now_ms())
+            .eligible_workers(session_id, self.clock.now_ms())
             .await?;
-        if let Some(worker_id) = &outcome.worker_id {
-            self.link.abort_run(worker_id, run_id, "aborted");
-        }
-        self.link.wake();
-        Ok(outcome.interrupted)
+        let online = self.link.online_workers();
+        Ok(!eligible.iter().any(|id| online.contains(id)))
     }
 }
 

@@ -6,7 +6,9 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use meepo_core::{RunView, Session, SessionEvent, StoredEvent};
-use meepo_server_domain::{Identity, PostedTurn, SessionItem};
+use meepo_server_domain::{
+    Identity, PostedTurn, SessionFilter, SessionItem, SessionPage, SpaceOverview,
+};
 use serde::Deserialize;
 
 use crate::error::{ApiError, Body};
@@ -21,6 +23,8 @@ pub const EVENTS_PAGE: u32 = 500;
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/sessions", get(list).post(open))
+        .route("/api/spaces/{id}/overview", get(overview))
+        .route("/api/spaces/{id}/session-stream-token", post(list_token))
         .route("/api/sessions/{id}", get(read))
         .route("/api/sessions/{id}/events", get(events))
         .route("/api/sessions/{id}/runs", get(runs))
@@ -37,18 +41,53 @@ pub fn routes() -> Router<Arc<AppState>> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListQuery {
-    space_id: Option<String>,
+    space_id: String,
+    closed: Option<bool>,
+    source: Option<String>,
+    search: Option<String>,
+    before: Option<i64>,
+    after_id: Option<String>,
 }
 
 async fn list(
     State(state): Shared,
     Extension(who): Extension<Identity>,
     Query(query): Query<ListQuery>,
-) -> Result<Json<Vec<SessionItem>>, ApiError> {
-    let Some(space_id) = query.space_id else {
-        return Ok(Json(Vec::new()));
-    };
-    Ok(Json(state.console.list_sessions(&who, &space_id).await?))
+) -> Result<Json<SessionPage>, ApiError> {
+    Ok(Json(
+        state
+            .console
+            .list_sessions(
+                &who,
+                &query.space_id,
+                SessionFilter {
+                    closed: query.closed.unwrap_or(false),
+                    source: query.source,
+                    search: query.search,
+                    before: query.before,
+                    after_id: query.after_id,
+                },
+            )
+            .await?,
+    ))
+}
+
+async fn overview(
+    State(state): Shared,
+    Extension(who): Extension<Identity>,
+    Path(id): Path<String>,
+) -> Result<Json<SpaceOverview>, ApiError> {
+    Ok(Json(state.console.overview(&who, &id).await?))
+}
+
+async fn list_token(
+    State(state): Shared,
+    Extension(who): Extension<Identity>,
+    Path(id): Path<String>,
+) -> Result<Json<super::response::TokenResponse>, ApiError> {
+    state.console.require_manager(&id, &who).await?;
+    let token = state.grants.issue_list(&id, who, state.clock.now_ms());
+    Ok(Json(super::response::TokenResponse { token }))
 }
 
 #[derive(Deserialize)]
@@ -71,8 +110,8 @@ async fn read(
     State(state): Shared,
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
-) -> Result<Json<Session>, ApiError> {
-    Ok(Json(state.console.session_for(&who, &id).await?))
+) -> Result<Json<SessionItem>, ApiError> {
+    Ok(Json(state.console.session_item(&who, &id).await?))
 }
 
 #[derive(Deserialize)]

@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 import { type ModelChoice, type SpaceView, REASONING_EFFORTS } from '../../api/contract.generated';
 import { useState } from 'react';
 
@@ -89,6 +90,7 @@ function ModelCard(): React.JSX.Element {
         void save();
       }}
     >
+      {options.data && <QueryNotice query={options} label='Models' />}
       <div>
         <h3 className='card-title'>Model</h3>
         <p className='muted'>

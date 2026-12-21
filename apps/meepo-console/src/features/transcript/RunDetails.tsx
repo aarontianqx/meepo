@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 import { useState } from 'react';
 import type { RunView } from '../../api/contract.generated';
 import { api } from '../../api/endpoints';
@@ -21,13 +22,16 @@ export function RunDetails({ runs }: { runs: RunView[] }): React.JSX.Element | n
   return (
     <details className='run-details' open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
-        Run details · {run.status}{' '}
+        Run details · {run.status}
+        {run.delivery && ` · Reply ${run.delivery === 'silent' ? 'not required' : run.delivery}`}
+        {run.deliveryError && ` (${run.deliveryError.replaceAll('_', ' ')})`}{' '}
         {run.terminalReason && ` · ${terminalReason(run.terminalReason)}`}
         {run.usage &&
           ` · ${compactNumber(run.usage.inputTokens + run.usage.outputTokens)} tokens total`}
       </summary>
       {open && (
         <div className='run-samples'>
+          <QueryNotice query={activity} label='Measurements' />
           {ordered.length > 1 && (
             <select aria-label='Run' value={id} onChange={(e) => select(e.target.value)}>
               <option value=''>Latest run</option>
@@ -38,14 +42,13 @@ export function RunDetails({ runs }: { runs: RunView[] }): React.JSX.Element | n
               ))}
             </select>
           )}
-          {activity.error ??
-            (activity.data?.length ? (
-              <UsageDetails events={activity.data} />
-            ) : activity.data ? (
-              'No measurements reported.'
-            ) : (
-              'Loading…'
-            ))}
+          {activity.error && !activity.data ? null : activity.data?.length ? (
+            <UsageDetails events={activity.data} />
+          ) : activity.data ? (
+            'No measurements reported.'
+          ) : (
+            'Loading…'
+          )}
         </div>
       )}
     </details>

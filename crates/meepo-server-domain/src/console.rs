@@ -455,9 +455,35 @@ impl ConsoleApi {
         &self,
         who: &Identity,
         space_id: &str,
-    ) -> Result<Vec<SessionItem>, DomainError> {
+        filter: crate::SessionFilter,
+    ) -> Result<crate::SessionPage, DomainError> {
         self.require_manager(space_id, who).await?;
-        self.store.list_sessions(space_id).await
+        self.store.list_sessions(space_id, filter).await
+    }
+
+    pub async fn session_item(&self, who: &Identity, id: &str) -> Result<SessionItem, DomainError> {
+        let item = self.store.session_item(id).await?;
+        self.require_manager(&item.session.space_id, who).await?;
+        Ok(item)
+    }
+
+    pub async fn session_changes(
+        &self,
+        who: &Identity,
+        id: &str,
+        after: i64,
+    ) -> Result<Vec<SessionItem>, DomainError> {
+        self.require_manager(id, who).await?;
+        self.store.session_changes(id, after).await
+    }
+
+    pub async fn overview(
+        &self,
+        who: &Identity,
+        id: &str,
+    ) -> Result<crate::SpaceOverview, DomainError> {
+        self.require_manager(id, who).await?;
+        self.store.overview(id).await
     }
 
     /// The session, once the caller is known to belong to its space.

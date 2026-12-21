@@ -16,7 +16,7 @@ use meepo_server_domain::{
 
 use crate::api::{Container, FeishuApi, ListQuery};
 use crate::content::{MessageEvent, history_text, is_new_command, mention_refs};
-use crate::listing::{ListedMessage, ListedSender};
+use crate::listing::ListedSender;
 
 /// Thread messages read for a thread session's first turn.
 const THREAD_MESSAGES: usize = 50;
@@ -306,9 +306,4 @@ impl ChatHistory {
             tracing::warn!(%error, session = %session.id, "history not recorded");
         }
     }
-}
-
-/// Whether the listed message is one of the agent's own earlier answers.
-pub fn is_own(channel: &Channel, message: &ListedMessage) -> bool {
-    matches!(&message.sender, ListedSender::App { app_id } if *app_id == channel.app_id)
 }

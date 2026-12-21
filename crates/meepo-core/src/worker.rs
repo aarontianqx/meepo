@@ -23,6 +23,7 @@ pub struct WorkerNode {
     pub max_slots: u32,
     pub active_slots: u32,
     pub cleanup_warnings: u32,
+    pub extension_failures: std::collections::BTreeMap<String, String>,
     pub status: WorkerStatus,
     pub last_heartbeat_at: i64,
     pub version: String,

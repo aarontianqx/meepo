@@ -46,6 +46,18 @@ pub struct RunChannel {
 }
 
 impl RunChannel {
+    pub async fn take_input(&self) -> Result<Vec<String>, RpcError> {
+        self.link
+            .request_durable::<meepo_protocol::method::TakeInput>(
+                &meepo_protocol::notice::TakeInputParams {
+                    run_id: self.run_id.clone(),
+                    dispatch_epoch: self.epoch,
+                    batch_id: uuid::Uuid::new_v4().to_string(),
+                },
+            )
+            .await
+    }
+
     pub fn tighten(&self, sent: tokio::time::Instant, ms: u64) {
         let Some(end) = sent.checked_add(Duration::from_millis(ms)) else {
             return;

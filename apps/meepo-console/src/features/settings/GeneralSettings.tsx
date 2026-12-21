@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 import type { SpaceView } from '../../api/contract.generated';
 import { useState } from 'react';
 
@@ -121,6 +122,7 @@ function DangerZone(): React.JSX.Element | null {
   const { run, pending } = useAction();
   const members = useQuery(keys.members(space.id), () => api.listMembers(space.id));
   const isOwner = members.data?.some((m) => m.userId === me.userId && m.role === 'owner');
+  if (members.error) return <QueryNotice query={members} label='Membership' />;
   if (!isOwner) return null;
 
   const remove = async (): Promise<void> => {

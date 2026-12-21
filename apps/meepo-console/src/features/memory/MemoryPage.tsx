@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 // Memory: the space's shared notebook, browsable as a folder tree with search and an editor.
 
 import type { MemorySearchHit } from '../../api/contract.generated';
@@ -171,6 +172,7 @@ export function MemoryPage({ item, query }: SectionProps): React.JSX.Element {
               </div>
             </div>
             <div className='list-scroll'>
+              {list.data && <QueryNotice query={list} label='Notes' />}
               {list.error && !entries ? (
                 <div style={{ padding: 14 }}>
                   <ErrorState message={list.error} onRetry={() => void list.refresh()} />

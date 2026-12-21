@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 // Tickets: background tasks the agent works on by itself, with review and retry controls.
 
 import { MAX_TICKET_ATTEMPTS, type Ticket } from '../../api/contract.generated';
@@ -119,6 +120,7 @@ export function TicketsPage({ item, query }: SectionProps): React.JSX.Element {
               </div>
             </div>
             <div className='list-scroll'>
+              {tickets.data && <QueryNotice query={tickets} label='Tickets' />}
               {tickets.error && !all ? (
                 <div style={{ padding: 14 }}>
                   <ErrorState message={tickets.error} onRetry={() => void tickets.refresh()} />
@@ -171,6 +173,8 @@ export function TicketsPage({ item, query }: SectionProps): React.JSX.Element {
           item ? (
             selected ? (
               <TicketDetail key={selected.id} ticket={selected} onDuplicate={(d) => setDraft(d)} />
+            ) : tickets.error && !all ? (
+              <QueryNotice query={tickets} label='Tickets' />
             ) : all ? (
               <div className='detail-placeholder'>
                 <EmptyState icon='ban' title='Ticket not found'>

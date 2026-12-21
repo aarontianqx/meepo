@@ -284,6 +284,47 @@ mod sessions {
     use super::*;
 
     #[tokio::test]
+    async fn session_pages_break_activity_ties_and_filter_before_limiting() {
+        let stack = Stack::start().await;
+        let space = stack.space().await;
+        let c = &stack.console;
+        for _ in 0..51 {
+            c.open_session(&space.id).await;
+        }
+        let list = format!("/api/sessions?spaceId={}&source=console", space.id);
+        let first = c.get(&list).await;
+        let head = first["items"].as_array().unwrap();
+        assert_eq!(head.len(), 50);
+        assert_eq!(first["open"], 52);
+        assert_eq!(first["more"], true);
+        let cursor = &head[49];
+        let page = c
+            .get(&format!(
+                "{list}&before={}&afterId={}",
+                cursor["lastActiveAt"],
+                cursor["id"].as_str().unwrap()
+            ))
+            .await;
+        let tail = page["items"].as_array().unwrap();
+        assert_eq!(tail.len(), 2);
+        for item in tail {
+            assert!(!head.iter().any(|row| row["id"] == item["id"]));
+        }
+        let id = tail[1]["id"].as_str().unwrap();
+        c.send(id, "uncommon search phrase").await;
+        let matches = c.get(&format!("{list}&search=UNCOMMON")).await;
+        assert_eq!(matches["items"][0]["id"], id);
+        c.post(&format!("/api/sessions/{id}/close"), json!({}))
+            .await;
+        let closed = c.get(&format!("{list}&closed=true")).await;
+        assert_eq!(closed["items"][0]["id"], id);
+        assert_eq!(closed["closed"], 1);
+        let overview = c.get(&format!("/api/spaces/{}/overview", space.id)).await;
+        assert_eq!(overview["open"], 51);
+        assert_eq!(overview["firstSuccess"], false);
+    }
+
+    #[tokio::test]
     async fn a_queued_turn_can_be_aborted_and_a_closed_session_takes_no_more() {
         let stack = Stack::start().await;
         let space = stack.space().await;
@@ -306,8 +347,11 @@ mod sessions {
             .console
             .get(&format!("/api/sessions?spaceId={}", space.id))
             .await;
-        assert_eq!(listed[0]["title"], "first words of a long question");
-        assert_eq!(listed[0]["status"], "active");
+        assert_eq!(
+            listed["items"][0]["title"],
+            "first words of a long question"
+        );
+        assert_eq!(listed["items"][0]["status"], "active");
 
         let aborted = stack
             .console

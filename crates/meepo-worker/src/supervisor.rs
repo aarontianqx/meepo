@@ -14,10 +14,9 @@ use meepo_protocol::handshake::{
 use meepo_protocol::jsonrpc::{Frame, RpcError, encode_failure, encode_success};
 use meepo_protocol::limits::{FRAME_BYTES, PROTOCOL_VERSION, SUBPROTOCOL, WORKER_CHANNEL_PATH};
 use meepo_protocol::method::{
-    Heartbeat, Hello, Notification, Ready, Reconcile, Request, RunAbort, RunDispatch, RunSteer,
-    SessionClose,
+    Heartbeat, Hello, Notification, Ready, Reconcile, Request, RunAbort, RunDispatch, SessionClose,
 };
-use meepo_protocol::notice::{RunAbortParams, RunSteerParams, SessionCloseParams};
+use meepo_protocol::notice::{RunAbortParams, SessionCloseParams};
 use meepo_rpc::{CallError, Peer};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -177,10 +176,7 @@ impl Worker {
     /// The handshake, then heartbeats until the connection closes.
     async fn serve(&self, peer: &Arc<Peer>, delay: &mut Duration) -> Result<(), ConnectionError> {
         let hello = peer.request::<Hello>(&self.hello_params()).await?;
-        let registry = self.registry.clone();
-        let local_sessions = tokio::task::spawn_blocking(move || registry.local_sessions())
-            .await
-            .unwrap_or_default();
+        let local_sessions = self.registry.local_sessions();
         let reconcile = ReconcileParams {
             local_sessions,
             active: self.registry.active(),
@@ -207,6 +203,7 @@ impl Worker {
             let params = HeartbeatParams {
                 active_slots: self.registry.active_slots(),
                 cleanup_warnings: self.registry.warnings(),
+                extension_failures: self.config.live.failures(),
                 active_run_ids: self.registry.run_ids(),
             };
             match peer.request::<Heartbeat>(&params).await {
@@ -315,10 +312,6 @@ fn notice(registry: &Registry, method: &str, params: serde_json::Value) {
     if method == RunAbort::METHOD {
         if let Ok(abort) = Frame::decode_params::<RunAbortParams>(params) {
             registry.abort_runs(&[abort.run_id]);
-        }
-    } else if method == RunSteer::METHOD {
-        if let Ok(steer) = Frame::decode_params::<RunSteerParams>(params) {
-            registry.steer_run(&steer.run_id, steer.dispatch_epoch, steer.text);
         }
     } else if method == SessionClose::METHOD
         && let Ok(close) = Frame::decode_params::<SessionCloseParams>(params)

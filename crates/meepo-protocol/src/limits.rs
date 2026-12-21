@@ -7,9 +7,10 @@ pub const TOOL_PAYLOAD_BYTES: usize = 64 * 1024;
 /// and must hold at least 1,024 bytes.
 pub const MIN_CONTEXT_WINDOW: u32 = 4096;
 
-/// One mailbox message is at most this many UTF-8 bytes, so a dispatch carrying it always fits
-/// in one frame.
+/// Per-message text limit before JSON encoding. Dispatch also checks the complete frame.
 pub const MESSAGE_TEXT_BYTES: usize = 256 * 1024;
+
+pub const TURN_ATTACHMENTS: usize = 32;
 
 /// One WebSocket text frame.
 pub const FRAME_BYTES: usize = 1024 * 1024;
@@ -49,10 +50,10 @@ pub const LEASE_HEARTBEATS: u32 = 3;
 pub const REQUEST_TIMEOUT_SECONDS: u64 = 30;
 
 /// Highest protocol version this build speaks.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// WebSocket subprotocol name of the worker channel.
-pub const SUBPROTOCOL: &str = "meepo.worker.v6";
+pub const SUBPROTOCOL: &str = "meepo.worker.v7";
 
 /// Path of the worker channel.
 pub const WORKER_CHANNEL_PATH: &str = "/ws/worker";

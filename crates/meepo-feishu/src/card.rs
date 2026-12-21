@@ -54,6 +54,12 @@ pub struct ShareRetry {
 #[serde(rename_all = "camelCase")]
 pub struct CardState {
     #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub retry_at: Option<i64>,
+    #[serde(default)]
+    pub delivery_error: Option<String>,
+    #[serde(default)]
     pub offer_share: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_retry: Option<ShareRetry>,
@@ -89,6 +95,9 @@ pub struct CardState {
 impl CardState {
     pub fn new(run_id: &str) -> CardState {
         CardState {
+            attempts: 0,
+            retry_at: None,
+            delivery_error: None,
             offer_share: false,
             share_retry: None,
             run_id: run_id.to_owned(),
@@ -229,6 +238,10 @@ impl CardState {
 /// The blockquote line a failed run ends with.
 fn failure_notice(code: Option<&str>, error: &str) -> String {
     match code {
+        Some("input_too_large") => "> 消息超出可用上下文，请拆分发送或改发文件。".to_owned(),
+        Some("configuration_too_large" | "dispatch_too_large") => {
+            "> 派发内容超限，请管理员检查模型和工具配置。".to_owned()
+        }
         Some("aborted") => "> ⏹ 已停止".to_owned(),
         Some("session_changed") => "> ⚠️ 任务失败：会话已被重置或换绑，本次执行已中断。".to_owned(),
         Some("worker_lost") => "> ⚠️ 任务失败：Worker 连接中断，本次执行无法继续。".to_owned(),

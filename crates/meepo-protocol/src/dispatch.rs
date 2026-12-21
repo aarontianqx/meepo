@@ -74,15 +74,30 @@ pub struct Attachment {
     pub kind: MediaKind,
 }
 
-/// The request body of the media endpoint: one attachment of the turn a run carries, asked for by the
-/// worker holding the run.
+impl Attachment {
+    /// Stable within a session. The ID is a locator, never proof of access.
+    pub fn reference(&self) -> String {
+        use sha2::{Digest, Sha256};
+        format!(
+            "{:x}",
+            Sha256::digest(format!(
+                "{}\0{}\0{}",
+                self.message_id,
+                self.kind.as_str(),
+                self.file_key
+            ))
+        )[..24]
+            .to_owned()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaParams {
     pub worker_id: String,
     pub run_id: String,
     pub dispatch_epoch: u32,
-    pub attachment: Attachment,
+    pub attachment_id: String,
 }
 
 /// The unit of work a run executes.
@@ -98,8 +113,10 @@ pub enum DispatchTarget {
         session_id: String,
         session_kind: SessionKind,
         prompt: String,
-        /// The session last ran elsewhere: drop local context and rebuild it from the transcript.
-        reset_context: bool,
+        /// Changes on every binding switch, including a round trip without an intervening turn.
+        workspace_epoch: u64,
+        #[serde(default)]
+        more_queued: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         merged_source_ids: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

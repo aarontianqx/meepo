@@ -53,9 +53,15 @@ export function WorkerRow({
           </span>
           <span className='faint'>·</span>
           <span>v{worker.version}</span>
+          {!offline &&
+            Object.entries(worker.extensionFailures).map(([name, reason]) => (
+              <span key={name} className='text-danger'>
+                {name} unavailable · {reason}
+              </span>
+            ))}
           {worker.cleanupWarnings > 0 ? (
             <span className='text-danger'>
-              {worker.cleanupWarnings} cleanup warnings since restart
+              {worker.cleanupWarnings} workspace waits since restart
             </span>
           ) : null}
           {known.length > 0 || hidden > 0 ? (

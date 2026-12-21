@@ -247,7 +247,47 @@ export const fixtures = {
     "createdAt": 1000000,
     "lastActiveAt": 1000000
   } satisfies Contract.Session,
+  spaceOverview: {
+    "open": 1,
+    "active": 0,
+    "recent": [
+      {
+        "revision": 9,
+        "queued": 0,
+        "held": 0,
+        "schedules": 0,
+        "id": "ses_4",
+        "spaceId": "sp_1",
+        "kind": "main",
+        "chatId": "console:alice",
+        "threadId": "th_5",
+        "boundWorkerId": "w_6",
+        "status": "idle",
+        "createdAt": 1000000,
+        "lastActiveAt": 1000000,
+        "title": "hi",
+        "author": "alice"
+      }
+    ],
+    "modelReady": true,
+    "firstSuccess": true,
+    "channels": 1,
+    "connected": 0,
+    "pendingInbox": 0,
+    "failedInbox": 0,
+    "lastFailure": null,
+    "nextRetry": null,
+    "pendingDelivery": 0,
+    "failedDelivery": 0,
+    "mainSessions": 1,
+    "mainHeld": 0,
+    "mainQueued": 0
+  } satisfies Contract.SpaceOverview,
   session: {
+    "revision": 9,
+    "queued": 0,
+    "held": 0,
+    "schedules": 0,
     "id": "ses_4",
     "spaceId": "sp_1",
     "kind": "main",
@@ -256,23 +296,35 @@ export const fixtures = {
     "boundWorkerId": "w_6",
     "status": "idle",
     "createdAt": 1000000,
-    "lastActiveAt": 1000000
-  } satisfies Contract.Session,
-  sessions: [
-    {
-      "id": "ses_4",
-      "spaceId": "sp_1",
-      "kind": "main",
-      "chatId": "console:alice",
-      "threadId": "th_5",
-      "boundWorkerId": "w_6",
-      "status": "idle",
-      "createdAt": 1000000,
-      "lastActiveAt": 1000000,
-      "title": "hi",
-      "author": "alice"
-    }
-  ] satisfies Contract.SessionItem[],
+    "lastActiveAt": 1000000,
+    "title": "hi",
+    "author": "alice"
+  } satisfies Contract.SessionItem,
+  sessions: {
+    "items": [
+      {
+        "revision": 9,
+        "queued": 0,
+        "held": 0,
+        "schedules": 0,
+        "id": "ses_4",
+        "spaceId": "sp_1",
+        "kind": "main",
+        "chatId": "console:alice",
+        "threadId": "th_5",
+        "boundWorkerId": "w_6",
+        "status": "idle",
+        "createdAt": 1000000,
+        "lastActiveAt": 1000000,
+        "title": "hi",
+        "author": "alice"
+      }
+    ],
+    "open": 1,
+    "closed": 0,
+    "revision": 9,
+    "more": false
+  } satisfies Contract.SessionPage,
   sessionEvents: [
     {
       "seq": 1,
@@ -389,6 +441,7 @@ export const fixtures = {
       "maxSlots": 4,
       "activeSlots": 0,
       "cleanupWarnings": 0,
+      "extensionFailures": {},
       "status": "online",
       "lastHeartbeatAt": 1000000,
       "version": "0.1.0"

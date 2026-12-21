@@ -9,6 +9,37 @@ use serde_json::Value;
 
 use super::space::Fallout;
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct InboxEntry {
+    pub id: String,
+    pub window: String,
+    pub urgent: bool,
+    pub body: Value,
+    pub received_at: i64,
+    pub sent_at: i64,
+    pub expires_at: i64,
+    pub attempts: u32,
+}
+
+pub enum Receipt {
+    Handled,
+    Retry(&'static str, i64),
+    Failed(&'static str),
+}
+
+pub struct WindowStop {
+    pub channel: String,
+    pub chat: String,
+    pub thread: String,
+    pub operator: String,
+    pub expected_run: Option<String>,
+    pub message_id: Option<String>,
+}
+
+pub fn window_key(chat: &str, thread: &str) -> String {
+    serde_json::json!([chat, thread]).to_string()
+}
+
 /// The window a session is addressed by: `{channel}:{chat}:{thread}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenWindow {
@@ -125,25 +156,15 @@ pub trait ImStore: Send + Sync {
         now: i64,
     ) -> Result<(), DomainError>;
 
-    /// Keeps a chat event until it is handled; a repeated id keeps the first copy.
-    async fn inbox_put(
+    async fn inbox_put(&self, channel: &str, event: InboxEntry) -> Result<(), DomainError>;
+    async fn inbox_pending(&self, channel: &str, now: i64) -> Result<Vec<InboxEntry>, DomainError>;
+    async fn inbox_done(&self, channel: &str, id: &str, result: Receipt)
+    -> Result<(), DomainError>;
+    async fn stop_window(
         &self,
-        channel_id: &str,
-        message_id: &str,
-        event: &Value,
+        request: WindowStop,
         now: i64,
-    ) -> Result<(), DomainError>;
-
-    /// The events kept for the channel, oldest first, as `(message id, event)`. Events received
-    /// before `not_before` are dropped instead.
-    async fn inbox_pending(
-        &self,
-        channel_id: &str,
-        not_before: i64,
-    ) -> Result<Vec<(String, Value)>, DomainError>;
-
-    /// Forgets a handled event.
-    async fn inbox_done(&self, channel_id: &str, message_id: &str) -> Result<(), DomainError>;
+    ) -> Result<Option<(usize, Fallout)>, DomainError>;
 
     /// The open session of the window, if any.
     async fn find_window(
@@ -181,9 +202,6 @@ pub trait ImStore: Send + Sync {
         now: i64,
     ) -> Result<Option<(Session, Fallout)>, DomainError>;
 
-    /// The users who started the run's turn; only they may stop it from a chat card.
-    async fn run_initiators(&self, run_id: &str) -> Result<Vec<String>, DomainError>;
-
     /// The workers that could run the session's next turn.
     async fn eligible_workers(
         &self,
@@ -218,8 +236,8 @@ pub trait ImStore: Send + Sync {
     async fn forget_processed_before(&self, before: i64) -> Result<u64, DomainError>;
 
     /// The runs of the channel's sessions a card may still have to show: unfinished ones and
-    /// finished ones whose card is not settled, created since `since`.
-    async fn live_runs(&self, channel_id: &str, since: i64) -> Result<Vec<LiveRun>, DomainError>;
+    /// finished ones whose delivery has yet to settle.
+    async fn live_runs(&self, channel_id: &str) -> Result<Vec<LiveRun>, DomainError>;
 
     /// A run's events with `seq > after_seq`, oldest first.
     async fn run_events_after(

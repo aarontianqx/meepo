@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 // Space list: entry point for users with several spaces, plus space creation.
 
 import type { NewSpace, SpaceView } from '../../api/contract.generated';
@@ -46,6 +47,7 @@ export function SpacesHome(): React.JSX.Element {
         }
       />
       <Page>
+        {spaces.data && <QueryNotice query={spaces} label='Spaces' />}
         {spaces.error && !list ? (
           <ErrorState message={spaces.error} onRetry={() => void spaces.refresh()} />
         ) : null}

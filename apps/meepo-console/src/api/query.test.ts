@@ -5,6 +5,7 @@ vi.hoisted(() => {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined });
 });
 
+import { ApiError } from './client';
 import { clearQueries, fetchQuery, peekQuery, setQueryData } from './query';
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -15,6 +16,24 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 
 describe('query cache', () => {
   beforeEach(() => clearQueries());
+
+  it('retains data after a transient refresh failure and fences related reads on revocation', async () => {
+    const key = 'session:one';
+    await fetchQuery(key, async () => 'known');
+    await fetchQuery(key, async () => {
+      throw new ApiError(503, 'busy', 'Retry');
+    });
+    expect(peekQuery(key)).toBe('known');
+    const old = deferred<string>();
+    const late = fetchQuery('session-runs:one', () => old.promise);
+    await fetchQuery(key, async () => {
+      throw new ApiError(403, 'denied', 'Denied');
+    });
+    old.resolve('revoked');
+    await late;
+    expect(peekQuery(key)).toBeUndefined();
+    expect(peekQuery('session-runs:one')).toBeUndefined();
+  });
 
   it('shares one running fetch between plain callers', async () => {
     const first = deferred<string>();

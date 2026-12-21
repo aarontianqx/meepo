@@ -1,11 +1,7 @@
-//! Messages as the OpenAPI lists them (wire input), and their reduction to what history import
-//! and backfill need.
-
+//! Reduce platform listings to reference material for chat history.
 use serde_json::Value;
 
-use crate::content::{
-    Mention, MentionRef, MessageEvent, RawMessage, Sender, SenderId, history_text,
-};
+use crate::content::{MentionRef, history_text};
 
 /// Who sent a listed message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,43 +103,6 @@ impl ListedMessage {
             &self.mentions,
         )
     }
-
-    /// The message as the live event would have delivered it, for replay through the inbox. Only
-    /// group chats are listed.
-    pub fn into_event(self) -> MessageEvent {
-        let (sender_type, open_id) = match &self.sender {
-            ListedSender::User { open_id } => ("user", Some(open_id.clone())),
-            ListedSender::App { .. } | ListedSender::Other => ("app", None),
-        };
-        MessageEvent {
-            sender: Some(Sender {
-                sender_id: Some(SenderId { open_id }),
-                sender_type: Some(sender_type.to_owned()),
-            }),
-            message: RawMessage {
-                message_id: self.message_id,
-                chat_id: self.chat_id,
-                chat_type: "group".to_owned(),
-                thread_id: self.thread_id,
-                root_id: self.root_id,
-                parent_id: self.parent_id,
-                message_type: self.message_type,
-                content: self.content,
-                create_time: Some(self.created_at.to_string()),
-                mentions: self
-                    .mentions
-                    .into_iter()
-                    .map(|mention| Mention {
-                        key: mention.key,
-                        name: mention.name,
-                        id: Some(SenderId {
-                            open_id: mention.open_id,
-                        }),
-                    })
-                    .collect(),
-            },
-        }
-    }
 }
 
 #[cfg(test)]
@@ -218,15 +177,5 @@ mod tests {
         })))
         .expect("m");
         assert!(reply.is_thread_reply());
-    }
-
-    #[test]
-    fn a_listed_message_replays_as_the_event_it_was() {
-        let event = ListedMessage::from_item(&item(json!({})))
-            .expect("m")
-            .into_event();
-        assert_eq!(event.message.chat_type, "group");
-        assert_eq!(event.message.create_time.as_deref(), Some("1700000000000"));
-        assert_eq!(event.message.mentions[0].key, "@_user_1");
     }
 }

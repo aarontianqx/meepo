@@ -9,7 +9,7 @@ use meepo_protocol::handshake::ReconcileRun;
 use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
 
-use crate::run::{AcceptedRun, RunEnv, RunHandle, accept, execute, journal_path, session_dir};
+use crate::run::{AcceptedRun, RunEnv, RunHandle, accept, execute};
 
 /// Finished run ids remembered for `run.reconcile`.
 const FINISHED_REMEMBERED: usize = 32;
@@ -54,6 +54,9 @@ impl Registry {
             if held.epoch == params.dispatch_epoch {
                 return DispatchResult::Accepted;
             }
+            if held.epoch > params.dispatch_epoch {
+                return rejected(RejectReason::Invalid, "stale dispatch epoch".into());
+            }
             held.abort();
         }
         match accept(&self.env, params) {
@@ -70,16 +73,7 @@ impl Registry {
     }
 
     pub fn local_sessions(&self) -> Vec<String> {
-        // Keep the initial handshake bounded, even on a machine with years of history.
-        std::fs::read_dir(self.env.data_dir.join("sessions"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|id| id.len() <= 80 && crate::run::check_id(id, "session").is_ok())
-            .take(4096)
-            .collect()
+        self.env.live.pinned_sessions()
     }
     pub fn tighten(
         &self,
@@ -191,51 +185,9 @@ impl Registry {
         }
     }
 
-    /// `run.steer`: forwards the message to the run when it still holds `epoch`.
-    pub fn steer_run(&self, run_id: &str, epoch: u32, text: String) {
-        if let Some(run) = self.lock_runs().get(run_id)
-            && run.epoch == epoch
-        {
-            run.steer(text);
-        }
-    }
-
-    /// `session.close`: stops the session's runs and deletes its conversation and directory.
+    /// Run-specific aborts fence writers. A delayed close must never abort a new owner.
     pub fn close_session(&self, session_id: &str) {
-        if crate::run::check_id(session_id, "session").is_err() {
-            return;
-        }
-        let warnings = self.warnings.clone();
-        for run in self
-            .lock_runs()
-            .values()
-            .filter(|run| run.session_id.as_deref() == Some(session_id))
-        {
-            run.abort();
-        }
         self.env.live.release(session_id);
-        let gate = self.reserve(session_id);
-        let root = self.env.data_dir.clone();
-        let id = session_id.to_owned();
-        self.tasks.spawn(async move {
-            let generation = gate.await;
-            let _ = tokio::task::spawn_blocking(move || {
-                let _generation = generation;
-                for result in [
-                    std::fs::remove_file(journal_path(&root, &id)),
-                    std::fs::remove_dir_all(journal_path(&root, &id).with_extension("agents")),
-                    std::fs::remove_dir_all(session_dir(&root, &id)),
-                ] {
-                    if let Err(error) = result
-                        && error.kind() != std::io::ErrorKind::NotFound
-                    {
-                        warnings.fetch_add(1, Ordering::Relaxed);
-                        tracing::warn!(%error,"session cleanup left residual files");
-                    }
-                }
-            })
-            .await;
-        });
     }
 
     /// Refuses new dispatches and stops the runs; each reports `cancelled` if it still can.

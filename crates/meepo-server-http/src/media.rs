@@ -70,10 +70,22 @@ async fn download(
             worker_id: &params.worker_id,
             run_id: &params.run_id,
             dispatch_epoch: params.dispatch_epoch,
-            attachment: &params.attachment,
+            reference: &params.attachment_id,
         })
         .await?;
     let mime = HeaderValue::from_str(&media.mime_type)
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    Ok((StatusCode::OK, [(header::CONTENT_TYPE, mime)], media.bytes).into_response())
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut response = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, mime)],
+        Body::from_stream(media.bytes),
+    )
+        .into_response();
+    if let Some(name) = media.file_name
+        && let Ok(value) = HeaderValue::from_str(&STANDARD.encode(name))
+    {
+        response.headers_mut().insert("x-attachment-name", value);
+    }
+    Ok(response)
 }

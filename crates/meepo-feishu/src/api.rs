@@ -57,6 +57,10 @@ pub enum ApiError {
 }
 
 impl ApiError {
+    pub(crate) fn permanent_target(&self) -> bool {
+        matches!(self.code(), Some(230011))
+    }
+
     /// The platform's error code, when the call was rejected.
     pub fn code(&self) -> Option<i64> {
         match self {
@@ -142,6 +146,8 @@ const INVALID_TOKEN_CODES: [i64; 3] = [99_991_663, 99_991_661, 99_991_668];
 
 /// A Feishu OpenAPI client for one app.
 pub struct FeishuApi {
+    requests: std::sync::Arc<tokio::sync::Semaphore>,
+    next: tokio::sync::Mutex<tokio::time::Instant>,
     config: FeishuConfig,
     http: reqwest::Client,
     token: tokio::sync::Mutex<Option<(String, Instant)>>,
@@ -155,6 +161,8 @@ impl FeishuApi {
             .timeout(Duration::from_secs(20))
             .build()?;
         Ok(FeishuApi {
+            requests: std::sync::Arc::new(tokio::sync::Semaphore::new(8)),
+            next: tokio::sync::Mutex::new(tokio::time::Instant::now()),
             config,
             http,
             token: tokio::sync::Mutex::new(None),
@@ -508,7 +516,13 @@ impl FeishuApi {
         &self,
         attachment: &meepo_protocol::dispatch::Attachment,
         max_bytes: usize,
-    ) -> Result<(Vec<u8>, String), ApiError> {
+    ) -> Result<
+        (
+            futures::stream::BoxStream<'static, Result<Vec<u8>, std::io::Error>>,
+            String,
+        ),
+        ApiError,
+    > {
         const WHAT: &str = "download attachment";
         let path = format!(
             "/open-apis/im/v1/messages/{}/resources/{}?type={}",
@@ -519,6 +533,7 @@ impl FeishuApi {
         let http = |source| ApiError::Http { what: WHAT, source };
         for attempt in 0..2 {
             let token = self.tenant_token(attempt > 0).await?;
+            let permit = self.permit(WHAT).await?;
             let mut response = self
                 .http
                 .get(format!("{}{path}", self.config.base_url))
@@ -542,15 +557,26 @@ impl FeishuApi {
                     max_bytes,
                 });
             }
+            // Inspect only a bounded error envelope, then keep downstream backpressure.
             let mut bytes = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(http)? {
-                if bytes.len() + chunk.len() > max_bytes {
-                    return Err(ApiError::TooLarge {
-                        what: WHAT,
-                        max_bytes,
-                    });
+            if !response.status().is_success()
+                || (mime == "application/json"
+                    && !response
+                        .headers()
+                        .contains_key(reqwest::header::CONTENT_DISPOSITION))
+            {
+                while bytes.len() < 8192 {
+                    let Some(chunk) = response.chunk().await.map_err(http)? else {
+                        break;
+                    };
+                    if bytes.len() + chunk.len() > max_bytes {
+                        return Err(ApiError::TooLarge {
+                            what: WHAT,
+                            max_bytes,
+                        });
+                    }
+                    bytes.extend_from_slice(&chunk);
                 }
-                bytes.extend_from_slice(&chunk);
             }
             if !response.status().is_success()
                 || (mime == "application/json"
@@ -576,7 +602,27 @@ impl FeishuApi {
                         .to_owned(),
                 });
             }
-            return Ok((bytes, mime));
+            let stream = futures::stream::try_unfold(
+                (response, bytes, max_bytes, permit),
+                |(mut res, prefix, left, permit)| async move {
+                    let chunk = if !prefix.is_empty() {
+                        prefix
+                    } else if let Some(chunk) = res
+                        .chunk()
+                        .await
+                        .map_err(|_| std::io::Error::other("attachment interrupted"))?
+                    {
+                        chunk.to_vec()
+                    } else {
+                        return Ok(None);
+                    };
+                    let remaining = left
+                        .checked_sub(chunk.len())
+                        .ok_or_else(|| std::io::Error::other("attachment too large"))?;
+                    Ok(Some((chunk, (res, Vec::new(), remaining, permit))))
+                },
+            );
+            return Ok((Box::pin(stream), mime));
         }
         Err(ApiError::Shape { what: WHAT })
     }
@@ -669,7 +715,7 @@ impl FeishuApi {
                 .http
                 .request(method.clone(), format!("{}{path}", self.config.base_url))
                 .bearer_auth(token);
-            let reply = Self::read(what, build(request)).await?;
+            let reply = self.read(what, build(request)).await?;
             let code = reply.get("code").and_then(Value::as_i64).unwrap_or(0);
             if INVALID_TOKEN_CODES.contains(&code) && attempt == 0 {
                 continue;
@@ -690,8 +736,31 @@ impl FeishuApi {
         Err(ApiError::Shape { what })
     }
 
-    async fn read(what: &'static str, request: reqwest::RequestBuilder) -> Result<Value, ApiError> {
+    async fn permit(
+        &self,
+        what: &'static str,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+        let permit = self
+            .requests
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| ApiError::Shape { what })?;
+        let mut next = self.next.lock().await;
+        if *next > tokio::time::Instant::now() {
+            tokio::time::sleep_until(*next).await;
+        }
+        *next = tokio::time::Instant::now() + Duration::from_millis(25);
+        Ok(permit)
+    }
+
+    async fn read(
+        &self,
+        what: &'static str,
+        request: reqwest::RequestBuilder,
+    ) -> Result<Value, ApiError> {
         let http = |source| ApiError::Http { what, source };
+        let _permit = self.permit(what).await?;
         request
             .send()
             .await
@@ -726,7 +795,7 @@ impl FeishuApi {
                 self.config.base_url
             ))
             .json(&json!({ "app_id": self.config.app_id, "app_secret": self.config.app_secret }));
-        let reply = Self::read(WHAT, request).await?;
+        let reply = self.read(WHAT, request).await?;
         let reply: TokenReply =
             serde_json::from_value(reply).map_err(|_| ApiError::Shape { what: WHAT })?;
         let Some(token) = reply.tenant_access_token.filter(|_| reply.code == 0) else {

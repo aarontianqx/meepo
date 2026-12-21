@@ -1,4 +1,4 @@
-//! Turns that queue behind a busy session are answered together.
+//! Inputs arriving during the last model call are still part of the live turn.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
@@ -11,7 +11,7 @@ use support::{Stack, TestWorker};
 use tokio::sync::Notify;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn turns_queued_behind_a_running_one_run_as_one_turn() {
+async fn follow_ups_reach_the_running_turn_in_order() {
     let stack = Stack::start().await;
     let space = stack.space().await;
     let gate = Arc::new(Notify::new());
@@ -34,11 +34,10 @@ async fn turns_queued_behind_a_running_one_run_as_one_turn() {
     gate.notify_one();
 
     stack.console.wait_for_status(&first, "completed").await;
-    stack.console.wait_for_status(&two, "completed").await;
-    for absorbed in [&three, &four] {
+    for absorbed in [&two, &three, &four] {
         stack.console.wait_for_status(absorbed, "merged").await;
         let run = stack.console.run(absorbed).await;
-        assert_eq!(run["mergedIntoRunId"], two.as_str());
+        assert_eq!(run["mergedIntoRunId"], first.as_str());
         assert_eq!(
             stack.console.event_types(absorbed).await,
             ["run_merged"],
@@ -46,24 +45,23 @@ async fn turns_queued_behind_a_running_one_run_as_one_turn() {
         );
     }
 
-    // The model read the three messages in one user turn, in order.
-    let text = {
+    {
         let seen = models.seen.lock().unwrap();
-        let Message::User { parts } = seen.last().unwrap().last().unwrap() else {
-            panic!("the last message is the user's");
-        };
-        let Part::Text { text } = &parts[0] else {
-            panic!("text");
-        };
-        text.clone()
-    };
-    let at = |needle: &str| {
-        text.find(needle)
-            .unwrap_or_else(|| panic!("{needle} in {text}"))
-    };
-    assert!(at("[queued message 1]") < at("two"));
-    assert!(at("two") < at("[queued message 2]"));
-    assert!(at("[queued message 2]") < at("three"));
-    assert!(at("three") < at("four"));
+        let users = seen
+            .last()
+            .unwrap()
+            .iter()
+            .filter_map(|message| {
+                let Message::User { parts } = message else {
+                    return None;
+                };
+                let Part::Text { text } = &parts[0] else {
+                    return None;
+                };
+                Some(text.as_str())
+            })
+            .collect::<Vec<_>>();
+        assert!(users.ends_with(&["two", "three", "four"]), "{users:?}");
+    }
     worker.stop().await;
 }

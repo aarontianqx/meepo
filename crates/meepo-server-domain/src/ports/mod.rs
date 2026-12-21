@@ -29,8 +29,8 @@ pub use channel::{
 };
 pub use enrollment::{EnrollmentStore, IssueEnrollment};
 pub use im::{
-    CardRecord, ChatMessage, DirectMessage, HistoryEntry, ImStore, LiveRun, OpenWindow,
-    ShareCardUpdate, ShareConfirmation, TurnCursor,
+    CardRecord, ChatMessage, DirectMessage, HistoryEntry, ImStore, InboxEntry, LiveRun, OpenWindow,
+    Receipt, ShareCardUpdate, ShareConfirmation, TurnCursor, WindowStop, window_key,
 };
 pub use members::{ImPerson, MemberStore, RetrievalChange, RetrievalSettings};
 pub use memory::{MemoryStore, MemoryWrite};
@@ -38,7 +38,10 @@ pub use outbound::{BotPost, OutboundStore};
 pub use question::{Effect, QuestionEffects, QuestionStore, Resolution};
 pub use registry::RegistryStore;
 pub use schedule::{Fire, Fired, NewSchedule, ScheduleStore};
-pub use session::{AbortOutcome, ChatTurn, SessionItem, SessionStore, Turn};
+pub use session::{
+    AbortOutcome, ChatTurn, SessionFilter, SessionItem, SessionPage, SessionStore, SpaceOverview,
+    Turn,
+};
 pub use settings::SettingsStore;
 pub use space::{Fallout, Interrupted, NewSpace, SessionRef, SpaceStore, SpaceUpdate, SpaceUsage};
 pub use ticket::{NewTicket, TicketAttempt, TicketStore, WebhookKey};

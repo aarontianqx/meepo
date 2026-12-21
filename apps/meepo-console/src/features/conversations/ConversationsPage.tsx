@@ -1,8 +1,11 @@
 // Conversations: every chat window the agent is part of, with its live transcript.
 
 import type { SessionItem } from '../../api/contract.generated';
-import { useMemo, useState } from 'react';
+import { useRef, useEffect, useLayoutEffect, useState } from 'react';
 
+import { useSessions } from './useSessions';
+import { QueryNotice } from '../../ui/QueryNotice';
+import { Button } from '../../ui/Button';
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { useQuery } from '../../api/query';
@@ -10,7 +13,7 @@ import { useSpace } from '../../app/context';
 import { spaceHref, type SectionProps } from '../../app/router';
 import { oneLine } from '../../lib/format';
 import { sessionName, sessionWhere } from '../../lib/session';
-import { FLAVOR_LABEL, sessionFlavor, sessionStatus, type SessionFlavor } from '../../lib/status';
+import { FLAVOR_LABEL, sessionStatus, type SessionFlavor } from '../../lib/status';
 import { StatusDot } from '../../ui/Badge';
 import { Segmented, Select } from '../../ui/Form';
 import { Icon } from '../../ui/Icon';
@@ -21,39 +24,58 @@ type Scope = 'open' | 'closed';
 
 export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
   const space = useSpace();
-  const sessions = useQuery(keys.sessions(space.id), () => api.listSessions(space.id), {
-    interval: 4_000,
+  const detail = useQuery(item ? keys.session(item) : null, () => api.getSession(item ?? ''), {
+    interval: 30000,
   });
+  const selected = detail.data?.spaceId === space.id ? detail.data : undefined;
   const [chosenScope, setScope] = useState<Scope>();
   const [flavor, setFlavor] = useState<SessionFlavor | 'all'>('all');
   const [search, setSearch] = useState('');
 
-  const all = sessions.data;
-  const selected = all?.find((s) => s.id === item);
   // A deep-linked closed conversation opens the Closed list unless the user picked a tab.
   const scope: Scope = chosenScope ?? (selected?.status === 'closed' ? 'closed' : 'open');
 
-  const counts = useMemo(
-    () => ({
-      open: all?.filter((s) => s.status !== 'closed').length ?? 0,
-      closed: all?.filter((s) => s.status === 'closed').length ?? 0,
-    }),
-    [all]
-  );
-
-  const visible = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    return (all ?? [])
-      .filter((s) => (scope === 'open' ? s.status !== 'closed' : s.status === 'closed'))
-      .filter((s) => flavor === 'all' || sessionFlavor(s) === flavor)
-      .filter(
-        (s) =>
-          !needle ||
-          `${sessionName(s)} ${sessionWhere(s)} ${s.author ?? ''}`.toLowerCase().includes(needle)
-      )
-      .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
-  }, [all, scope, flavor, search]);
-
+  const [needle, setNeedle] = useState('');
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const timer = setTimeout(() => setNeedle(search.trim()), 220);
+    return () => clearTimeout(timer);
+  }, [search]);
+  useEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+  }, [scope, flavor, needle]);
+  const page = useSessions(space.id, {
+    closed: scope === 'closed',
+    source: flavor,
+    search: needle,
+  });
+  const sessions = page.first;
+  const counts = sessions.data ?? { open: 0, closed: 0 };
+  const visible = page.rows;
+  // Keep the first visible conversation at its viewport offset when live rows
+  // move above it. Remember a second anchor in case the first one closes.
+  const anchor = useRef<{ row: Element; top: number }[]>([]);
+  const remember = () => {
+    const root = list.current;
+    if (!root || root.scrollTop === 0) {
+      anchor.current = [];
+      return;
+    }
+    const top = root.getBoundingClientRect().top;
+    anchor.current = [];
+    for (const row of root.querySelectorAll('.list-row')) {
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom <= top) continue;
+      anchor.current.push({ row, top: rect.top });
+      if (anchor.current.length === 2) break;
+    }
+  };
+  useLayoutEffect(() => {
+    const root = list.current;
+    const held = anchor.current.find((a) => root?.contains(a.row));
+    if (root && held) root.scrollTop += held.row.getBoundingClientRect().top - held.top;
+    remember();
+  }, [visible]);
   return (
     <div className='view'>
       <PageHeader
@@ -102,12 +124,21 @@ export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
                 </Select>
               </div>
             </div>
-            <div className='list-scroll'>
-              {sessions.error && !all ? (
+            <div
+              className='list-scroll'
+              ref={list}
+              onScroll={({ currentTarget: el }) => {
+                remember();
+                if (el.scrollHeight - el.scrollTop - el.clientHeight < 180 && !page.error)
+                  void page.load();
+              }}
+            >
+              {sessions.data && <QueryNotice query={sessions} label='Conversations' />}
+              {sessions.error && !sessions.data ? (
                 <div style={{ padding: 14 }}>
                   <ErrorState message={sessions.error} onRetry={() => void sessions.refresh()} />
                 </div>
-              ) : !all ? (
+              ) : !sessions.data ? (
                 <ListSkeleton />
               ) : visible.length === 0 ? (
                 <EmptyState
@@ -130,14 +161,26 @@ export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
                   />
                 ))
               )}
+              {page.error ? (
+                <ErrorState message={page.error} onRetry={() => void page.load()} />
+              ) : page.more ? (
+                <Button loading={page.busy} onClick={() => void page.load()}>
+                  Load more
+                </Button>
+              ) : null}
             </div>
           </>
         }
         detail={
           item ? (
             selected ? (
-              <ConversationDetail key={selected.id} session={selected} />
-            ) : all ? (
+              <>
+                <QueryNotice query={detail} label='Conversation' />
+                <ConversationDetail key={selected.id} session={selected} />
+              </>
+            ) : detail.error ? (
+              <QueryNotice query={detail} label='Conversation' />
+            ) : detail.data ? (
               <div className='detail-placeholder'>
                 <EmptyState icon='ban' title='Conversation not found'>
                   It may belong to another space or was removed.

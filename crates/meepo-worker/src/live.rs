@@ -71,24 +71,28 @@ impl Settings {
                 .is_none_or(|alias| alias == &e.spec.name)
     }
 
-    async fn load(&self) -> Result<Vec<Export>, Error> {
-        let tools = Config {
+    async fn load(
+        &self,
+        prior: &[Export],
+    ) -> Result<(Vec<Export>, std::collections::BTreeMap<String, String>), Error> {
+        let (tools, failures) = Config {
             plugins: self.plugins.clone(),
             mcp: self.mcp.clone(),
         }
-        .load(std::path::Path::new("."), false)
+        .worker_tools(std::path::Path::new("."), prior)
         .await?;
         let mut names = std::collections::HashSet::new();
         if tools.iter().any(|e| !names.insert(&e.spec.name)) {
             return Err(Error::Export);
         }
-        Ok(tools)
+        Ok((tools, failures))
     }
 }
 /// One published version of the settings with the connections that belong to it.
 pub struct Snapshot {
     pub settings: Settings,
     pub generation: Vec<Export>,
+    pub failures: std::collections::BTreeMap<String, String>,
 }
 
 /// What a run sees of the live configuration: a snapshot and the skill index of its start.
@@ -129,18 +133,20 @@ impl LiveConfig {
             Snapshot {
                 settings: Settings::default(),
                 generation: Vec::new(),
+                failures: Default::default(),
             },
             session_ttl,
         )
     }
 
-    /// Connects the servers of `settings`; fails if any of them does.
+    /// Only required installation failures prevent startup.
     pub async fn connect(settings: Settings, session_ttl: Duration) -> Result<LiveConfig, Error> {
-        let generation = settings.load().await?;
+        let (generation, failures) = settings.load(&[]).await?;
         Ok(LiveConfig::with(
             Snapshot {
                 settings,
                 generation,
+                failures,
             },
             session_ttl,
         ))
@@ -177,6 +183,7 @@ impl LiveConfig {
                     snapshot: Arc::new(Snapshot {
                         settings,
                         generation: current.generation.clone(),
+                        failures: current.failures.clone(),
                     }),
                     skills: pin.skills.clone(),
                 });
@@ -201,6 +208,10 @@ impl LiveConfig {
         lease
     }
 
+    pub fn pinned_sessions(&self) -> Vec<String> {
+        lock(&self.pins).keys().take(4096).cloned().collect()
+    }
+
     /// Forgets what a closed session held.
     pub fn release(&self, session_id: &str) {
         lock(&self.pins).remove(session_id);
@@ -208,7 +219,13 @@ impl LiveConfig {
 
     pub(crate) fn needs_reload(&self, wanted: &Settings) -> bool {
         let state = lock(&self.current);
-        state.settings != *wanted || state.generation.iter().any(|e| e.revoke.is_cancelled())
+        !state.failures.is_empty()
+            || state.settings != *wanted
+            || state.generation.iter().any(|e| e.revoke.is_cancelled())
+    }
+
+    pub fn failures(&self) -> std::collections::BTreeMap<String, String> {
+        lock(&self.current).failures.clone()
     }
 
     /// The settings new leases get.
@@ -225,17 +242,15 @@ impl LiveConfig {
                 e.revoke.cancel();
             }
         }
-        let generation = if !current.generation.iter().any(|e| e.revoke.is_cancelled())
-            && settings.plugins == current.settings.plugins
-            && settings.mcp == current.settings.mcp
-        {
-            current.generation.clone()
-        } else {
-            settings.load().await?
-        };
+        let reuse =
+            settings.plugins == current.settings.plugins && settings.mcp == current.settings.mcp;
+        let (generation, failures) = settings
+            .load(if reuse { &current.generation } else { &[] })
+            .await?;
         *lock(&self.current) = Arc::new(Snapshot {
             settings,
             generation,
+            failures,
         });
         Ok(())
     }
@@ -319,6 +334,14 @@ mod tests {
                 ..meepo_mcp::ServerConfig::default()
             },
         );
+        let partial = LiveConfig::connect(broken.clone(), Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(partial.failures().contains_key("gone"));
+        assert!(partial.needs_reload(&broken));
+        partial.apply(high()).await.unwrap();
+        assert!(partial.failures().is_empty());
+        broken.mcp.get_mut("gone").unwrap().required = true;
         assert!(live.apply(broken).await.is_err());
         assert_eq!(live.settings(), high());
     }

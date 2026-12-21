@@ -271,7 +271,9 @@ async fn streamable_http_search_validates_the_contract_and_prefers_structured_re
     assert_eq!(result["results"][0]["title"], "Example");
     assert!(!result.to_string().contains("second copy"));
     let conflict = WorkerFile::parse(&manifest.replace("web_search", "find"), false).unwrap();
-    assert!(live.apply(settings_of(&conflict, None)).await.is_err());
+    live.apply(settings_of(&conflict, None)).await.unwrap();
+    assert!(!live.failures().is_empty());
+    assert!(live.lease(None).generation.is_empty());
     live.apply(Default::default()).await.unwrap();
     assert_eq!(invoke(json!({"query":"example"})).await, Err("revoked"));
     server.abort();

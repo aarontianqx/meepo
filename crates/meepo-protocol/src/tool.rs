@@ -9,7 +9,17 @@ pub const FIND: &str = "find";
 pub const LS: &str = "ls";
 pub const GREP: &str = "grep";
 pub const LOCAL_READ_ONLY: [&str; 4] = [READ, GREP, FIND, LS];
-pub const LOCAL: [&str; 8] = [READ, GREP, FIND, LS, "write", "edit", "bash", "fetch_url"];
+pub const LOCAL: [&str; 9] = [
+    "download_attachment",
+    READ,
+    GREP,
+    FIND,
+    LS,
+    "write",
+    "edit",
+    "bash",
+    "fetch_url",
+];
 pub const RETRIEVAL: [&str; 3] = ["session_list", "session_search", "session_read"];
 pub const COOPERATION: [&str; 5] = [
     "spawn_agent",

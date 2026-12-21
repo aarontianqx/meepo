@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 
-import { errorMessage } from './client';
+import { ApiError, errorMessage } from './client';
 
 interface Entry {
   data: unknown;
@@ -72,13 +72,29 @@ export function fetchQuery(
       write(key, { data, error: undefined, updatedAt: Date.now(), fetching: false });
     } catch (error) {
       if (!isCurrent()) return;
-      write(key, { error: errorMessage(error), fetching: false });
+      const removed = error instanceof ApiError && [401, 403, 404, 410].includes(error.status);
+      if (removed) evictResource(key);
+      write(key, {
+        ...(removed ? { data: undefined, updatedAt: 0 } : {}),
+        error: errorMessage(error),
+        fetching: false,
+      });
     } finally {
       if (inflight.get(key)?.token === token) inflight.delete(key);
     }
   })();
   inflight.set(key, { job, token });
   return job;
+}
+
+/** Clear sibling reads and fence late responses for the same resource. */
+export function evictResource(key: string): void {
+  const id = key.split(':')[1];
+  for (const cached of entries.keys()) {
+    if (cached !== key && (!id || cached.split(':')[1] !== id)) continue;
+    inflight.delete(cached);
+    write(cached, { data: undefined, updatedAt: 0, fetching: false, error: 'Checking access' });
+  }
 }
 
 /** Refetches every active key starting with `prefix` (e.g. after a mutation). */
@@ -105,12 +121,14 @@ export function setQueryData<T>(key: string, updater: (current: T | undefined) =
   inflight.delete(key);
   write(key, {
     data: updater(read(key).data as T | undefined),
+    error: undefined,
     updatedAt: Date.now(),
     fetching: false,
   });
 }
 
 export interface QueryResult<T> {
+  updatedAt: number;
   data: T | undefined;
   error: string | undefined;
   /** True only while there is no data yet. */
@@ -189,7 +207,15 @@ export function useQuery<T>(
     };
   }, [active, key, interval]);
 
+  useEffect(() => {
+    if (!active || !key || !entry.error || entry.fetching) return;
+    const timer = setTimeout(() => {
+      if (!document.hidden) void fetchQuery(key, () => fetcherRef.current());
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [active, key, entry.error, entry.fetching]);
   return {
+    updatedAt: entry.updatedAt,
     data: entry.data as T | undefined,
     error: entry.error,
     loading: active && entry.data === undefined && entry.error === undefined,

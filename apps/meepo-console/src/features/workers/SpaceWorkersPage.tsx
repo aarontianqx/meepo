@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 // Space workers: who runs the agent, which one hosts conversations, and how workers join.
 
 import type { EnrollmentRecord, SpaceView } from '../../api/contract.generated';
@@ -40,10 +41,11 @@ export function SpaceWorkersPage(): React.JSX.Element {
   const list = workers.data;
 
   const makePrimary = async (id: string, hostname: string): Promise<void> => {
+    const impact = await run(() => api.overview(space.id), { key: id });
+    if (!impact) return;
     const ok = await confirm({
       title: `Make ${hostname} the primary worker?`,
-      message:
-        'Ongoing private and group conversations move to it, interrupting any run in progress. Thread conversations stay with the worker they started on.',
+      message: `${impact.mainSessions} main conversations move, interrupting ${impact.mainHeld} dispatched or running turns. ${impact.mainQueued} queued inputs follow the new binding. Files and journals stay on the previous worker. Threads and tickets keep their current workers.`,
       confirmLabel: 'Make primary',
     });
     if (!ok) return;
@@ -86,6 +88,7 @@ export function SpaceWorkersPage(): React.JSX.Element {
         }
       />
       <Page>
+        {workers.data && <QueryNotice query={workers} label='Workers' />}
         {workers.error && !list ? (
           <ErrorState message={workers.error} onRetry={() => void workers.refresh()} />
         ) : !list ? (
@@ -153,7 +156,8 @@ export function SpaceWorkersPage(): React.JSX.Element {
 
         <section>
           <SectionTitle>Join tokens</SectionTitle>
-          {!enrollments.data ? (
+          <QueryNotice query={enrollments} label='Join tokens' />
+          {!enrollments.data && enrollments.error ? null : !enrollments.data ? (
             <ListSkeleton rows={2} />
           ) : enrollments.data.length === 0 ? (
             <div className='card card-pad muted'>No tokens issued yet.</div>

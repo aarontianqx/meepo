@@ -4,15 +4,15 @@ mod publication;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
 
 use meepo_agent::{Agent, ModelClient, Outcome, Tool, Usage as ModelUsage};
 use meepo_protocol::dispatch::{Attachment, DispatchTarget, RejectReason, RunDispatchParams};
 use meepo_protocol::events::{CanonicalEvent, Usage};
 use meepo_protocol::tool::ServerToolSpec;
 use meepo_tools::{Budgeted, InstructionLedger, InstructionLimits, Workspace, local_tools};
-use tokio::sync::mpsc::UnboundedSender;
+
 use tokio_util::sync::CancellationToken;
 
 use crate::link::Link;
@@ -47,7 +47,8 @@ enum Task {
         session_id: String,
         prompt: String,
         attachments: Vec<Attachment>,
-        reset_context: bool,
+        workspace_epoch: u64,
+        more_queued: bool,
     },
     Ticket {
         ticket_id: String,
@@ -68,38 +69,9 @@ pub struct RunHandle {
     pub channel: Arc<RunChannel>,
     /// The server fenced or aborted the run; it says nothing more about it.
     silenced: AtomicBool,
-    steer: Mutex<Steer>,
-}
-
-/// Where steering messages of a run go: held until its agent exists, then forwarded to it.
-enum Steer {
-    Waiting(Vec<String>),
-    Live(UnboundedSender<String>),
 }
 
 impl RunHandle {
-    /// Queues a steering message for the run's turn. Once the turn ended nobody reads it.
-    pub fn steer(&self, text: String) {
-        let mut steer = self.steer.lock().unwrap_or_else(PoisonError::into_inner);
-        match &mut *steer {
-            Steer::Waiting(held) => held.push(text),
-            Steer::Live(agent) => {
-                let _ = agent.send(text);
-            }
-        }
-    }
-
-    /// Hands the steering messages held so far, and all later ones, to the agent.
-    fn attach_steer(&self, agent: UnboundedSender<String>) {
-        let mut steer = self.steer.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Steer::Waiting(held) = &mut *steer {
-            for text in held.drain(..) {
-                let _ = agent.send(text);
-            }
-        }
-        *steer = Steer::Live(agent);
-    }
-
     /// Stops the run without reporting an outcome: the server already decided it.
     pub fn abort(&self) {
         self.silenced.store(true, Ordering::SeqCst);
@@ -137,7 +109,8 @@ pub fn accept(
             session_id,
             prompt,
             attachments,
-            reset_context,
+            workspace_epoch,
+            more_queued,
             ..
         } => {
             check_id(&session_id, "session")?;
@@ -145,7 +118,8 @@ pub fn accept(
                 session_id: session_id.clone(),
                 prompt,
                 attachments,
-                reset_context,
+                workspace_epoch,
+                more_queued,
             };
             (Some(session_id), None, task)
         }
@@ -165,15 +139,15 @@ pub fn accept(
             (None, Some(ticket_id), task)
         }
     };
-    if matches!(
-        &task,
-        Task::Session {
-            reset_context: true,
-            ..
-        }
-    ) && let Some(id) = session_id.as_deref()
+    if let Task::Session {
+        session_id,
+        workspace_epoch,
+        ..
+    } = &task
+        && crate::workspace::epoch(&journal_path(&env.data_dir, session_id)).ok()
+            != Some(*workspace_epoch)
     {
-        env.live.release(id);
+        env.live.release(session_id);
     }
     let snapshot = env.live.lease(session_id.as_deref());
     let extensions: Vec<_> = snapshot
@@ -223,7 +197,6 @@ pub fn accept(
         cancel: CancellationToken::new(),
         channel,
         silenced: AtomicBool::new(false),
-        steer: Mutex::new(Steer::Waiting(Vec::new())),
     });
     Ok(AcceptedRun {
         private_share: dispatch.private_share,
@@ -303,18 +276,14 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
         return publication::answer(env, run, share).await;
     }
     let place = place(&env.data_dir, &run.task);
-    if place.fresh {
-        if let Err(e) = std::fs::remove_file(&place.journal)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            return failed(e.to_string(), "journal");
-        }
-        if matches!(run.task, Task::Session { .. })
-            && let Err(e) = std::fs::remove_dir_all(place.journal.with_extension("agents"))
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            return failed(e.to_string(), "agent_context");
-        }
+    if let Task::Session {
+        session_id,
+        workspace_epoch,
+        ..
+    } = &run.task
+        && let Err(e) = crate::workspace::prepare(&env.data_dir, session_id, *workspace_epoch)
+    {
+        return failed(e.to_string(), "workspace");
     }
     if let Some(parent) = place.journal.parent()
         && let Err(error) = std::fs::create_dir_all(parent)
@@ -340,6 +309,13 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .prepare(&mut prepared.memory_map);
+    let migrated = matches!(
+        run.task,
+        Task::Session {
+            workspace_epoch: 1..,
+            ..
+        }
+    ) && matches!(meepo_agent::Journal::current(&path), Ok(false));
     let mut additional_usage = ModelUsage::default();
     if matches!(run.task, Task::Session { .. }) {
         let cold = Restore {
@@ -456,16 +432,23 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
         u64::from(run.context_window),
         run.tuning.settings(system),
     );
-    let (mut agent, steer) = match resumed {
+    let (mut agent, _) = match resumed {
         Ok(agent) => agent,
         Err(error) => return failed(error.to_string(), "journal"),
     };
     agent.set_discovery(discovery);
-    handle.attach_steer(steer);
+
     // What the conversation already holds decides which project instructions are sent again.
     ledger.restore(agent.messages());
     agent.set_carry_over(ledger.clone());
     let sink = ChannelSink {
+        interactive: matches!(
+            run.task,
+            Task::Session {
+                more_queued: false,
+                ..
+            }
+        ),
         pending: None,
         started,
         directory: run.snapshot.directory.clone(),
@@ -477,22 +460,24 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     let text = match &run.task {
         Task::Session {
             prompt,
+            more_queued,
             attachments: references,
             ..
         } => {
-            let attached = env
-                .media
-                .attach(
-                    &handle.run_id,
-                    handle.epoch,
-                    references,
-                    &task_dir,
-                    run.image_input,
-                )
-                .await;
+            let attached = tokio::select! { ()=handle.cancel.cancelled()=>return failed("cancelled".into(),"cancelled"), result=env
+            .media
+            .attach(
+                &handle.run_id,
+                handle.epoch,
+                references,
+                &task_dir,
+                run.image_input,
+            )=>result };
             images = attached.images;
-            std::iter::once(prompt.as_str())
+            migrated.then_some("<workspace-change>This session moved to a fresh workspace. Prior files and child agents did not migrate. Verify local state before continuing.</workspace-change>")
+                .into_iter().chain([prompt.as_str()])
                 .chain(attached.notes.iter().map(String::as_str))
+                .chain(more_queued.then_some("[More messages are queued for a later turn.]"))
                 .collect::<Vec<_>>()
                 .join("\n")
         }
@@ -529,10 +514,6 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     let summary = agent
         .final_answer()
         .map(|text| text.chars().take(RESULT_SUMMARY_CHARS).collect());
-    if matches!(run.task, Task::Ticket { .. }) {
-        // An attempt never resumes: its journal has served.
-        let _ = std::fs::remove_file(&path);
-    }
     match outcome {
         Outcome::Completed => {
             let mut spent = agent.usage();
@@ -599,6 +580,17 @@ fn tools(
         .into_iter()
         .map(|tool| (tool.spec().name, tool))
         .collect();
+    if matches!(run.task, Task::Session { .. }) {
+        tools.insert(
+            "download_attachment".into(),
+            Arc::new(crate::media::Download {
+                client: env.media.clone(),
+                dir: task_dir.to_owned(),
+                run_id: run.handle.run_id.clone(),
+                epoch: run.handle.epoch,
+            }),
+        );
+    }
     if !run.snapshot.settings.disable_fetch {
         tools.insert(
             "fetch_url".into(),
@@ -646,20 +638,13 @@ const RESULT_SUMMARY_CHARS: usize = 2_000;
 struct Place {
     journal: PathBuf,
     task_dir: PathBuf,
-    /// Whether to start from an empty journal.
-    fresh: bool,
 }
 
 fn place(data_dir: &Path, task: &Task) -> Place {
     match task {
-        Task::Session {
-            session_id,
-            reset_context,
-            ..
-        } => Place {
+        Task::Session { session_id, .. } => Place {
             journal: journal_path(data_dir, session_id),
             task_dir: session_dir(data_dir, session_id),
-            fresh: *reset_context,
         },
         // Every attempt gets its own directory and a new conversation.
         Task::Ticket {
@@ -673,7 +658,6 @@ fn place(data_dir: &Path, task: &Task) -> Place {
                 .join("tickets")
                 .join(ticket_id)
                 .join(format!("attempt-{attempt}")),
-            fresh: true,
         },
     }
 }
@@ -689,45 +673,4 @@ pub fn journal_path(data_dir: &Path, session_id: &str) -> PathBuf {
 /// The directory an interactive session's tools work in; it outlives turns and restarts.
 pub fn session_dir(data_dir: &Path, session_id: &str) -> PathBuf {
     data_dir.join("sessions").join(session_id)
-}
-
-#[cfg(test)]
-mod tests {
-    use tokio::sync::mpsc;
-
-    use super::*;
-
-    fn handle() -> RunHandle {
-        RunHandle {
-            run_id: "r".to_owned(),
-            session_id: Some("s".to_owned()),
-            ticket_id: None,
-            epoch: 1,
-            cancel: CancellationToken::new(),
-            channel: Arc::new(RunChannel::new("r".to_owned(), 1, Arc::new(Link::new()))),
-            silenced: AtomicBool::new(false),
-            steer: Mutex::new(Steer::Waiting(Vec::new())),
-        }
-    }
-
-    #[test]
-    fn steering_sent_before_the_agent_exists_reaches_it_in_order() {
-        let handle = handle();
-        handle.steer("first".to_owned());
-        handle.steer("second".to_owned());
-        let (agent, mut inbox) = mpsc::unbounded_channel();
-        handle.attach_steer(agent);
-        handle.steer("third".to_owned());
-        let received: Vec<String> = std::iter::from_fn(|| inbox.try_recv().ok()).collect();
-        assert_eq!(received, ["first", "second", "third"]);
-    }
-
-    #[test]
-    fn steering_after_the_turn_ended_is_dropped_quietly() {
-        let handle = handle();
-        let (agent, inbox) = mpsc::unbounded_channel();
-        handle.attach_steer(agent);
-        drop(inbox);
-        handle.steer("late".to_owned());
-    }
 }

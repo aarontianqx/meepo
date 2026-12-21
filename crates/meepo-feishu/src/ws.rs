@@ -27,9 +27,10 @@ const FRAGMENT_TTL: Duration = Duration::from_secs(10);
 /// Receives the events the platform pushes.
 #[async_trait]
 pub trait EventHandler: Send + Sync {
+    async fn connected(&self, online: bool);
     /// Handles one event envelope (`{schema, header, event}`). The result is sent back as the
     /// callback response, which only card actions use.
-    async fn handle(&self, envelope: Value) -> Option<Value>;
+    async fn handle(&self, envelope: Value) -> Result<Option<Value>, ()>;
 }
 
 /// Keeps a long connection up until `shutdown` fires, reconnecting as needed.
@@ -40,6 +41,7 @@ pub async fn run(
 ) {
     let http = reqwest::Client::new();
     let mut retry = DEFAULT_RETRY;
+    let mut disconnected = Some(Instant::now());
     while !shutdown.is_cancelled() {
         match connect(&http, &config).await {
             Ok((url, client)) => {
@@ -47,8 +49,7 @@ pub async fn run(
                     .reconnect_interval
                     .unwrap_or(DEFAULT_RETRY)
                     .min(MAX_RETRY);
-                tracing::info!(app_id = %config.app_id, "feishu long connection up");
-                match serve(&url, client, &handler, &shutdown).await {
+                match serve(&url, client, &handler, &shutdown, &mut disconnected).await {
                     Ok(()) => {
                         tracing::warn!(app_id = %config.app_id, "feishu long connection closed")
                     }
@@ -56,6 +57,8 @@ pub async fn run(
                         tracing::warn!(app_id = %config.app_id, %error, "feishu long connection lost");
                     }
                 }
+                handler.connected(false).await;
+                disconnected.get_or_insert_with(Instant::now);
             }
             Err(error) => {
                 tracing::warn!(app_id = %config.app_id, %error, "feishu long connection refused");
@@ -140,11 +143,19 @@ async fn serve(
     client: ClientConfig,
     handler: &Arc<dyn EventHandler>,
     shutdown: &CancellationToken,
+    disconnected: &mut Option<Instant>,
 ) -> Result<(), String> {
     let service_id = service_id_of(url);
     let (socket, _) = connect_async(url)
         .await
         .map_err(|error| error.to_string())?;
+    if let Some(since) = disconnected.take() {
+        tracing::info!(
+            gap_ms = since.elapsed().as_millis(),
+            "feishu long connection up"
+        );
+    }
+    handler.connected(true).await;
     let (mut sink, mut stream) = socket.split();
     let (out, mut outgoing) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     let mut ping_every = client.ping_interval;
@@ -198,7 +209,16 @@ async fn serve(
                 if frame.method == METHOD_DATA {
                     fragments.retain(|_, held| held.since.elapsed() < FRAGMENT_TTL);
                     if let Some(payload) = merge_fragments(&frame, &mut fragments) {
-                        tokio::spawn(dispatch(frame, payload, handler.clone(), out.clone()));
+                        // Serialize durable inserts in socket order. Card callbacks have their
+                        // own deadline and never hold up a message acknowledgement.
+                        let callback = serde_json::from_slice::<Value>(&payload).ok()
+                            .is_some_and(|v| v["header"]["event_type"] == "card.action.trigger");
+                        let task = dispatch(frame, payload, handler.clone(), out.clone());
+                        if callback {
+                            tokio::spawn(task);
+                        } else {
+                            task.await;
+                        }
                     }
                 }
             }
@@ -218,14 +238,14 @@ async fn dispatch(
         Ok(envelope) => handler.handle(envelope).await,
         Err(error) => {
             tracing::warn!(%error, "feishu event is not JSON");
-            None
+            Err(())
         }
     };
     let mut ack = frame;
     ack.headers
         .push(header("biz_rt", &started.elapsed().as_millis().to_string()));
-    let mut body = json!({ "code": 200, "headers": {} });
-    if let Some(result) = result {
+    let mut body = json!({ "code": if result.is_ok(){200}else{500}, "headers": {} });
+    if let Ok(Some(result)) = result {
         body["data"] = Value::String(STANDARD.encode(result.to_string()));
     }
     ack.payload = body.to_string().into_bytes();

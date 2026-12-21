@@ -1,5 +1,5 @@
 //! File operations relative to a pinned task directory. Never follow a symlink supplied by a task.
-use meepo_protocol::{dispatch::Attachment, limits::MEDIA_MAX_BYTES};
+use meepo_protocol::limits::MEDIA_MAX_BYTES;
 use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, openat, renameat, unlinkat};
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -56,8 +56,9 @@ pub fn read(dir: &Path, path: &Path) -> io::Result<Vec<u8>> {
     Err(io::Error::other("Missing filePath"))
 }
 
-pub fn save(dir: &Path, attachment: &Attachment, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    if name.is_empty()
+fn publish(dir: &Path, id: &str, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    if !valid_id(id)
+        || name.is_empty()
         || matches!(name, "." | "..")
         || name.contains(['/', '\\'])
         || name.contains(char::is_control)
@@ -65,17 +66,8 @@ pub fn save(dir: &Path, attachment: &Attachment, name: &str, bytes: &[u8]) -> io
     {
         return Err(io::Error::other("Invalid attachment name"));
     }
-    let hash = format!(
-        "{:x}",
-        Sha256::digest(format!(
-            "{}\0{}\0{}",
-            attachment.message_id,
-            attachment.kind.as_str(),
-            attachment.file_key
-        ))
-    );
     let folder = directory(&File::open(dir)?, "attachments".as_ref(), true)?;
-    let id = &hash[..24];
+
     let folder = directory(&folder, id.as_ref(), true)?;
     let tmp = uuid::Uuid::new_v4().to_string();
     let mut file = File::from(openat(
@@ -92,6 +84,42 @@ pub fn save(dir: &Path, attachment: &Attachment, name: &str, bytes: &[u8]) -> io
         return Err(err);
     }
     Ok(Path::new("attachments").join(id).join(name))
+}
+
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn digest(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+const INDEX: &str = ".complete";
+
+pub fn save(dir: &Path, id: &str, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    let name = if name == INDEX { "attachment" } else { name };
+    let path = publish(dir, id, name, bytes)?;
+    publish(
+        dir,
+        id,
+        INDEX,
+        format!("{}\n{name}", digest(bytes)).as_bytes(),
+    )?;
+    Ok(path)
+}
+
+pub fn cached(dir: &Path, id: &str) -> Option<PathBuf> {
+    if !valid_id(id) {
+        return None;
+    }
+    let folder = Path::new("attachments").join(id);
+    let meta = String::from_utf8(read(dir, &folder.join(INDEX)).ok()?).ok()?;
+    let (hash, name) = meta.split_once('\n')?;
+    if name.is_empty() || name.contains(['/', '\\']) || name.contains(char::is_control) {
+        return None;
+    }
+    let path = folder.join(name);
+    (digest(&read(dir, &path).ok()?) == hash).then_some(path)
 }
 
 #[cfg(test)]

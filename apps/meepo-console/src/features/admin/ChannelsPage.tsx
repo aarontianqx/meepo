@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 // Platform admin: Feishu bot channels that connect IM chats to spaces.
 
 import type { Channel } from '../../api/contract.generated';
@@ -52,6 +53,8 @@ export function ChannelsPage(): React.JSX.Element {
         }
       />
       <Page>
+        {channels.data && <QueryNotice query={channels} label='Channels' />}
+        <QueryNotice query={spaces} label='Spaces' />
         {channels.error && !channels.data ? (
           <ErrorState message={channels.error} onRetry={() => void channels.refresh()} />
         ) : !channels.data ? (

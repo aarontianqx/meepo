@@ -21,8 +21,12 @@ const POLL: Duration = Duration::from_millis(250);
 /// The WebSocket close code for a policy violation.
 const POLICY: u16 = 1008;
 
+enum Subject {
+    Session(String),
+    Space(String),
+}
 struct Grant {
-    session_id: String,
+    subject: Subject,
     who: Identity,
     expires_at: i64,
 }
@@ -37,13 +41,19 @@ pub struct StreamGrants {
 impl StreamGrants {
     /// A new token for `who` to follow `session_id`, valid for 30 seconds.
     pub fn issue(&self, session_id: &str, who: Identity, now: i64) -> String {
+        self.grant(Subject::Session(session_id.into()), who, now)
+    }
+    pub fn issue_list(&self, space_id: &str, who: Identity, now: i64) -> String {
+        self.grant(Subject::Space(space_id.into()), who, now)
+    }
+    fn grant(&self, subject: Subject, who: Identity, now: i64) -> String {
         let token = generate_token();
         let mut grants = self.lock();
         grants.retain(|_, grant| grant.expires_at > now);
         grants.insert(
             token.clone(),
             Grant {
-                session_id: session_id.to_owned(),
+                subject,
                 who,
                 expires_at: now + GRANT_TTL_MS,
             },
@@ -95,18 +105,21 @@ async fn follow(state: Arc<AppState>, mut socket: WebSocket, token: String, afte
     loop {
         tokio::select! {
             _ = ticker.tick() => {
-                let page = state
-                    .console
-                    .session_events(&grant.who, &grant.session_id, seq, EVENTS_PAGE)
-                    .await;
-                let Ok(events) = page else {
+                let events = match &grant.subject {
+                    Subject::Session(id) => state.console
+                        .session_events(&grant.who, id, seq, EVENTS_PAGE).await
+                        .map(|list| list.into_iter().map(|e| (e.seq, serde_json::json!(e))).collect::<Vec<_>>()),
+                    Subject::Space(id) => state.console
+                        .session_changes(&grant.who, id, seq as i64).await
+                        .map(|list| list.into_iter().map(|e| (e.revision as u64, serde_json::json!(e))).collect()),
+                };
+                let Ok(events) = events else {
                     close(&mut socket, "session access ended").await;
                     return;
                 };
-                for event in events {
-                    seq = event.seq;
-                    let Ok(text) = serde_json::to_string(&event) else { continue };
-                    if socket.send(Message::Text(text.into())).await.is_err() {
+                for (next, event) in events {
+                    seq = next;
+                    if socket.send(Message::Text(event.to_string().into())).await.is_err() {
                         return;
                     }
                 }

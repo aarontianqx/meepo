@@ -47,7 +47,7 @@ Sidebar
 - **Query hints**: `?new=1` opens the creation dialog of a section (tickets, schedules, spaces); `?filter=<active|review|completed|failed>` preselects a Tickets filter. Overview and the space switcher use these to deep-link into actions.
 - **Sidebar signals**: a Tickets badge shows the number of tickets needing review (warning tone) or, when none, in progress; Workers shows a dot when no worker is online.
 - **Master-detail**: Conversations, Tickets, and Memory show a list beside a detail pane. Below `900px` the sidebar becomes a drawer and the split views collapse to one pane at a time with a back control.
-- **Live data**: Lists poll lightly (5–30 s depending on volatility) through a shared query cache; mutations invalidate affected queries so no manual refresh is ever needed. Destructive actions use an in-app confirm dialog stating the consequence.
+- **Live data**. Share requests and invalidate affected queries on mutation. Load modules independently. Display a local retry on first failure. Keep the last successful snapshot with a stale warning and timestamp on transient failure. Retry automatically and on demand. Evict revoked or deleted data, discard superseded responses and clear caches on identity change. Mutations always require server authorization.
 
 ## 4. Sections
 
@@ -60,7 +60,7 @@ Sidebar
 
 The landing page of a Space answers "is everything fine, and what should I do next?":
 
-- **Get started checklist** (hidden once complete): _Connect a worker_, _Connect a chat_ (a bound group), _Give it a first task_ (any conversation or ticket exists), each linking to the exact place to do it.
+- **Get started**. Check effective model configuration, usable workers and a completed interaction or successful Ticket. A main session needs its bound worker. An independent Ticket needs a matching worker. No particular channel or task type is mandatory. Hide onboarding permanently after success. Continue showing model, primary worker, routing and delivery problems, responsible roles and permitted actions.
 - **Needs attention**: Actionable alerts only — tickets awaiting manual review, tickets failed in the last 24 h, all workers offline, tickets waiting over 10 minutes for a worker (likely a tag mismatch). Absent when healthy.
 - **At a glance**: Counts of conversations, tickets in progress, workers online (with slot use), and usage totals (`runCount`, input/output tokens; cost shown only when at least one run reported it — unreported cost is never shown as `$0.00`).
 - **Recent conversations / tickets** and **upcoming schedules**.
@@ -68,11 +68,11 @@ The landing page of a Space answers "is everything fine, and what should I do ne
 
 ### 4.3 Conversations (sessions)
 
-- **List**: Each row is named by its opening message (`title`), with where it lives (`Group · <chat>`, `Private chat · <author>`, `Thread · <chat>`, `Console · <user>`), status, and last activity. Searchable; filtered by _Open_ / _Closed_ and by kind (group, private, thread, console). Sessions have no name of their own; the server derives `title`/`chatLabel`/`author` from the opening user message, using the user's own words (a quoted parent is not part of the title).
+- **List**. Open with 50 recent active or idle conversations. Load older pages on scroll and fetch closed conversations only on demand. Search the whole authorized scope by opening title, source label or author. Apply stream updates by ID and revision, preserve selection and reconcile on reconnect or a one-minute refresh. Fetch selected details independently, including closed sessions outside the loaded range.
 - **Live transcript**: Opening a conversation requests a one-time stream grant (`POST /api/sessions/:id/stream-token`) and connects to `/ws/console/:token?afterSeq=<seq>`, appending `SessionEvent`s in real time. On disconnect the viewer tracks its highest received `seq`, acquires a fresh grant, and resumes from `afterSeq = seq` without duplicating or missing events. A live indicator shows connected / reconnecting / closed.
 - **Run details**: Run details in a conversation or ticket attempt show the last input against its window separately from cumulative use. The selected run exposes cache reads and writes, estimates, compression cost and reduction, partial history warnings, retries and terminal reason. Load these records only on expansion and refresh active runs. Child executions group queue time, elapsed time, instruction sequence, status, tools and usage under the parent Run.
 - **Rendering**: Imported history retains its user or assistant attribution without starting a turn. Events become a readable timeline: user and assistant messages (safe Markdown, no raw HTML; a message that replied to another shows the quoted parent as a "Replying to" block instead of raw markup), attributed console notes, collapsible tool calls paired with their results (name, one-line argument summary, duration, error state), question and answer notes, and run outcomes. The view sticks to the bottom while following and shows a **Latest** button otherwise.
-- **Intervention**: **Stop** (`POST /api/sessions/:id/runs/:runId/abort`) appears only while the agent is working; **Close** (`POST /api/sessions/:id/close`) after confirmation.
+- **Intervention**. Show execution and delivery independently. Abort only the indicated Run (`POST /api/sessions/:id/runs/:runId/abort`). Distinguish waiting for a worker, queued, dispatched and running. Confirm close or main transfer with affected work and the location of retained files.
 - **Notes (mailbox)**: Submits `POST /api/sessions/:id/mailbox` (`1–32,000` chars). Delivers with `wait` semantics (never interrupting an active turn), records an attributed `system_note` (`[Console message from <user>]`) in the canonical transcript, and routes any resulting assistant reply to the conversation's bound IM window.
 
 ### 4.4 Tickets & Manual Review Resolution
@@ -94,7 +94,7 @@ Lists **Active** schedules (soonest `nextFireAt` first, with a plain-English tim
 
 ### 4.7 Workers
 
-The Worker row displays a nonzero cleanup warning count since process start, including delayed removal and residual files.
+Worker rows report prolonged workspace waits since process start and sanitized extension failures separately from overall connectivity.
 
 - **Space workers**: Connected workers (hostname or the name of the join token that enrolled it, status, heartbeat age, version, spaces served, tags, slot usage); the **Primary** worker is the one `main` sessions follow, and **Make primary** (`POST /api/spaces/:id/binding`) asks for confirmation noting that active main conversations will be interrupted and migrated while thread conversations stay where they are.
 - **Add worker**: When the user already runs workers that do not serve this space yet (live tokens they issued, `GET /api/enrollments` without `spaceId`), the dialog first offers **A worker I already run**: pick one and **Add to this space** (`POST /api/enrollments/:id/spaces`); it serves the space at once, with a note that spaces sharing a worker share its machine. Otherwise, or via **A new machine**, a two-step dialog — name the join token (validity defaults to _Never expires_; optionally cover more spaces) then show the ready-to-run start command with the plaintext token **once** and a one-time warning, polling until the worker connects. The command sets `MEEPO_WORKER_TOKEN` and `MEEPO_SERVER_URL` to the issued token and WebSocket origin respectively, using `wss` for HTTPS and `ws` for HTTP. The worker appends `/ws/worker` once.

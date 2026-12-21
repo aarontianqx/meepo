@@ -178,6 +178,10 @@ pub struct Run {
     /// The earlier queued turn that answers this one; set when the run ended `merged`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_into_run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_error: Option<String>,
     /// Token usage reported by `run_completed`.
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,

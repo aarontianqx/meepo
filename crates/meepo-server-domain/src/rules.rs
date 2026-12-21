@@ -194,7 +194,7 @@ pub fn validate_message_text(text: &str) -> Result<(), DomainError> {
     }
     if text.len() > MESSAGE_TEXT_BYTES {
         return Err(DomainError::PayloadTooLarge(format!(
-            "a message is at most {MESSAGE_TEXT_BYTES} bytes"
+            "a message is at most {MESSAGE_TEXT_BYTES} bytes. Split it or send a file."
         )));
     }
     Ok(())
@@ -335,6 +335,8 @@ mod tests {
             acked_seq: acked,
             error_code: None,
             merged_into_run_id: None,
+            delivery: None,
+            delivery_error: None,
             input_tokens: None,
             output_tokens: None,
             created_at: 0,

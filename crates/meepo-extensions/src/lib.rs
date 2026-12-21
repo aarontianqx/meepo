@@ -32,6 +32,8 @@ pub enum Error {
 #[derive(Default, Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Plugin {
+    #[serde(default)]
+    pub required: bool,
     pub path: PathBuf,
     pub sha256: Option<String>,
     #[serde(default)]
@@ -111,17 +113,59 @@ impl Config {
     }
 
     pub async fn load(&self, base: &Path, server: bool) -> Result<Vec<Export>, Error> {
+        self.discover(base, server, None).await
+    }
+
+    pub async fn worker_tools(
+        &self,
+        base: &Path,
+        previous: &[Export],
+    ) -> Result<(Vec<Export>, BTreeMap<String, String>), Error> {
+        let mut failures = BTreeMap::new();
+        let tools = self
+            .discover(base, false, Some((previous, &mut failures)))
+            .await?;
+        Ok((tools, failures))
+    }
+
+    async fn discover(
+        &self,
+        base: &Path,
+        server: bool,
+        mut worker: Option<(&[Export], &mut BTreeMap<String, String>)>,
+    ) -> Result<Vec<Export>, Error> {
         let mut out = Vec::new();
         let mut ids = HashSet::new();
         for id in self.plugins.keys().chain(self.mcp.keys()) {
             if !valid(id) || !ids.insert(id) {
                 return Err(Error::Policy);
             }
-            let exports = self
-                .install(id, base, server)
-                .await
-                .map_err(|e| Error::Installation(id.clone(), Box::new(e)))?;
-            out.extend(exports);
+            if let Some((prior, _)) = &worker {
+                let cached: Vec<_> = prior
+                    .iter()
+                    .filter(|e| e.installation == *id && !e.revoke.is_cancelled())
+                    .cloned()
+                    .collect();
+                if !cached.is_empty() {
+                    out.extend(cached);
+                    continue;
+                }
+            }
+            match self.install(id, base, server).await {
+                Ok(exports) => out.extend(exports),
+                Err(e) => {
+                    let required = self.plugins.get(id).is_some_and(|p| p.required)
+                        || self.mcp.get(id).is_some_and(|p| p.required);
+                    if let Some((_, failures)) = &mut worker
+                        && !required
+                    {
+                        tracing::warn!(installation=id,%e,"optional extension unavailable");
+                        failures.insert(id.clone(), e.to_string());
+                    } else {
+                        return Err(Error::Installation(id.clone(), Box::new(e)));
+                    }
+                }
+            }
         }
         let bytes: usize = out
             .iter()

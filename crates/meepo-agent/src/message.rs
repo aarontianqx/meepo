@@ -42,8 +42,7 @@ pub enum Part {
     },
 }
 
-/// What an image costs the context, whatever its size: a downscaled image is billed by tile, and
-/// a fixed figure keeps compaction decisions stable.
+/// Conservative fallback for missing or unreadable dimensions.
 const IMAGE_TOKENS: u64 = 1_200;
 
 /// A picture for a user message.
@@ -142,33 +141,55 @@ impl Message {
                 Part::Image { .. } => 0,
             })
             .sum();
-        let images = parts
+        let images: u64 = parts
             .iter()
-            .filter(|part| matches!(part, Part::Image { .. }))
-            .count() as u64;
-        bytes.div_ceil(4) as u64 + images * IMAGE_TOKENS
+            .map(|p| match p {
+                Part::Image { data, .. } => image_cost(data),
+                _ => 0,
+            })
+            .sum();
+        bytes.div_ceil(4) as u64 + images
     }
 }
 
-// Digit runs are commonly split every three digits. Count their line breaks separately.
-// Taking the maximum keeps ordinary prose and identifiers on the byte estimate.
-fn weighted_bytes(text: &str) -> usize {
+fn image_cost(data: &str) -> u64 {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let header = &data.as_bytes()[..data.len().min(16384)];
+    let dims = STANDARD.decode(header).ok().and_then(|b| {
+        image::ImageReader::new(std::io::Cursor::new(b))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()
+    });
+    match dims {
+        Some((w, h)) if w > 0 && h > 0 => {
+            (u64::from(w).div_ceil(32) * u64::from(h).div_ceil(32) + 32).clamp(128, 8192)
+        }
+        _ => IMAGE_TOKENS,
+    }
+}
+
+pub(crate) fn weighted_bytes(text: &str) -> usize {
     let mut digits = 0usize;
-    let mut tokens = 0;
+    let mut weight = 0;
     for ch in text.chars() {
         if ch.is_ascii_digit() {
             if digits.is_multiple_of(3) {
-                tokens += 1
+                weight += 4
             }
             digits += 1;
         } else {
             digits = 0;
-            if ch == '\n' || !ch.is_ascii() {
-                tokens += 1
-            }
+            weight += match ch {
+                '\n' | '\t' => 4,
+                c if !c.is_ascii() => 4,
+                c if c.is_ascii_punctuation() => 2,
+                _ => 1,
+            };
         }
     }
-    text.len().max(tokens * 4)
+    text.len().max(weight)
 }
 
 #[test]

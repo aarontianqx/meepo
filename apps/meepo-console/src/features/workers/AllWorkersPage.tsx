@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 // Platform-wide worker list across every space the user belongs to.
 
 import { api } from '../../api/endpoints';
@@ -23,6 +24,8 @@ export function AllWorkersPage(): React.JSX.Element {
         }
       />
       <Page>
+        {workers.data && <QueryNotice query={workers} label='Workers' />}
+        <QueryNotice query={spaces} label='Spaces' />
         {workers.error && !list ? (
           <ErrorState message={workers.error} onRetry={() => void workers.refresh()} />
         ) : !list ? (

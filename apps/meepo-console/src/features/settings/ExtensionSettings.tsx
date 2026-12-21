@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 import { useState } from 'react';
 import type { BindingView, ExtensionOption } from '../../api/contract.generated';
 import { api } from '../../api/endpoints';
@@ -15,8 +16,9 @@ export function ExtensionSettings(): React.JSX.Element {
   const me = useMe();
   const query = useQuery(keys.extensions(id), () => api.extensions(id));
   const members = useQuery(keys.members(id), () => api.listMembers(id));
-  if (query.error) return <ErrorState message={query.error} onRetry={() => void query.refresh()} />;
-  if (members.error)
+  if (query.error && !query.data)
+    return <ErrorState message={query.error} onRetry={() => void query.refresh()} />;
+  if (members.error && !members.data)
     return <ErrorState message={members.error} onRetry={() => void members.refresh()} />;
   if (!query.data || !members.data) return <ListSkeleton rows={2} />;
   const { bindings, options, degraded } = query.data;
@@ -24,6 +26,8 @@ export function ExtensionSettings(): React.JSX.Element {
   const owner = members.data?.some((m) => m.userId === me.userId && m.role === 'owner') ?? false;
   return (
     <>
+      {query.data && <QueryNotice query={query} label='Extensions' />}
+      {members.data && <QueryNotice query={members} label='Members' />}
       {degraded ? (
         <div role='alert' className='card card-pad'>
           Reload failed. The server is using the last valid configuration with revoked tools

@@ -138,11 +138,29 @@ impl WorkerApi {
         worker_id: &str,
         params: HeartbeatParams,
     ) -> Result<(), DomainError> {
+        // This health summary is shared with space managers. Neither machine-local
+        // installation names nor arbitrary diagnostic text belong in that view.
+        let failures = params
+            .extension_failures
+            .into_values()
+            .take(128)
+            .enumerate()
+            .map(|(i, reason)| {
+                let public = match reason.as_str() {
+                    "component discovery failed"
+                    | "MCP discovery failed"
+                    | "invalid installation policy or missing credential"
+                    | "invalid or duplicate export" => reason,
+                    _ => "extension unavailable".to_owned(),
+                };
+                (format!("Extension {}", i + 1), public)
+            })
+            .collect();
         self.store
             .heartbeat(
                 worker_id,
                 params.active_slots,
-                params.cleanup_warnings,
+                (params.cleanup_warnings, failures),
                 &params.active_run_ids,
                 self.lease_ms(),
                 self.clock.now_ms(),
@@ -448,6 +466,16 @@ impl WorkerApi {
             .await
     }
 
+    pub async fn take_input(
+        &self,
+        worker: &str,
+        request: meepo_protocol::notice::TakeInputParams,
+    ) -> Result<Vec<String>, DomainError> {
+        self.store
+            .take_input(worker, request, self.clock.now_ms())
+            .await
+    }
+
     /// Claims the runs `worker_id` can take now and builds their dispatch requests.
     pub async fn claim(&self, worker_id: &str) -> Result<Vec<RunDispatchParams>, DomainError> {
         let now = self.clock.now_ms();
@@ -470,7 +498,13 @@ impl WorkerApi {
             {
                 tools.extend(host.dispatch(&c.run).await?);
             }
-            dispatches.push(build_dispatch(c, tools, now)?);
+            if let Some(dispatch) = self
+                .store
+                .finalize_dispatch(build_dispatch(c, tools, now)?, self.clock.now_ms())
+                .await?
+            {
+                dispatches.push(dispatch);
+            }
         }
         Ok(dispatches)
     }

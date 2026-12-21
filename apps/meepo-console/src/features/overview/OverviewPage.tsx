@@ -1,6 +1,7 @@
 // Space landing page: what needs attention, what is running, and how to get set up.
 
 import type {
+  SpaceOverview,
   ScheduleItem,
   SessionItem,
   SpaceUsage,
@@ -13,7 +14,8 @@ import type { ReactNode } from 'react';
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { useQuery } from '../../api/query';
-import { useSpace } from '../../app/context';
+import { QueryNotice } from '../../ui/QueryNotice';
+import { useMe, useSpace } from '../../app/context';
 import { spaceHref } from '../../app/router';
 import { compactNumber, oneLine } from '../../lib/format';
 import { actionLabel, timingLabel } from '../../lib/schedule';
@@ -31,7 +33,7 @@ export function OverviewPage(): React.JSX.Element {
   const tickets = useQuery(keys.tickets(space.id), () => api.listTickets(space.id), {
     interval: 5_000,
   });
-  const sessions = useQuery(keys.sessions(space.id), () => api.listSessions(space.id), {
+  const overview = useQuery(keys.overview(space.id), () => api.overview(space.id), {
     interval: 5_000,
   });
   const workers = useQuery(keys.workers(space.id), () => api.listWorkers(space.id), {
@@ -44,7 +46,7 @@ export function OverviewPage(): React.JSX.Element {
     interval: 30_000,
   });
 
-  const loaded = tickets.data && sessions.data && workers.data;
+  const state = overview.data;
   return (
     <div className='view'>
       <PageHeader
@@ -62,51 +64,31 @@ export function OverviewPage(): React.JSX.Element {
         }
       />
       <Page>
-        {loaded ? (
-          <>
-            <SetupChecklist
-              space={space}
-              tickets={tickets.data!}
-              sessions={sessions.data!}
-              workers={workers.data!}
-            />
-            <Attention space={space} tickets={tickets.data!} workers={workers.data!} />
-            <Stats
-              tickets={tickets.data!}
-              sessions={sessions.data!}
-              workers={workers.data!}
-              usage={usage.data}
-            />
-            <div className='grid-2 grid-2-wide'>
-              <RecentConversations space={space} sessions={sessions.data!} />
-              <RecentTickets space={space} tickets={tickets.data!} />
-            </div>
-            <UpcomingSchedules space={space} schedules={schedules.data} />
-          </>
-        ) : (
-          <OverviewSkeleton />
+        <QueryNotice query={overview} label='Space status' />
+        <QueryNotice query={workers} label='Workers' />
+        <QueryNotice query={tickets} label='Tickets' />
+        <QueryNotice query={usage} label='Usage' />
+        <QueryNotice query={schedules} label='Schedules' />
+        {state && <SetupChecklist space={space} state={state} workers={workers.data} />}
+        {tickets.data && workers.data && (
+          <Attention space={space} tickets={tickets.data} workers={workers.data} />
         )}
+        <Stats tickets={tickets.data} state={state} workers={workers.data} usage={usage.data} />
+        <div className='grid-2 grid-2-wide'>
+          {state ? (
+            <RecentConversations space={space} sessions={state.recent} />
+          ) : overview.loading ? (
+            <Skeleton height={120} />
+          ) : null}
+          {tickets.data ? (
+            <RecentTickets space={space} tickets={tickets.data} />
+          ) : tickets.loading ? (
+            <Skeleton height={120} />
+          ) : null}
+        </div>
+        {schedules.data && <UpcomingSchedules space={space} schedules={schedules.data} />}
       </Page>
     </div>
-  );
-}
-
-function OverviewSkeleton(): React.JSX.Element {
-  return (
-    <>
-      <div className='stat-grid'>
-        {[0, 1, 2, 3].map((i) => (
-          <div key={i} className='card card-pad stack-sm'>
-            <Skeleton width={80} height={11} />
-            <Skeleton width={56} height={26} />
-            <Skeleton width={110} height={11} />
-          </div>
-        ))}
-      </div>
-      <div className='card card-pad'>
-        <Skeleton height={120} />
-      </div>
-    </>
   );
 }
 
@@ -116,90 +98,144 @@ interface Step {
   done: boolean;
   title: string;
   detail: string;
-  action: { label: string; href: string };
+  action?: { label: string; href: string };
 }
 
 function SetupChecklist({
   space,
-  tickets,
-  sessions,
+  state,
   workers,
 }: {
   space: SpaceView;
-  tickets: Ticket[];
-  sessions: SessionItem[];
-  workers: WorkerNode[];
+  state: SpaceOverview;
+  workers?: WorkerNode[];
 }): React.JSX.Element | null {
+  const me = useMe();
+  const available = workers?.filter((w) => w.status !== 'offline');
+  const main = available?.some((w) => w.id === space.boundWorkerId);
+  const ticket = available?.some((w) => space.requiredTags.every((tag) => w.tags.includes(tag)));
+  const workerAction = { label: 'Workers', href: spaceHref(space.id, 'workers') };
   const steps: Step[] = [
     {
-      done: workers.length > 0,
-      title: 'Connect a worker',
+      done: state.modelReady,
+      title: 'Model ready',
       detail:
-        'Workers are the machines where the agent actually runs. Create an enrollment token and start one.',
-      action: { label: 'Add a worker', href: spaceHref(space.id, 'workers') },
+        'A space manager can select a model. A platform administrator manages provider credentials and the default model.',
+      action: me.isAdmin
+        ? { label: 'Models', href: '#/models' }
+        : { label: 'Settings', href: spaceHref(space.id, 'settings') },
     },
     {
-      done: space.boundChatIds.length > 0,
-      title: 'Connect a chat',
-      detail: 'Bind a Feishu group so teammates can talk to the agent where they already work.',
-      action: { label: 'Connect chat', href: spaceHref(space.id, 'settings', 'chats') },
+      done: Boolean(main || ticket),
+      title: 'Worker ready',
+      detail: workers
+        ? 'A machine owner needs to start the primary worker for conversations or an eligible worker for tickets.'
+        : 'Checking worker status…',
+      action: workerAction,
     },
     {
-      done: sessions.length > 0 || tickets.length > 0,
-      title: 'Give it a first task',
-      detail: 'Say hello in the bound chat, or hand the agent a background task as a ticket.',
-      action: {
-        label: 'Create a ticket',
-        href: spaceHref(space.id, 'tickets', undefined, { new: '1' }),
-      },
+      done: state.firstSuccess,
+      title: 'Complete a first task',
+      detail: 'Finish a conversation turn or complete a ticket. Only one entry point is needed.',
+      action: ticket
+        ? { label: 'New ticket', href: spaceHref(space.id, 'tickets', undefined, { new: '1' }) }
+        : undefined,
     },
   ];
+  const issues = [
+    ...(!state.modelReady && state.firstSuccess
+      ? ['Model unavailable. Ask a platform administrator to check the registry.']
+      : []),
+    ...(workers && !main
+      ? ['Primary worker offline. Ask its owner to reconnect it or choose another worker.']
+      : []),
+    ...(workers && !ticket ? ['No online worker matches the space tags for tickets.'] : []),
+    ...(state.channels > state.connected
+      ? [
+          `${state.channels - state.connected} chat connection(s) offline. Ask a platform administrator to check the channel.`,
+        ]
+      : []),
+    ...(state.pendingInbox || state.failedInbox
+      ? [
+          `Inbox · ${state.pendingInbox} pending · ${state.failedInbox} failed${state.lastFailure ? ' · ' + state.lastFailure.replaceAll('_', ' ') : ''}${state.nextRetry ? ' · retry ' + new Date(state.nextRetry).toLocaleTimeString() : ''}`,
+        ]
+      : []),
+    ...(state.pendingDelivery || state.failedDelivery
+      ? [`Replies · ${state.pendingDelivery} pending · ${state.failedDelivery} undeliverable`]
+      : []),
+  ];
+  const status = issues.length ? (
+    <section className='card card-pad stack-sm'>
+      <strong>Operating status</strong>
+      {issues.map((issue) => (
+        <div key={issue} className='muted'>
+          {issue}
+        </div>
+      ))}
+      {workers && !main ? <a href={workerAction.href}>Manage workers</a> : null}
+      {me.isAdmin && state.channels > state.connected ? (
+        <a href='#/channels'>Manage channels</a>
+      ) : null}
+    </section>
+  ) : null;
+  if (state.firstSuccess) return status;
   const doneCount = steps.filter((s) => s.done).length;
-  if (doneCount === steps.length) return null;
+
   const nextIndex = steps.findIndex((s) => !s.done);
 
   return (
-    <section className='card'>
-      <div className='card-head'>
-        <h2>Get started</h2>
-        <span className='muted' style={{ fontSize: 12.5 }}>
-          {doneCount} of {steps.length} done
-        </span>
-        <div
-          className='progress'
-          role='progressbar'
-          aria-valuemin={0}
-          aria-valuemax={steps.length}
-          aria-valuenow={doneCount}
-        >
-          <span style={{ width: `${(doneCount / steps.length) * 100}%` }} />
-        </div>
-      </div>
-      <ol className='steps'>
-        {steps.map((step, index) => (
-          <li
-            key={step.title}
-            className={`step ${step.done ? 'step-done' : ''} ${index === nextIndex ? 'step-next' : ''}`}
+    <>
+      {status}
+      <section className='card'>
+        <div className='card-head'>
+          <h2>Get started</h2>
+          <span className='muted' style={{ fontSize: 12.5 }}>
+            {doneCount} of {steps.length} done
+          </span>
+          <div
+            className='progress'
+            role='progressbar'
+            aria-valuemin={0}
+            aria-valuemax={steps.length}
+            aria-valuenow={doneCount}
           >
-            <span className='step-mark'>
-              {step.done ? <Icon name='check' size={13} strokeWidth={2.6} /> : index + 1}
-            </span>
-            <div className='step-text'>
-              <div className='step-title'>{step.title}</div>
-              {!step.done ? <div className='muted step-detail'>{step.detail}</div> : null}
-            </div>
-            {!step.done ? (
-              <a
-                className={`btn btn-sm ${index === nextIndex ? 'btn-primary' : ''}`}
-                href={step.action.href}
-              >
-                {step.action.label}
-              </a>
-            ) : null}
-          </li>
-        ))}
-      </ol>
-    </section>
+            <span style={{ width: `${(doneCount / steps.length) * 100}%` }} />
+          </div>
+        </div>
+        <ol className='steps'>
+          {steps.map((step, index) => (
+            <li
+              key={step.title}
+              className={`step ${step.done ? 'step-done' : ''} ${index === nextIndex ? 'step-next' : ''}`}
+            >
+              <span className='step-mark'>
+                {step.done ? <Icon name='check' size={13} strokeWidth={2.6} /> : index + 1}
+              </span>
+              <div className='step-text'>
+                <div className='step-title'>{step.title}</div>
+                {!step.done ? <div className='muted step-detail'>{step.detail}</div> : null}
+              </div>
+              {!step.done && step.action ? (
+                <a
+                  className={`btn btn-sm ${index === nextIndex ? 'btn-primary' : ''}`}
+                  href={step.action.href}
+                >
+                  {step.action.label}
+                </a>
+              ) : null}
+            </li>
+          ))}
+        </ol>
+        <div className='card-pad muted'>
+          Choose a way to start ·{' '}
+          {state.connected
+            ? 'Message the bot privately if allowed, or mention it in a bound group. '
+            : 'A platform administrator can connect a chat bot for private or group messages. '}
+          Use the console to create a ticket or leave a note in an open conversation. Webhooks can
+          also submit tickets.
+        </div>
+      </section>
+    </>
   );
 }
 
@@ -304,20 +340,21 @@ function Attention({
 // ---------- Stats ----------
 
 function Stats({
-  tickets,
-  sessions,
-  workers,
+  tickets: loadedTickets,
+  state,
+  workers: loadedWorkers,
   usage,
 }: {
-  tickets: Ticket[];
-  sessions: SessionItem[];
-  workers: WorkerNode[];
-  usage: SpaceUsage | undefined;
+  tickets?: Ticket[];
+  state?: SpaceOverview;
+  workers?: WorkerNode[];
+  usage?: SpaceUsage;
 }): React.JSX.Element {
+  const tickets = loadedTickets ?? [];
+  const workers = loadedWorkers ?? [];
   const running = tickets.filter((t) => ACTIVE_TICKET.has(t.status));
   const queued = running.filter((t) => t.status === 'pending').length;
-  const openSessions = sessions.filter((s) => s.status !== 'closed');
-  const activeNow = sessions.filter((s) => s.status === 'active').length;
+  const activeNow = state?.active ?? 0;
   const online = workers.filter((w) => w.status !== 'offline').length;
   const slotsUsed = workers.reduce((sum, w) => sum + w.activeSlots, 0);
   const slotsMax = workers
@@ -328,18 +365,30 @@ function Stats({
     <div className='stat-grid'>
       <Stat
         label='Tickets in progress'
-        value={String(running.length)}
-        sub={queued > 0 ? `${queued} waiting in queue` : 'Nothing waiting'}
+        value={loadedTickets ? String(running.length) : '–'}
+        sub={
+          !loadedTickets
+            ? 'Awaiting data'
+            : queued > 0
+              ? `${queued} waiting in queue`
+              : 'Nothing waiting'
+        }
       />
       <Stat
         label='Open conversations'
-        value={String(openSessions.length)}
-        sub={activeNow > 0 ? `${activeNow} active now` : 'All quiet'}
+        value={state ? String(state.open) : '–'}
+        sub={!state ? 'Awaiting data' : activeNow > 0 ? `${activeNow} active now` : 'All quiet'}
       />
       <Stat
         label='Workers online'
-        value={`${online}/${workers.length}`}
-        sub={workers.length === 0 ? 'None connected' : `${slotsUsed} of ${slotsMax} slots busy`}
+        value={loadedWorkers ? `${online}/${workers.length}` : '–'}
+        sub={
+          !loadedWorkers
+            ? 'Awaiting data'
+            : workers.length === 0
+              ? 'None connected'
+              : `${slotsUsed} of ${slotsMax} slots busy`
+        }
         tone={workers.length > 0 && online === 0 ? 'danger' : undefined}
       />
       <Stat
@@ -350,7 +399,7 @@ function Stats({
             ? usage.inputTokens + usage.outputTokens > 0
               ? `${compactNumber(usage.inputTokens)} in · ${compactNumber(usage.outputTokens)} out tokens${usage.costReportedRunCount > 0 ? ` · $${usage.costUsd.toFixed(2)}` : ''}`
               : 'No usage reported yet'
-            : 'Loading usage'
+            : 'Awaiting data'
         }
       />
     </div>

@@ -23,7 +23,7 @@ pub fn uint(value: i64) -> u64 {
 
 pub const RUN_COLUMNS: &str = "id, space_id, session_id, ticket_id, attempt, prompt, status, \
      worker_id, dispatch_epoch, lease_expires_at, acked_seq, error_code, input_tokens, \
-     output_tokens, created_at, started_at, completed_at, updated_at, merged_into_run_id";
+     output_tokens, created_at, started_at, completed_at, updated_at, merged_into_run_id,delivery,delivery_error";
 
 pub fn run_from_row(row: &Row) -> rusqlite::Result<Run> {
     let status: String = row.get(6)?;
@@ -47,6 +47,8 @@ pub fn run_from_row(row: &Row) -> rusqlite::Result<Run> {
         completed_at: row.get(16)?,
         updated_at: row.get(17)?,
         merged_into_run_id: row.get(18)?,
+        delivery: row.get(19)?,
+        delivery_error: row.get(20)?,
     })
 }
 
@@ -153,6 +155,7 @@ pub fn append_session_event(
         "UPDATE sessions SET last_active_at = MAX(last_active_at, ?2) WHERE id = ?1",
         params![session_id, now],
     )?;
+    crate::session::index::preview(conn, session_id, kind, payload)?;
     Ok(SessionEvent {
         seq: uint(seq),
         kind: kind.to_owned(),

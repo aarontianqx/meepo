@@ -54,6 +54,10 @@ pub struct RunView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merged_into_run_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<RunUsage>,
     pub created_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -91,6 +95,8 @@ impl From<Run> for RunView {
             terminal_reason: run.error_code,
             acked_seq: run.acked_seq,
             merged_into_run_id: run.merged_into_run_id,
+            delivery: run.delivery,
+            delivery_error: run.delivery_error,
             usage,
             created_at: run.created_at,
             started_at: run.started_at,
@@ -120,6 +126,8 @@ mod tests {
             acked_seq: 3,
             error_code: Some("lease_lost".to_owned()),
             merged_into_run_id: None,
+            delivery: None,
+            delivery_error: None,
             input_tokens: Some(5),
             output_tokens: Some(1),
             created_at: 1,

@@ -287,10 +287,15 @@ async fn the_console_reads_what_the_server_sends() {
     let run_id = alice.send(&session_id, "hi").await;
     alice.wait_for_status(&run_id, "completed").await;
     let session_path = format!("/api/sessions/{session_id}");
-    seen.add("session", "Session", alice.get(&session_path).await);
+    seen.add(
+        "spaceOverview",
+        "SpaceOverview",
+        alice.get(&format!("/api/spaces/{id}/overview")).await,
+    );
+    seen.add("session", "SessionItem", alice.get(&session_path).await);
     seen.add(
         "sessions",
-        "SessionItem[]",
+        "SessionPage",
         alice.get(&format!("/api/sessions?spaceId={id}")).await,
     );
     seen.add(

@@ -1,5 +1,6 @@
 //! Sessions, their transcript, turns and run aborts.
 
+pub(crate) mod index;
 use async_trait::async_trait;
 use meepo_core::{
     DomainError, Run, RunStatus, Session, SessionEvent, SessionStatus, StoredEvent, new_id,
@@ -7,7 +8,8 @@ use meepo_core::{
 use meepo_server_domain::{
     AbortOutcome, Fallout, Interrupted, SessionItem, SessionStore, Turn, validate_message_text,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use meepo_server_domain::{SessionFilter, SessionPage, SpaceOverview};
+use rusqlite::{Connection, params};
 use serde_json::Value;
 
 use crate::error::StoreError;
@@ -50,21 +52,55 @@ impl SessionStore for SqliteStore {
         .await
     }
 
-    async fn list_sessions(&self, space_id: &str) -> Result<Vec<SessionItem>, DomainError> {
-        let space_id = space_id.to_owned();
-        self.read(move |conn| {
-            load_space(conn, &space_id)?;
-            let mut statement = conn.prepare(&format!(
-                "SELECT {SESSION_COLUMNS} FROM sessions WHERE space_id = ?1 \
-                 ORDER BY last_active_at DESC, id"
-            ))?;
-            let sessions = statement
-                .query_map([&space_id], session_from_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            sessions
-                .into_iter()
-                .map(|session| describe(conn, session))
-                .collect()
+    async fn list_sessions(
+        &self,
+        space_id: &str,
+        filter: SessionFilter,
+    ) -> Result<SessionPage, DomainError> {
+        let id = space_id.to_owned();
+        self.read(move |db| index::list(db, &id, filter)).await
+    }
+    async fn session_changes(
+        &self,
+        space_id: &str,
+        after: i64,
+    ) -> Result<Vec<SessionItem>, DomainError> {
+        let id = space_id.to_owned();
+        self.read(move |db| {
+            index::items(
+                db,
+                "space_id=?1 AND revision>?2 ORDER BY revision LIMIT 100",
+                params![id, after],
+            )
+        })
+        .await
+    }
+    async fn session_item(&self, id: &str) -> Result<SessionItem, DomainError> {
+        let id = id.to_owned();
+        self.read(move |db| {
+            index::items(db, "id=?1", params![id])?
+                .pop()
+                .ok_or_else(|| DomainError::NotFound("session".into()).into())
+        })
+        .await
+    }
+    async fn overview(&self, space_id: &str) -> Result<SpaceOverview, DomainError> {
+        let id = space_id.to_owned();
+        let secrets = self.secrets.clone();
+        self.read(move |db| {
+            let ready = crate::registry::space_model(db, &secrets, &id).is_ok_and(|m| m.is_some());
+            index::overview(db, &id, ready)
+        })
+        .await
+    }
+    async fn channel_connected(&self, id: &str, connected: bool) -> Result<(), DomainError> {
+        let id = id.to_owned();
+        self.write(move |db| {
+            db.execute(
+                "UPDATE channels SET connected=?2 WHERE id=?1",
+                params![id, connected],
+            )?;
+            Ok(())
         })
         .await
     }
@@ -245,7 +281,7 @@ fn unfinished_runs(conn: &Connection, session_id: &str) -> Result<Vec<Run>, Stor
 
 /// Ends an unfinished run on the server's authority. A queued run is dropped; a held one fails
 /// and its worker is returned so the transport can tell it to stop.
-fn end_run(
+pub(crate) fn end_run(
     conn: &Connection,
     run: &Run,
     code: &str,
@@ -265,54 +301,6 @@ fn end_run(
             }))
         }
     }
-}
-
-/// A session with the title, chat label and author its opening message gives it.
-fn describe(conn: &Connection, session: Session) -> Result<SessionItem, StoreError> {
-    let first_user: Option<String> = conn
-        .query_row(
-            "SELECT payload FROM session_events WHERE session_id = ?1 AND type = 'user_message' \
-             ORDER BY seq LIMIT 1",
-            [&session.id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let mut item = SessionItem {
-        session,
-        title: None,
-        chat_label: None,
-        author: None,
-    };
-    if let Some(payload) = first_user {
-        let payload: Value = serde_json::from_str(&payload)?;
-        item.title = payload["content"].as_str().and_then(title_of);
-        item.chat_label = payload["chatLabel"].as_str().map(str::to_owned);
-        item.author = payload["author"].as_str().map(str::to_owned);
-        return Ok(item);
-    }
-    // A session started from the console may open with a note instead.
-    let mut statement = conn.prepare(
-        "SELECT payload FROM session_events WHERE session_id = ?1 AND type = 'system_note' \
-         ORDER BY seq LIMIT 20",
-    )?;
-    let payloads = statement
-        .query_map([&item.session.id], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for payload in payloads {
-        let payload: Value = serde_json::from_str(&payload)?;
-        let Some(content) = payload["content"].as_str() else {
-            continue;
-        };
-        let Some(rest) = content.strip_prefix(CONSOLE_NOTE_PREFIX) else {
-            continue;
-        };
-        if let Some((from, body)) = rest.split_once("]\n") {
-            item.author = Some(from.to_owned());
-            item.title = title_of(body);
-        }
-        break;
-    }
-    Ok(item)
 }
 
 /// The text collapsed to one line and cut to the title limit.

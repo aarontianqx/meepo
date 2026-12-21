@@ -243,7 +243,7 @@ impl SpaceStore for SqliteStore {
                         fallout.interrupted.push(held);
                     }
                 }
-                // The old worker drops the session's local state; the transcript stays here and
+                // Only the binding changes. The transcript stays here and
                 // rebuilds the context on the new worker.
                 for session in open_sessions(tx, "space_id = ?1 AND kind = 'main'", &space_id)? {
                     if session.worker_id.as_ref().is_some_and(|old| *old != worker_id) {
@@ -259,7 +259,7 @@ impl SpaceStore for SqliteStore {
                     }
                 }
                 tx.execute(
-                    "UPDATE sessions SET bound_worker_id = ?2 \
+                    "UPDATE sessions SET workspace_epoch = workspace_epoch + 1, bound_worker_id = ?2 \
                      WHERE space_id = ?1 AND kind = 'main' AND closed_at IS NULL",
                     params![space_id, worker_id],
                 )?;

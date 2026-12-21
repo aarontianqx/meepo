@@ -67,6 +67,72 @@ mod private_chat {
     }
 
     #[tokio::test]
+    async fn a_long_queue_and_restart_do_not_reset_delivery_or_repeat_a_reply() {
+        for expire in [false, true] {
+            let (stack, feishu, space, _) = channel_stack(&[]).await;
+            let retry = feishu.reject_next_update("*");
+            feishu.say(&Say::dm("om_wait", "wait for worker")).await;
+            eventually("queued notice", || async {
+                !feishu.reply_texts().is_empty()
+            })
+            .await;
+            stack
+                .clock
+                .advance(std::time::Duration::from_secs(25 * 3600));
+            let models = ScriptedModels::new(vec![reply(vec![text("delayed")])]);
+            let worker = TestWorker::start(
+                format!("ws://{}", stack.addr()),
+                &space.token,
+                models.provider(),
+            );
+            eventually("the original reply", || async {
+                feishu.card_replies().len() == 1
+            })
+            .await;
+            let list = stack
+                .console
+                .get(&format!(
+                    "/api/sessions?spaceId={}&source=private",
+                    space.id
+                ))
+                .await;
+            let path = format!(
+                "/api/sessions/{}/runs",
+                list["items"][0]["id"].as_str().unwrap()
+            );
+            retry.notify_one();
+            eventually("durable retry", || async {
+                let runs = stack.console.get(&path).await;
+                runs[0]["deliveryError"] == "platform_unavailable"
+                    && runs[0]["status"] == "completed"
+            })
+            .await;
+            worker.stop().await;
+            feishu.forget_connection();
+            stack
+                .clock
+                .advance(std::time::Duration::from_secs(if expire {
+                    72 * 3600
+                } else {
+                    10
+                }));
+            let stack = stack.restart_after(|_| {}).await;
+            feishu.connected().await;
+            eventually("delivery result", || async {
+                let runs = stack.console.get(&path).await;
+                if expire {
+                    runs[0]["delivery"] == "failed" && runs[0]["deliveryError"] == "expired"
+                } else {
+                    runs[0]["delivery"] == "delivered"
+                }
+            })
+            .await;
+            assert_eq!(feishu.card_replies().len(), 1);
+            assert_eq!(models.seen.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
     async fn the_same_message_delivered_twice_runs_once() {
         let (stack, feishu, space, _) = channel_stack(&[]).await;
         let models = ScriptedModels::new(vec![]);
@@ -264,7 +330,88 @@ mod stop_button {
     use super::*;
 
     #[tokio::test]
-    async fn the_person_who_asked_can_stop_the_run_and_others_cannot() {
+    async fn a_group_participant_stops_the_window_and_a_stale_button_cannot_stop_new_work() {
+        let (stack, feishu, space, _) = channel_stack(&["oc_group"]).await;
+        let gate = Arc::new(Notify::new());
+        let models = ScriptedModels::new(vec![
+            gated(&Arc::new(Notify::new()), vec![text("never shown")]),
+            gated(&gate, vec![text("fresh")]),
+        ]);
+        let worker = TestWorker::start(
+            format!("ws://{}", stack.addr()),
+            &space.token,
+            models.provider(),
+        );
+        worker.connected().await;
+        feishu
+            .say(&Say::mention("om_start", "oc_group", "start"))
+            .await;
+        eventually("active thread", || async {
+            models.seen.lock().unwrap().len() == 1
+        })
+        .await;
+        let sessions = stack
+            .console
+            .get(&format!("/api/sessions?spaceId={}&source=thread", space.id))
+            .await;
+        let session = sessions["items"][0]["id"].as_str().unwrap();
+        let path = format!("/api/sessions/{session}/runs");
+        let first = stack.console.get(&path).await[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let follow = |id, time| Say {
+            thread_id: Some("omt_om_start"),
+            sender: "ou_other",
+            at_ms: time,
+            ..Say::mention(id, "oc_group", "more")
+        };
+        feishu.say(&follow("om_queued", 999_900)).await;
+        eventually("second user's queued run", || async {
+            stack.console.get(&path).await.as_array().unwrap().len() == 2
+        })
+        .await;
+        feishu
+            .press_stop_in(&first, "ou_other", "oc_elsewhere")
+            .await;
+        assert_eq!(stack.console.status(&first).await, "running");
+        feishu.press_stop_in(&first, "ou_other", "oc_group").await;
+        eventually("both cancelled", || async {
+            stack
+                .console
+                .get(&path)
+                .await
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| {
+                    if r["id"] == first {
+                        r["status"] == "failed"
+                    } else {
+                        r["status"] == "dropped"
+                    }
+                })
+        })
+        .await;
+        feishu.say(&follow("om_fresh", 1_000_100)).await;
+        eventually("fresh work", || async {
+            models.seen.lock().unwrap().len() == 2
+        })
+        .await;
+        feishu.press_stop_in(&first, "ou_other", "oc_group").await;
+        gate.notify_one();
+        eventually("fresh card settles", || async {
+            feishu
+                .cards()
+                .values()
+                .any(|card| card.streaming_off && card.text().contains("fresh"))
+        })
+        .await;
+        worker.stop().await;
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_of_a_private_window_can_stop_its_run() {
         let (stack, feishu, space, _) = channel_stack(&[]).await;
         let gate = Arc::new(Notify::new());
         let models = ScriptedModels::new(vec![gated(&gate, vec![text("never shown")])]);
@@ -285,7 +432,7 @@ mod stop_button {
             .get(&format!("/api/sessions?spaceId={}", space.id))
             .await;
         let run_id = {
-            let session = sessions
+            let session = sessions["items"]
                 .as_array()
                 .unwrap()
                 .iter()

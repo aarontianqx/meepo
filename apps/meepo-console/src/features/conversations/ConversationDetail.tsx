@@ -4,6 +4,7 @@ import { RunDetails } from '../transcript/RunDetails';
 import type { SessionItem } from '../../api/contract.generated';
 import { useMemo, useState, type KeyboardEvent } from 'react';
 
+import { QueryNotice } from '../../ui/QueryNotice';
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { invalidate, useQuery } from '../../api/query';
@@ -36,7 +37,21 @@ export function ConversationDetail({ session }: { session: SessionItem }): React
   });
 
   const items = useMemo(() => buildTimeline(stream.events), [stream.events]);
-  const activeRun = runs.data?.find((r) => ACTIVE_RUN.has(r.status));
+  const activeRun =
+    runs.data?.find((r) => r.status === 'dispatched' || r.status === 'running') ??
+    runs.data?.find((r) => ACTIVE_RUN.has(r.status));
+  const workers = useQuery(keys.workers(space.id), () => api.listWorkers(space.id), {
+    enabled: activeRun?.status === 'queued',
+    interval: 10000,
+  });
+  const bound = session.kind === 'main' ? space.boundWorkerId : session.boundWorkerId;
+  const offline =
+    workers.data &&
+    !workers.data.some(
+      (w) =>
+        w.status !== 'offline' &&
+        (bound ? w.id === bound : space.requiredTags.every((t) => w.tags.includes(t)))
+    );
   const { ref, atBottom, scrollToBottom } = useStickToBottom<HTMLDivElement>(
     `${items.length}:${activeRun?.id ?? ''}`
   );
@@ -50,8 +65,7 @@ export function ConversationDetail({ session }: { session: SessionItem }): React
   const close = async (): Promise<void> => {
     const ok = await confirm({
       title: 'Close this conversation?',
-      message:
-        'It stays readable here, but the agent stops taking part in it. The chat window starts a new conversation on its next message.',
+      message: `This stops ${session.held} dispatched or running turns, cancels ${session.queued} queued inputs and disables ${session.schedules} schedules. The transcript stays readable. Files and local journals remain on the worker. The next message starts a fresh conversation.`,
       confirmLabel: 'Close conversation',
       tone: 'danger',
     });
@@ -60,7 +74,10 @@ export function ConversationDetail({ session }: { session: SessionItem }): React
       success: 'Conversation closed',
       key: 'close',
     });
-    if (done) invalidate(keys.sessions(space.id));
+    if (done) {
+      invalidate(keys.session(session.id));
+      invalidate(keys.sessions(space.id));
+    }
   };
 
   const stop = async (): Promise<void> => {
@@ -152,13 +169,23 @@ export function ConversationDetail({ session }: { session: SessionItem }): React
         ) : null}
       </div>
 
+      <QueryNotice query={runs} label='Run status' />
       {activeRun ? (
         <div className='run-bar'>
           <span className='dot dot-live tone-accent' style={{ color: 'var(--accent)' }} />
-          <span>Agent is working{activeRun.status === 'dispatched' ? ' (starting)' : ''}</span>
+          <span>
+            {activeRun.status === 'queued'
+              ? offline
+                ? 'Waiting for worker'
+                : 'Queued'
+              : activeRun.status === 'dispatched'
+                ? 'Dispatched'
+                : 'Running'}{' '}
+            · {session.queued} queued
+          </span>
           <span className='spacer' />
           <Button size='sm' icon='stop' loading={pendingKey === 'stop'} onClick={() => void stop()}>
-            Stop
+            {activeRun.status === 'queued' ? 'Cancel queued turn' : 'Stop this run'}
           </Button>
         </div>
       ) : null}

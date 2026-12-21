@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 // Platform admin: instructions given to the agent in every space.
 
 import { useState } from 'react';
@@ -20,6 +21,7 @@ export function InstructionsPage(): React.JSX.Element {
         subtitle='Rules the agent follows in every space, ahead of each space’s own instructions.'
       />
       <Page narrow>
+        {current.data && <QueryNotice query={current} label='Instructions' />}
         {current.error && !current.data ? (
           <ErrorState message={current.error} onRetry={() => void current.refresh()} />
         ) : !current.data ? (

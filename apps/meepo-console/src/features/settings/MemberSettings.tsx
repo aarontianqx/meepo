@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 import { useState } from 'react';
 
 import type { RetrievalChange } from '../../api/contract.generated';
@@ -93,6 +94,8 @@ export function MemberSettings(): React.JSX.Element {
 
   return (
     <>
+      {members.data && <QueryNotice query={members} label='Members' />}
+      {settings.data && <QueryNotice query={settings} label='Settings' />}
       {isOwner ? (
         <section className='card card-pad stack'>
           <div>

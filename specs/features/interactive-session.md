@@ -25,9 +25,11 @@ _Note on `kind = 'main'`_: `main` denotes a window's lifecycle and migration beh
 Every normalized inbound IM event passes four sequential gates:
 
 1. **Durable deduplication**: Ignore non-user senders and message IDs already recorded in `ProcessedMessages` for `channelId` (committed atomically with work creation, retained 7 days).
-2. **Channel & space admission**: Resolve `spaceId` from `channelId` (`p2p` checks `allowedOpenIds`; `group` requires `chatId ∈ channel.boundChatIds`). Unadmitted events stay silent.
+2. **Channel & space admission**: Resolve `spaceId` from `channelId` (`p2p` checks `allowedOpenIds`; `group` requires `chatId ∈ channel.boundChatIds`). Denied private controls may receive an access notice.
 3. **Command & respond gate**:
    - Intercept `/new` (`p2p` directly, `group` when `@bot` is mentioned): execute session reset on `main` windows or reply with rejection inside threads.
+   - Handle `/info` and `/stop` directly on the server for private messages, mentions and unaddressed replies in engaged threads. `/info` reports idle, waiting for a worker, queued, dispatched or running, plus queue length. Neither command starts an agent.
+   - Any admitted participant can stop the current window. The active card requires its own Run still to be held in that window. In one transaction interrupt held work, cancel queued user inputs from all senders and fence older outstanding receipts. Reserve later messages for fresh work. Report the operator and cancelled Run count, idle state or stale control. Children drain with their parent. Keep files, prior effects, independent Tickets and schedules.
    - `p2p`: always respond.
    - `group`: ignore messages that `@mention` other principals while omitting `@bot`. Inside an engaged thread, respond to any message; inside an unengaged thread or main stream, require `@bot`.
 4. **Session binding & placement**:
@@ -36,14 +38,11 @@ Every normalized inbound IM event passes four sequential gates:
    - **No worker online**: When a session's bound worker is offline or no eligible worker is online to place a new `thread`, the gateway sends a single notice (`当前没有在线的 worker，消息已排队，worker 恢复后会自动处理。`) to the reply window. Their turns wait as `queued` runs and are dispatched when a worker connects; the thread a new mention opened is reused, without repeating the notice, when a failed first attempt is retried.
      _Rationale: Gives users immediate confirmation that their message was accepted rather than leaving an unchanging processing card._
 
-### Startup Group Catch-Up
+### Receipt and recovery
 
-On gateway startup, each channel replays missed messages from the last **24 hours** across its bound group chats through the standard inbox and decision chain (private chats are not polled):
+Persist each live event before acknowledging it. Restore local receipts on startup, reconnect and credential changes without scanning group or private history. A message never persisted and never redelivered may go unanswered. Replaying arbitrary history as commands would apply old instructions under new routing and delay live messages.
 
-- Only actionable `@bot` mentions and replies inside engaged threads dispatch; already-processed messages are dropped idempotently by Gate 1.
-- `/new` commands and unsupported attachment types are skipped during catch-up so stale resets never wipe active conversations and old files do not trigger late error replies.
-
-_Rationale: Bridges server outages that exceed an IM push channel's short reconnect-redelivery window._
+Ordinary events follow receipt order within their window. Stop can bypass a slow parser. Recheck receipt validity before enqueue, including the stop or reset boundary ordered by platform time and receipt sequence. Other windows progress concurrently. Read history only to supplement a new request, excluding the trigger and previously recorded content. Failure to enrich history must not block the request. History never invokes controls or grants file access.
 
 ### Supported Input Modalities
 
@@ -52,7 +51,7 @@ Inbound turns normalize **text**, **rich text**, **cards**, **merged forwards**,
 - **Speaker attribution & bot mention cleanup**: The sender's display name is resolved via the IM contact API (cached with TTL, falling back to `open_id` when unavailable) and carried alongside `open_id`. The bot's own `@mention` is stripped from the message body so addressing the bot does not clutter prompts or session titles (a bare `@bot` message retains the name so the prompt is non-empty); mentions of other participants remain as `@name`.
 - **Rich text**: Structured rich-text posts flatten into plain text — preserving paragraph breaks, markdown links (`[text](url)`), `@name` mentions, and fenced code blocks, while mapping embedded images to `[Image]` + an image reference and embedded videos to `[Video]` (empty posts with neither text/video nor images are ignored).
 - **Quoted messages**: When a user explicitly replies to an earlier message (including a card or merged forward) (`parentId`) in the same chat, the gateway fetches the parent and prepends `<quoted_message>{"sender":"...","body":"..."}</quoted_message>` (`≤ 12,000` chars; an image-only parent reads `[图片]`). The parent's attachments follow the turn's own attachments (at most **4** from the parent; when more exist the prompt says how many were not loaded), so "describe this picture" works on a replied-to image. The reference limit does not apply to ordinary images or rich-text posts sent directly. Implicit thread-root parent pointers attached automatically by IM platforms to ordinary thread replies are ignored so follow-up messages are not misattributed as quoting the thread's opening post.
-- **Files and images** arrive as references. The worker fetches current-turn originals through the [media endpoints](../architecture/worker-protocol.md#media-endpoints). A file contributes `[File: <name>]` and a task-relative `[File original: <path>]` for tools. A failed file download contributes `[文件下载失败]`. Images contribute a downscaled JPEG and the original path, or `[图片下载失败]` on failure. Text-only models receive `[图片：当前模型不支持图像输入]` instead of downloading pictures. A failed attachment never cancels the turn.
+- **Files and images** carry a name and an opaque `download_attachment` reference. The agent can fetch a file now or on a later turn in the same session. Vision turns fetch originals and supply processed images automatically. Text-only turns keep image references for local processing. A failed transfer leaves a retryable reference and a visible note. See [media authorization](../architecture/worker-protocol.md#media-endpoints).
 - **Unsupported media**. Standalone unreadable message types (audio, video, stickers) in a window that would otherwise be answered reply once with a concise unsupported-type notice (deduplicated by deterministic reply UUID).
 
 ### Shared cards and merged forwards
@@ -67,7 +66,9 @@ After admission and deduplication, resolve an addressed `interactive` or `merge_
 
 ### Queued Turn Merging
 
-The server queues session turns while the worker is busy or offline. At claim time it dispatches the earliest queued run and folds only consecutive compatible inputs from the same principal with identical [retrieval authority](session-retrieval.md) into it in order, including their attachments. Each absorbed run ends as `merged` with `mergedIntoRunId` pointing to the survivor. This happens in the same transaction as the claim, so the worker receives one [combined input](prompt-and-context.md#session-turn-envelopes) and never drains a second queue.
+The oldest queued Run survives. Once configuration and declarations are known, atomically merge the longest consecutive prefix with the same principal and identical [retrieval authority](session-retrieval.md) that fits the encoded 1 MiB request and 32 attachments. Include framing, escaping, source IDs and configuration. Recheck the complete frame before dispatch. Each absorbed Run ends as `merged` with `mergedIntoRunId` pointing to the survivor. Redispatch includes all absorbed sources and attachments. Set `moreQueued` when a suffix remains. Never skip a blocked head.
+
+Before another model request or final completion, take eligible text inputs at a safe boundary. Keep new instructions verbatim without interrupting tools. Leave incompatible inputs, attachments, isolated private operations and previously deferred suffixes queued. This permits correction without transferring another person's authority. Reject a single body over 256 KiB with advice to split it or send a file. Excess configuration, an input too large to dispatch and exhausted model context are distinct failures. Never truncate the request or silently turn it into a file.
 
 ### Delivery Modes
 
@@ -87,7 +88,7 @@ Both explicit space rebinding (`POST /api/spaces/:id/binding`) and `/new` are **
 | **Dispatched or running** | Marks active run `failed(interrupted)`, sends `run.abort` + `session.close`, closes streaming card, then applies Idle path.    | Marks active run `failed(interrupted)`, sends `run.abort` + `session.close`, closes streaming card, then applies Idle path.   |
 | **Worker offline**        | Fences dead run as `failed(interrupted)` in storage immediately and migrates session + queued turns without waiting for lease. | Fences non-terminal runs in storage immediately, closes old session, cancels schedules, and opens fresh session.              |
 
-After a rebind the first turn on the new worker rebuilds its context from the transcript (`resetContext`, see [Worker Protocol](../architecture/worker-protocol.md)); binding the space back later does the same, so a worker never resumes a context that missed the turns run elsewhere.
+Every explicit change of main binding advances its `workspaceEpoch`, including a round trip without an intervening Run. The next ordinary turn rebuilds from the transcript in a fresh local environment and tells the agent that files and collaborators did not move. Closing or resetting leaves the old environment intact. See [Worker lifetime](../architecture/worker-data-plane.md).
 
 _Rationale: Rebinding is most urgently needed when a developer laptop goes offline; refusing rebind while a run is active or offline would trap main chat windows behind expired leases, whereas leaving `thread` sessions pinned protects uncommitted task files on the original machine._
 
@@ -101,7 +102,7 @@ _Rationale: Rebinding is most urgently needed when a developer laptop goes offli
   2. Tool status pills (`⏳` running, `✓` completed, `⚠️` failed + backticked tool name; latest `10` tools; never arguments or results). Shown on the **first card only**; any pill still `running` when a run fails transitions to `⚠️`.
   3. Markdown answer body (paginated by the card's serialized size: the platform refuses cards past 30 KB, so a page takes what fits in about 26 KB next to the thinking panel and pills, counting JSON escapes — overflowing streams finalize the current card with `↓ 内容较长，后续见下一张卡片` and open a continuation card). Page splits prefer a nearby line break and automatically close/reopen fenced code blocks cut across pages. The platform also caps the syntax tokens of highlighted code (roughly 550 lines of ordinary code per card, whatever the byte size); a card refused for that reason is rendered again with fences stripped of their language, and the run's later cards stay that way. A run cut off inside a code fence closes it before the failure notice.
   4. A completed [private sharing offer](session-retrieval.md) carries a one-use `share_private` action for the original sender. An in-place edit replaces the offer with its confirmed or expired status. The server enforces the same single-use and expiry rules even if the button remains visible.
-  5. `停止` danger button (`action: 'abort_run'`, `runId`), shown **only** while streaming and available to any author of a user message in the surviving run or its merged inputs (Space managers may also abort via `/api/sessions/:id/runs/:runId/abort`).
+  5. A streaming `停止` control (`action: 'abort_run'`, `runId`) applies the same window-wide rules as `/stop`. Check the callback chat against the original window and require its Run to be current. The Console abort endpoint targets a single Run.
 - **Localized settlement & failure notices**:
   - User stop (`abort_run` / Console Stop / worker `aborted`): appends neutral `> ⏹ 已停止` rather than an error banner.
   - Session reset, rebind, or close (`session_changed`): `会话已被重置或换绑，本次执行已中断。` A run fenced as `interrupted` in storage renders `本次执行已中断。`; a `cancelled` ticket renders `任务已取消。`.
@@ -192,7 +193,6 @@ _Rationale: The state of a question and its answer must change together, and sev
 
 ## 7. Current Implementation Notes
 
-- **Feishu inbox**: A live message event is stored in the channel's inbox before the platform is acknowledged and removed once it is handled. A failed handling is retried three times (2 s, 4 s) in memory; after that the event stays stored. On start the channel replays its stored events, oldest first and ignoring those older than 24 hours, and then runs the catch-up over bound groups. Handling is deduplicated by message id, so a replay of something already handled does nothing. Replayed and catch-up events share one queue, and the inbox holds only live events: catch-up messages are listed again on every start.
 - **Ticket outcomes in chat**: A finished ticket reaches its origin window through the ticket-receipt turn the origin session's agent runs, so the people read the outcome in that agent's own reply; the server posts no separate notification.
 - **Imported context size**: The delivered history is bounded at 60,000 characters per turn; one imported thread message is cut at 4,000 characters, a live bot message and a main-stream message at 500.
 - **Card paging is byte-based**: A page holds at most 28,000 bytes, which keeps CJK text under the documented 30 KB card limit with room for the thinking panel and tool pills.

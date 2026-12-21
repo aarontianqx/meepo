@@ -40,6 +40,8 @@ import type {
   Session,
   SessionEvent,
   SessionItem,
+  SessionPage,
+  SpaceOverview,
   RetrievalChange,
   RetrievalSettings,
   SpaceMember,
@@ -109,9 +111,27 @@ export const api = {
     request<RevokeResponse>('POST', `/api/enrollments/${enc(id)}/revoke`),
 
   // Sessions
-  listSessions: (spaceId: string) =>
-    request<SessionItem[]>('GET', `/api/sessions?spaceId=${enc(spaceId)}`),
-  getSession: (id: string) => request<Session>('GET', `/api/sessions/${enc(id)}`),
+  overview: (id: string) => request<SpaceOverview>('GET', `/api/spaces/${enc(id)}/overview`),
+  sessionListToken: (id: string) =>
+    request<TokenResponse>('POST', `/api/spaces/${enc(id)}/session-stream-token`),
+  listSessions: (
+    id: string,
+    filter: { closed?: boolean; source?: string; search?: string } = {},
+    cursor?: SessionItem
+  ) => {
+    const query = new URLSearchParams({
+      spaceId: id,
+      closed: String(filter.closed ?? false),
+      source: filter.source ?? 'all',
+      search: filter.search ?? '',
+    });
+    if (cursor) {
+      query.set('before', String(cursor.lastActiveAt));
+      query.set('afterId', cursor.id);
+    }
+    return request<SessionPage>('GET', `/api/sessions?${query}`);
+  },
+  getSession: (id: string) => request<SessionItem>('GET', `/api/sessions/${enc(id)}`),
   sessionEvents: (id: string, afterSeq: number) =>
     request<SessionEvent[]>('GET', `/api/sessions/${enc(id)}/events?afterSeq=${afterSeq}`),
   runActivity: (id: string) => request<RunActivity[]>('GET', `/api/runs/${enc(id)}/activity`),

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures::future::join_all;
+use futures::{StreamExt, future::join_all, stream::FuturesUnordered};
 use meepo_core::{Clock, Session, SessionKind};
 use meepo_server_domain::{
     CardRecord, Channel, LiveBus, LiveKind, LiveRun, ShareCardUpdate, Store,
@@ -21,10 +21,10 @@ use crate::card::{CardState, Phase, ShareRetry, fixed_bytes, no_output_text, pag
 
 const TICK: Duration = Duration::from_millis(500);
 const FLUSH_EVERY: Duration = Duration::from_millis(500);
-const RETRY_AFTER: Duration = Duration::from_secs(2);
+
 /// The platform code for a card past its limits (size, or syntax tokens of highlighted code).
 const CARD_TOO_COMPLEX: i64 = 200_860;
-const LOOKBACK_MS: i64 = 24 * 3600 * 1000;
+const DELIVERY_MS: i64 = 72 * 3600 * 1000;
 
 /// Cards for the runs of one channel.
 pub struct Streamer {
@@ -39,7 +39,8 @@ struct Tracked {
     card: CardState,
     session: Session,
     flushed_at: Instant,
-    retry_after: Option<Instant>,
+    busy: bool,
+    deadline: Option<i64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -128,6 +129,9 @@ impl Streamer {
     async fn follow_runs(&self, shutdown: CancellationToken) {
         let mut tracked: HashMap<String, Tracked> = HashMap::new();
         let mut deltas = self.live.subscribe();
+        let channel_id = self.channel.borrow().id.clone();
+        let mut sends: FuturesUnordered<futures::future::BoxFuture<'_, (String, CardState)>> =
+            FuturesUnordered::new();
         let mut ticks = interval(TICK);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -146,9 +150,31 @@ impl Streamer {
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(broadcast::error::RecvError::Closed) => return,
                 },
-                _ = ticks.tick() => {
-                    if let Err(error) = self.cycle(&mut tracked).await {
-                        tracing::warn!(%error, "feishu card cycle failed");
+                Some((id,mut card))=sends.next(),if !sends.is_empty()=>{
+                    if let Some(entry)=tracked.get_mut(&id){
+                        entry.busy=false;
+                        entry.flushed_at=Instant::now();
+                        if entry.card.dirty && card.phase==Phase::Streaming{
+                            card.tail=std::mem::take(&mut entry.card.tail);
+                            card.thinking=std::mem::take(&mut entry.card.thinking);
+                            card.dirty=true;
+                        }
+                        entry.card=card;
+                    }
+                }
+                _=ticks.tick()=>{
+                    if let Err(error)=self.cycle(&mut tracked).await{
+                        tracing::warn!(%error,"feishu card cycle failed");continue;
+                    }
+                    let now=self.clock.now_ms();
+                    for entry in tracked.values_mut(){
+                        let expired=entry.deadline.is_some_and(|d|d<=now);
+                        if entry.busy || sends.len()>=16 || (!expired && (!entry.card.dirty ||
+                            entry.card.retry_at.is_some_and(|at|at>now) ||
+                            entry.card.phase==Phase::Streaming && entry.flushed_at.elapsed()<FLUSH_EVERY)){continue;}
+                        entry.busy=true;
+                        sends.push(Box::pin(self.flush(&channel_id,entry.card.clone(),entry.session.clone(),expired)));
+                        entry.card.dirty=false;
                     }
                 }
             }
@@ -157,10 +183,10 @@ impl Streamer {
 
     async fn cycle(&self, tracked: &mut HashMap<String, Tracked>) -> Result<(), FlushError> {
         let channel_id = self.channel.borrow().id.clone();
-        let since = self.clock.now_ms() - LOOKBACK_MS;
-        let live = self.store.live_runs(&channel_id, since).await?;
-        let alive: Vec<String> = live.iter().map(|item| item.run.id.clone()).collect();
-        tracked.retain(|run_id, _| alive.contains(run_id));
+        let live = self.store.live_runs(&channel_id).await?;
+        let alive: std::collections::HashSet<_> =
+            live.iter().map(|item| item.run.id.clone()).collect();
+        tracked.retain(|run_id, entry| entry.busy || alive.contains(run_id));
         for LiveRun {
             run,
             session,
@@ -179,13 +205,21 @@ impl Streamer {
                         card,
                         session: session.clone(),
                         flushed_at: Instant::now() - FLUSH_EVERY,
-                        retry_after: None,
+                        busy: false,
+                        deadline: None,
                     },
                 );
             }
             let Some(entry) = tracked.get_mut(&run.id) else {
                 continue;
             };
+            if entry.busy {
+                continue;
+            }
+            entry.deadline = run.completed_at.map(|at| at.saturating_add(DELIVERY_MS));
+            if run.acked_seq <= entry.card.last_seq {
+                continue;
+            }
             entry.card.offer_share = offer_share;
             entry.session = session;
             for stored in self
@@ -196,47 +230,39 @@ impl Streamer {
                 entry.card.apply(stored.seq, &stored.event);
             }
         }
-        let now = Instant::now();
-        let due: Vec<String> = tracked
-            .iter()
-            .filter(|(_, entry)| {
-                entry.card.dirty
-                    && entry.retry_after.is_none_or(|at| at <= now)
-                    && (entry.card.phase != Phase::Streaming
-                        || now.duration_since(entry.flushed_at) >= FLUSH_EVERY)
-            })
-            .map(|(run_id, _)| run_id.clone())
-            .collect();
-        let flushes = due.iter().filter_map(|run_id| {
-            let entry = tracked.get(run_id)?;
-            Some(self.flush(&channel_id, entry.card.clone(), entry.session.clone()))
-        });
-        for (run_id, card, outcome) in join_all(flushes).await {
-            let Some(entry) = tracked.get_mut(&run_id) else {
-                continue;
-            };
-            entry.card = card;
-            entry.flushed_at = Instant::now();
-            entry.retry_after = None;
-            if let Err(error) = outcome {
-                tracing::warn!(%error, %run_id, "feishu card flush failed");
-                entry.retry_after = Some(Instant::now() + RETRY_AFTER);
-            }
-        }
         Ok(())
     }
 
-    /// Brings the Feishu card of one run up to date. Whatever was done stays recorded in the
-    /// returned state, so a retry continues instead of repeating.
     async fn flush(
         &self,
         channel_id: &str,
         mut card: CardState,
         session: Session,
-    ) -> (String, CardState, Result<(), FlushError>) {
-        let run_id = card.run_id.clone();
-        let outcome = self.flush_inner(channel_id, &mut card, &session).await;
-        (run_id, card, outcome)
+        expired: bool,
+    ) -> (String, CardState) {
+        if expired {
+            card.delivery_error = Some("expired".into());
+            card.dirty = false;
+            if self.persist(channel_id, &card, true).await.is_err() {
+                card.dirty = true;
+            }
+        } else if let Err(error) = self.flush_inner(channel_id, &mut card, &session).await {
+            let (reason, terminal) = match error {
+                FlushError::Api(ref api) if api.permanent_target() => ("target_recalled", true),
+                FlushError::Api(_) => ("platform_unavailable", false),
+                FlushError::Domain(_) => ("store_unavailable", false),
+            };
+            tracing::warn!(reason, attempt = card.attempts, "card delivery failed");
+            card.delivery_error = Some(reason.into());
+            card.dirty = !terminal;
+            card.retry_at =
+                Some(self.clock.now_ms() + (2000_i64 << card.attempts.min(8)).min(300000));
+            card.attempts = card.attempts.saturating_add(1);
+            if self.persist(channel_id, &card, terminal).await.is_err() {
+                card.dirty = true;
+            }
+        }
+        (card.run_id.clone(), card)
     }
 
     async fn flush_inner(
@@ -405,6 +431,9 @@ impl Streamer {
         settled: bool,
     ) -> Result<(), FlushError> {
         card.dirty = false;
+        card.delivery_error = None;
+        card.attempts = 0;
+        card.retry_at = None;
         self.persist(channel_id, card, settled).await
     }
 

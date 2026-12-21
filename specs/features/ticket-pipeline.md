@@ -18,7 +18,7 @@ Agent tool / Console / HTTP / Webhook / Schedule
 - **No session affinity**: Any online, enrolled worker matching `space.requiredTags ∪ ticket.requiredTags` with a free slot may claim a pending ticket; pending tickets are claimed oldest first, so the first eligible worker that asks for work gets it.
 - **Independent delegation**: A session can call `ticket_create` with a self-contained `objective`, optional `contextSummary` and optional worker `requiredTags`. Immediate creation returns a ticket ID and status. With `timing`, the tool registers a [schedule](triggers-and-scheduling.md). The originating turn can finish before the independent attempt runs. The receipt is a separate input to the origin session.
 - **Clean context**: The attempt receives the [ticket prompt](prompt-and-context.md#ticket-single-turn-prompt) without raw chat history. It has a fresh workspace and access to shared Space memory and eligible tools. Session-only orchestration and question tools are withheld, so a ticket cannot create further tickets or schedules. See [tool availability](../architecture/worker-data-plane.md#server-backed-tools).
-- **Fresh workspace per attempt**: Every dispatch increments `attempt` (`1..3`) and creates a brand-new `<dataDir>/tickets/<ticketId>/attempt-<attempt>` directory; prior attempt directories remain on disk untouched (no automatic cleanup).
+- **Fresh workspace per attempt**: Every dispatch increments `attempt` (`1..3`) and creates a brand-new `<dataDir>/tickets/<ticketId>/attempt-<attempt>` directory; each attempt retains its own workspace and journal after success, failure, cancellation or retry.
 
 ## 2. Ticket State Machine
 

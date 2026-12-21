@@ -33,6 +33,7 @@ MEEPO_CONSOLE_DIST=apps/meepo-console/dist cargo run --release -p meepo-server
 | `MEEPO_SECRET_KEY` (required)        | 64 hex characters; encrypts provider and channel secrets stored in the database                                                               |
 | `MEEPO_DB`                           | SQLite file (default `meepo.db`)                                                                                                              |
 | `MEEPO_TURN_TIMEOUT_SECONDS`         | Positive seconds per interactive run. Omit for unlimited duration.                                                                            |
+| `MEEPO_INBOX_TTL_SECONDS`            | Positive seconds to retry incoming chat events before acceptance, default `86400`. Fixed on first receipt.                                    |
 | `MEEPO_TICKET_TIMEOUT_SECONDS`       | Positive seconds per running ticket attempt, default `7200`. Deploy the server and workers together when changing protocol versions.          |
 | `MEEPO_LISTEN`                       | `host:port` to listen on (default `127.0.0.1:8080`); expose it only behind a trusted network or an authenticating reverse proxy               |
 | `MEEPO_ADMIN_TOKEN`                  | Bearer token that identifies the platform admin                                                                                               |
@@ -80,7 +81,7 @@ In the Feishu Developer Console:
 
 In a bound group, mentioning `@bot` in the main stream opens a dedicated thread session; subsequent replies inside an engaged thread require no mention, while replying to a main-stream message with `@bot` continues the group's main session. `/new` resets a private-chat or group-main session (group `/new` requires `@bot`). Use the streaming card's **停止** button or the console's **Stop** action to interrupt an active run.
 
-Deploy the server and workers together using worker protocol v6. To enable cross-group retrieval, have the user message the bot first. In **Settings → Members**, the Space owner can link that verified sender to an existing identity or create an ordinary member. This opens recorded history in all bound groups, including future bindings. Review the [sharing and retention rules](specs/features/session-retrieval.md) before adding members or groups. Webhook access is a separate opt-in for the current token.
+Deploy the server and workers together using worker protocol v7. To enable cross-group retrieval, have the user message the bot first. In **Settings → Members**, the Space owner can link that verified sender to an existing identity or create an ordinary member. This opens recorded history in all bound groups, including future bindings. Review the [sharing and retention rules](specs/features/session-retrieval.md) before adding members or groups. Webhook access is a separate opt-in for the current token.
 
 ## Worker configuration
 
@@ -128,7 +129,8 @@ timeoutSeconds = 60
 `MEEPO_MODEL=echo` swaps the model for a model-free echo, for smoke tests.
 
 - **Hot reload** applies changed tools to the next Run. Warm sessions retain their skill index and thinking defaults. Restart for identity, connection and directory changes.
-- **Local environment and retention**: Cold starts read skill frontmatter from the skills directory (default `<dataDir>/skills`, so personal `~/.agents` skills are not shared with chats unless you point it there). Task directories live at `<dataDir>/sessions/<sessionId>` and `<dataDir>/tickets/<ticketId>/attempt-N`; they are never reclaimed automatically, except that a session's directory (with its downloaded images under `attachments/`) is deleted when the session is closed. Each session's conversation journal (the exact context sent to the model, including reasoning) is appended under `<dataDir>/journals/<sessionId>.jsonl` and is not reclaimed automatically; keep it with the data directory when moving a worker. A session that moves to another worker, or whose journal is lost, continues with the context rebuilt from the server transcript. Oversized tool outputs are saved locally under `<taskDir>/.tool-output/` (`0600`) with a bounded preview sent to the model and server journal.
+- **Local environment and retention**: Cold starts read skill frontmatter from the skills directory (default `<dataDir>/skills`, so personal `~/.agents` skills are not shared with chats unless you point it there). Task directories live at `<dataDir>/sessions/<sessionId>` and `<dataDir>/tickets/<ticketId>/attempt-N`. Workers retain these directories, child data, downloaded originals and model-exact journals (including reasoning) indefinitely, even after close, reset, rebind or failure. Protect the entire data directory, monitor free space and include it in backups. Rebinding restores conversation context from the server transcript. Files stay on the original machine. Returning to a worker can move a conflicting environment under `<dataDir>/archives/`. Oversized tool outputs stay in `<taskDir>/.tool-output/` with bounded previews.
+- **Worker extensions** default to `required = false` per MCP server or component. Set `required = true` in its installation table to block startup when it cannot load. Optional failures retry automatically. Check machine logs for local details and the Workers page for partial availability.
 
 Restart the Worker after changing these concurrency or delegation settings. General subagents can run shell commands with the Worker's permissions in the parent directory. Use a dedicated account or container for untrusted workloads. See [session subagents](specs/features/subagents.md).
 
@@ -182,7 +184,7 @@ Validate a server manifest with `cargo run -p meepo-extensions --example inspect
 
 ## Console and HTTP APIs
 
-The console is organised around the current space: **Overview**, **Conversations**, **Tickets**, **Schedules**, **Memory**, **Workers**, and **Settings**, plus platform-level **All spaces** and **All workers**, and **Models** and **Channels** for global admins. A first-run checklist on Overview walks through connecting a worker and a chat. See [`specs/features/console.md`](specs/features/console.md). The examples below use header authentication (`MEEPO_ALLOW_INSECURE_HEADER_AUTH=1`); in the console user menu, set **User** to a name listed in `MEEPO_ADMIN_USER_IDS` to act as an admin.
+The console is organised around the current space: **Overview**, **Conversations**, **Tickets**, **Schedules**, **Memory**, **Workers**, and **Settings**, plus platform-level **All spaces** and **All workers**, and **Models** and **Channels** for global admins. Overview checks the model, Worker readiness and the first successful task. Chat is optional. See [`specs/features/console.md`](specs/features/console.md). The examples below use header authentication (`MEEPO_ALLOW_INSECURE_HEADER_AUTH=1`); in the console user menu, set **User** to a name listed in `MEEPO_ADMIN_USER_IDS` to act as an admin.
 
 ```bash
 # Open a console/API main session

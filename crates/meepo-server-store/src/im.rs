@@ -1,11 +1,13 @@
 //! IM windows: sessions addressed by chat, processed messages, history entries and run cards.
 
+mod inbox;
 use async_trait::async_trait;
 use meepo_core::{DomainError, Run, Session, SessionEvent, SessionKind, StoredEvent, new_id};
 use meepo_server_domain::{
     CardRecord, ChatMessage, ChatTurn, Fallout, HistoryEntry, ImStore, LiveRun, OpenWindow,
     ShareCardUpdate, ShareConfirmation, Turn, TurnCursor, validate_message_text,
 };
+use meepo_server_domain::{InboxEntry, Receipt, WindowStop, window_key};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
@@ -55,63 +57,46 @@ impl ImStore for SqliteStore {
         .await
     }
 
-    async fn inbox_put(
+    async fn inbox_put(&self, channel: &str, event: InboxEntry) -> Result<(), DomainError> {
+        let channel = channel.to_owned();
+        self.write(move |db| {
+            if is_processed(db, &channel, &event.id)? {
+                return Ok(());
+            }
+            let inserted = db.execute(
+                "INSERT INTO inbound_inbox(channel_id,message_id,window,urgent,event,received_at,sent_at,expires_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(channel_id,message_id) DO NOTHING",
+                params![channel, event.id, event.window, event.urgent, event.body.to_string(),
+                        event.received_at, event.sent_at, event.expires_at],
+            )?;
+            if inserted != 0 && !inbox::admissible(db, &channel, &event.id, event.received_at)? {
+                inbox::finish(db, &channel, &event.id, Receipt::Failed("stale"))?;
+            }
+            Ok(())
+        }).await
+    }
+
+    async fn inbox_pending(&self, channel: &str, now: i64) -> Result<Vec<InboxEntry>, DomainError> {
+        let channel = channel.to_owned();
+        self.read(move |db| inbox::pending(db, &channel, now)).await
+    }
+    async fn inbox_done(
         &self,
-        channel_id: &str,
-        message_id: &str,
-        event: &Value,
-        now: i64,
+        channel: &str,
+        id: &str,
+        result: Receipt,
     ) -> Result<(), DomainError> {
-        let (channel_id, message_id) = (channel_id.to_owned(), message_id.to_owned());
-        let event = event.to_string();
-        self.write(move |tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO inbound_inbox (channel_id, message_id, event, received_at) \
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![channel_id, message_id, event, now],
-            )?;
-            Ok(())
-        })
-        .await
+        let (channel, id) = (channel.to_owned(), id.to_owned());
+        self.write(move |db| inbox::finish(db, &channel, &id, result))
+            .await
     }
 
-    async fn inbox_pending(
+    async fn stop_window(
         &self,
-        channel_id: &str,
-        not_before: i64,
-    ) -> Result<Vec<(String, Value)>, DomainError> {
-        let channel_id = channel_id.to_owned();
-        self.write(move |tx| {
-            tx.execute(
-                "DELETE FROM inbound_inbox WHERE channel_id = ?1 AND received_at < ?2",
-                params![channel_id, not_before],
-            )?;
-            let mut statement = tx.prepare(
-                "SELECT message_id, event FROM inbound_inbox WHERE channel_id = ?1 \
-                 ORDER BY received_at, message_id",
-            )?;
-            let rows = statement
-                .query_map(params![channel_id], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows.into_iter()
-                .map(|(id, event)| Ok((id, serde_json::from_str(&event)?)))
-                .collect()
-        })
-        .await
-    }
-
-    async fn inbox_done(&self, channel_id: &str, message_id: &str) -> Result<(), DomainError> {
-        let (channel_id, message_id) = (channel_id.to_owned(), message_id.to_owned());
-        self.write(move |tx| {
-            tx.execute(
-                "DELETE FROM inbound_inbox WHERE channel_id = ?1 AND message_id = ?2",
-                params![channel_id, message_id],
-            )?;
-            Ok(())
-        })
-        .await
+        request: WindowStop,
+        now: i64,
+    ) -> Result<Option<(usize, Fallout)>, DomainError> {
+        self.write(move |db| inbox::stop(db, request, now)).await
     }
 
     async fn find_window(
@@ -194,13 +179,22 @@ impl ImStore for SqliteStore {
         validate_message_text(&message.text)?;
         let (channel_id, session_id) = (channel_id.to_owned(), session_id.to_owned());
         self.write(move |tx| {
-            if !record_processed(tx, &channel_id, &message.message_id, now)? {
+            if !inbox::admissible(tx, &channel_id, &message.message_id, now)?
+                || !record_processed(tx, &channel_id, &message.message_id, now)?
+            {
                 return Ok(None);
             }
             let session = load_session(tx, &session_id)?;
             if session.status == meepo_core::SessionStatus::Closed {
                 return Err(DomainError::Conflict("the session is closed".to_owned()).into());
             }
+            if message.direct.as_ref().is_some_and(|d| d.private) {
+                let allowed = crate::channel::load_channel(tx, &channel_id)?.allowed_open_ids;
+                if !allowed.is_empty() && !allowed.contains(&message.author_id) {
+                    return Err(DomainError::Unauthorized("Window access revoked".into()).into());
+                }
+            }
+            inbox::finish(tx, &channel_id, &message.message_id, Receipt::Handled)?;
             let mut message = message;
             let source = crate::retrieval::inbound(tx, &channel_id, &session, &message, now)?;
             let enqueue =
@@ -221,6 +215,19 @@ impl ImStore for SqliteStore {
                 attachments: message.attachments,
             });
             let (_, run) = enqueue(tx, &session, &turn, now)?;
+            if let Turn::Chat(chat) = &turn {
+                for attachment in &chat.attachments {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO session_attachments VALUES (?1, ?2, ?3, ?4)",
+                        params![
+                            session_id,
+                            attachment.reference(),
+                            run.id,
+                            serde_json::json!(attachment).to_string()
+                        ],
+                    )?;
+                }
+            }
             if let Some(authority) = source {
                 authority.save(tx, &run.id)?;
             } else {
@@ -247,6 +254,14 @@ impl ImStore for SqliteStore {
             if !record_processed(tx, &channel_id, &message_id, now)? {
                 return Ok(None);
             }
+            if !inbox::admissible(tx, &channel_id, &message_id, now)? {
+                return Ok(None);
+            }
+            let session = load_session(tx, &session_id)?;
+            let key = window_key(&session.chat_id, &session.thread_id);
+            if !inbox::advance(tx, &channel_id, &key, Some(&message_id), now)? {
+                return Ok(None);
+            }
             let (old, fallout) = close_session_tx(tx, &session_id, now)?;
             let id = new_id("ses");
             tx.execute(
@@ -265,24 +280,6 @@ impl ImStore for SqliteStore {
                 ],
             )?;
             Ok(Some((load_session(tx, &id)?, fallout)))
-        })
-        .await
-    }
-
-    async fn run_initiators(&self, run_id: &str) -> Result<Vec<String>, DomainError> {
-        let run_id = run_id.to_owned();
-        self.read(move |conn| {
-            let mut statement = conn.prepare(
-                "SELECT DISTINCT json_extract(payload, '$.authorOpenId') FROM session_events \
-                 WHERE type = 'user_message' AND (run_id = ?1 OR run_id IN \
-                   (SELECT id FROM runs WHERE merged_into_run_id = ?1))",
-            )?;
-            let rows = statement.query_map([run_id], |row| row.get::<_, Option<String>>(0))?;
-            Ok(rows
-                .collect::<rusqlite::Result<Vec<_>>>()?
-                .into_iter()
-                .flatten()
-                .collect())
         })
         .await
     }
@@ -416,25 +413,33 @@ impl ImStore for SqliteStore {
                 "DELETE FROM processed_messages WHERE created_at < ?1",
                 [before],
             )?;
+            // Limit raw retention even when a channel cannot reconnect to process expiry.
+            tx.execute(
+                "UPDATE inbound_inbox SET event=NULL, outcome='failed', reason='expired'
+                 WHERE event IS NOT NULL AND expires_at<=? AND NOT EXISTS
+                   (SELECT 1 FROM channels WHERE id=inbound_inbox.channel_id AND connected)",
+                [before.saturating_add(6 * 24 * 3600 * 1000)],
+            )?;
+            tx.execute(
+                "DELETE FROM inbound_inbox WHERE event IS NULL AND expires_at<?",
+                [before],
+            )?;
             Ok(removed as u64)
         })
         .await
     }
 
-    async fn live_runs(&self, channel_id: &str, since: i64) -> Result<Vec<LiveRun>, DomainError> {
+    async fn live_runs(&self, channel_id: &str) -> Result<Vec<LiveRun>, DomainError> {
         let channel_id = channel_id.to_owned();
         self.read(move |conn| {
             let mut statement = conn.prepare(&format!(
                 "SELECT {RUN_COLUMNS} FROM runs \
                  WHERE session_id IN (SELECT id FROM sessions WHERE channel_id = ?1) \
-                   AND created_at >= ?2 \
-                   AND (status IN ('queued', 'dispatched', 'running') \
-                        OR NOT EXISTS (SELECT 1 FROM run_cards c \
-                                       WHERE c.run_id = runs.id AND c.settled = 1)) \
+                   AND delivery='pending' \
                  ORDER BY rowid"
             ))?;
             let runs = statement
-                .query_map(params![channel_id, since], run_from_row)?
+                .query_map(params![channel_id], run_from_row)?
                 .collect::<rusqlite::Result<Vec<Run>>>()?;
             runs.into_iter()
                 .map(|run| {
@@ -558,7 +563,23 @@ impl ImStore for SqliteStore {
 
     async fn save_card(&self, record: CardRecord, now: i64) -> Result<(), DomainError> {
         self.write(move |tx| {
-            crate::retrieval::delivered(tx, &record, now)?;
+            let reason = record.state["deliveryError"].as_str();
+            let delivery = if !record.settled {
+                "pending"
+            } else if reason.is_some() {
+                "failed"
+            } else if record.state["replied"] == true {
+                "delivered"
+            } else {
+                "silent"
+            };
+            if delivery == "delivered" {
+                crate::retrieval::delivered(tx, &record, now)?;
+            }
+            tx.execute(
+                "UPDATE runs SET delivery=?2,delivery_error=?3 WHERE id=?1",
+                params![record.run_id, delivery, reason],
+            )?;
             tx.execute(
                 "INSERT INTO run_cards (run_id, channel_id, settled, state, updated_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5) \

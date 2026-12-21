@@ -54,7 +54,8 @@ struct Running {
 async fn supervise(deps: RuntimeDeps, shutdown: CancellationToken) {
     let mut running: HashMap<String, Running> = HashMap::new();
     let mut scans = interval(deps.rescan_every);
-    let mut count = 0u32;
+    // Let the channel notify users of expired events before the first offline sweep.
+    let mut count = 1u32;
     loop {
         tokio::select! {
             () = shutdown.cancelled() => break,
@@ -198,14 +199,6 @@ async fn run_channel(
         clock.clone(),
     );
     let inbox_task = tokio::spawn(gateway.clone().process_inbox(inbox));
-    let backfill_task = tokio::spawn({
-        let gateway = gateway.clone();
-        async move {
-            // What a previous run accepted comes before what it missed while down.
-            gateway.replay().await;
-            gateway.backfill().await
-        }
-    });
     let streamer = Streamer {
         channel: routing,
         api,
@@ -218,6 +211,6 @@ async fn run_channel(
     stop.cancel();
     platforms.unregister(&channel_id, &platform);
     let _ = streamer_task.await;
-    backfill_task.abort();
+
     inbox_task.abort();
 }

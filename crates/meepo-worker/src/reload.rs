@@ -28,8 +28,8 @@ pub fn settings_of(file: &WorkerFile, thinking_pin: Option<ReasoningEffort>) -> 
     }
 }
 
-/// Keeps `live` in step with the file at `path`, looked at every `poll`, until `shutdown`. A file that does not parse, or
-/// whose servers do not all connect, is reported and the previous settings stay in force.
+/// Retry optional failures without taking healthy tools offline. Invalid settings
+/// and failed required dependencies keep the last accepted snapshot.
 pub async fn watch(
     live: Arc<LiveConfig>,
     path: PathBuf,
@@ -68,7 +68,7 @@ pub async fn watch(
         match live.apply(wanted).await {
             Ok(()) => {
                 tracing::info!("worker configuration reloaded");
-                rejected = None;
+                rejected = (!live.failures().is_empty()).then(|| (text, Instant::now()));
             }
             Err(error) => {
                 tracing::warn!(%error, "worker configuration rejected; keeping the previous settings");
@@ -146,7 +146,7 @@ mod tests {
         // A server that cannot start rejects the whole file, including its other changes.
         std::fs::write(
             &path,
-            "[modelDefaults]\nthinkingLevel = \"max\"\n[mcp.gone]\ncommand = \"/nonexistent/meepo-test\"\n",
+            "[modelDefaults]\nthinkingLevel = \"max\"\n[mcp.gone]\nrequired=true\ncommand = \"/nonexistent/meepo-test\"\n",
         )
         .unwrap();
         tokio::time::sleep(FAST * 5).await;

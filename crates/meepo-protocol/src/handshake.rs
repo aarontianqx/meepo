@@ -112,6 +112,7 @@ pub struct ReadyResult {
 pub struct HeartbeatParams {
     #[serde(default)]
     pub cleanup_warnings: u32,
+    pub extension_failures: std::collections::BTreeMap<String, String>,
     pub active_slots: u32,
     /// Every run this worker is executing; the server renews exactly these leases.
     pub active_run_ids: Vec<String>,

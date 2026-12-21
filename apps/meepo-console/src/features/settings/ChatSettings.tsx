@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 import type { Channel } from '../../api/contract.generated';
 import { useEffect, useState } from 'react';
 
@@ -35,6 +36,7 @@ export function ChatSettings(): React.JSX.Element {
   if (channels.data.length === 0)
     return (
       <div className='card'>
+        <QueryNotice query={channels} label='Channels' />
         <EmptyState
           icon='plug'
           title='No bot is connected to this space'
@@ -50,6 +52,7 @@ export function ChatSettings(): React.JSX.Element {
 
   return (
     <>
+      {channels.data && <QueryNotice query={channels} label='Channels' />}
       <div className='row'>
         <p className='muted' style={{ flex: 1, margin: 0 }}>
           Everyone allowed on the bot can message it privately. To use it in a group, add the bot to

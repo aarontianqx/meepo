@@ -30,9 +30,13 @@ function toLocalInput(ms: number): string {
 
 export function NewScheduleModal({
   sessions,
+  more,
+  load,
   onClose,
 }: {
   sessions: SessionItem[];
+  more: boolean;
+  load: () => void;
   onClose: () => void;
 }): React.JSX.Element {
   const space = useSpace();
@@ -148,6 +152,11 @@ export function NewScheduleModal({
         </Callout>
       ) : (
         <>
+          {more ? (
+            <Button type='button' size='sm' onClick={load}>
+              Load more conversations
+            </Button>
+          ) : null}
           <Field
             label='Conversation'
             hint='The agent wakes up in this conversation; its reply goes to that chat.'

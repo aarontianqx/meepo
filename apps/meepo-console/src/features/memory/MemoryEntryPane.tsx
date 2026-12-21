@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 // Memory entry detail: read, edit with unsaved-draft safety, and explicit conflict recovery.
 
 import type { MemoryEntry, MemoryMetadata } from '../../api/contract.generated';
@@ -184,6 +185,7 @@ function ExistingEntry(props: Props): React.JSX.Element {
 
   return (
     <div className='detail-scroll'>
+      {entry.data && <QueryNotice query={entry} label='Entry' />}
       <div className='detail-head'>
         <a className='back-link only-mobile' href={spaceHref(spaceId, 'memory')}>
           <Icon name='arrowLeft' size={13} /> Notes

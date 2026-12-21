@@ -75,7 +75,7 @@ impl Tool for Operation {
                 vec!["targets"],
             ),
             _ => (
-                "Permanently close an agent, cancel its work and forget its private context. Shared files remain.",
+                "Close an agent permanently and cancel its work. Local journals and shared files remain on this worker.",
                 json!({"agentId":string}),
                 vec!["agentId"],
             ),
@@ -334,11 +334,6 @@ impl Team {
                     slot.data.answers.clear();
                     slot.data.goal.clear();
                     slot.persist(&self.ctx.root)?;
-                    if let Err(e) = std::fs::remove_file(self.journal(id))
-                        && e.kind() != std::io::ErrorKind::NotFound
-                    {
-                        return Err(e.to_string());
-                    }
                     return Ok(json!({"agentId":id,"state":"closed"}));
                 }
             }

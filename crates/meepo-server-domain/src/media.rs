@@ -1,10 +1,7 @@
-//! Attachments of chat messages for the workers whose turns carry them. The platform's credentials
-//! stay on the server: a worker names the attachment, the server fetches it.
-
+//! Resolve references under the live lease without exposing channel credentials.
 use std::sync::Arc;
 
 use meepo_core::{Clock, DomainError};
-use meepo_protocol::dispatch::Attachment;
 
 use crate::platform::{Media, Platforms};
 use crate::ports::WorkerStore;
@@ -15,7 +12,7 @@ pub struct MediaRequest<'a> {
     pub worker_id: &'a str,
     pub run_id: &'a str,
     pub dispatch_epoch: u32,
-    pub attachment: &'a Attachment,
+    pub reference: &'a str,
 }
 
 pub struct MediaService {
@@ -37,8 +34,6 @@ impl MediaService {
         }
     }
 
-    /// Serves an attachment to the worker that holds the run, and only an attachment the run's own turn
-    /// carries: a worker cannot read arbitrary messages through the bot's credentials.
     pub async fn fetch(&self, request: MediaRequest<'_>) -> Result<Media, DomainError> {
         if !self
             .store
@@ -55,19 +50,14 @@ impl MediaService {
                 self.clock.now_ms(),
             )
             .await?;
-        let channel_id = self
+        let (channel_id, attachment) = self
             .store
-            .run_attachment_channel(
-                request.run_id,
-                &request.attachment.message_id,
-                &request.attachment.file_key,
-                request.attachment.kind,
-            )
+            .run_attachment(request.run_id, request.reference)
             .await?
-            .ok_or_else(|| DomainError::NotFound("attachment of this run".to_owned()))?;
+            .ok_or_else(|| DomainError::NotFound("attachment of this session".to_owned()))?;
         self.platforms
             .get(&channel_id)?
-            .read_media(request.attachment)
+            .read_media(&attachment)
             .await
     }
 }

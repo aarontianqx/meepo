@@ -32,6 +32,7 @@ use crate::run_channel::RunChannel;
 
 /// Makes each announced message durable on the server before the loop goes on.
 pub struct ChannelSink {
+    pub interactive: bool,
     pub pending: Option<CanonicalEvent>,
     pub directory: Arc<Mutex<Directory>>,
     pub version: Option<String>,
@@ -43,6 +44,16 @@ pub struct ChannelSink {
 
 #[async_trait]
 impl EventSink for ChannelSink {
+    async fn take_input(&mut self) -> Vec<String> {
+        if !self.interactive {
+            return vec![];
+        }
+        tokio::select! {
+            ()=self.cancel.cancelled()=>vec![],
+            result=self.channel.take_input()=>result.unwrap_or_else(|_|{self.cancel.cancel();vec![]})
+        }
+    }
+
     fn input_recorded(&mut self) {
         self.directory
             .lock()

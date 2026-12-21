@@ -201,10 +201,15 @@ impl FakeFeishu {
 
     /// A press of the stop button.
     pub async fn press_stop(&self, run_id: &str, operator: &str) {
+        self.press_stop_in(run_id, operator, "oc_dm").await;
+    }
+
+    pub async fn press_stop_in(&self, run_id: &str, operator: &str, chat: &str) {
         self.push(
             "card.action.trigger",
             json!({
                 "operator": { "open_id": operator },
+                "context": {"open_chat_id": chat},
                 "action": { "value": { "action": "abort_run", "runId": run_id } },
             }),
         )
@@ -626,7 +631,7 @@ async fn api(State(inner): State<Arc<Inner>>, method: Method, uri: Uri, body: By
                 .reject_update
                 .lock()
                 .unwrap()
-                .take_if(|(target, _)| target == *id);
+                .take_if(|(target, _)| target == *id || target == "*");
             if let Some((_, release)) = reject {
                 release.notified().await;
                 return Json(json!({"code": 500, "msg": "temporarily unavailable"}))

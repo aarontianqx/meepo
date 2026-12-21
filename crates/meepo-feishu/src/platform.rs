@@ -110,7 +110,11 @@ impl ChatPlatform for FeishuPlatform {
             .download_media(attachment, MEDIA_MAX_BYTES)
             .await
             .map_err(unavailable)?;
-        Ok(Media { bytes, mime_type })
+        Ok(Media {
+            bytes,
+            mime_type,
+            file_name: attachment.file_name.clone(),
+        })
     }
 }
 

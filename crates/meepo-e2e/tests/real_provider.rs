@@ -142,6 +142,7 @@ async fn a_turn_calls_a_server_tool_through_a_real_provider_protocol() {
             "ask_user_question",
             "bash",
             "close_agent",
+            "download_attachment",
             "echo",
             "edit",
             "fetch_url",

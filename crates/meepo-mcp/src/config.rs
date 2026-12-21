@@ -20,6 +20,8 @@ pub type McpConfig = BTreeMap<String, ServerConfig>;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServerConfig {
     #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
     pub spaces: Vec<String>,
     #[serde(default)]
     pub exports: Vec<String>,

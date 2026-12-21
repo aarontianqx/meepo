@@ -32,11 +32,10 @@ pub struct PostedCard {
     pub message_id: String,
 }
 
-/// The bytes of an attachment the platform served.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Media {
-    pub bytes: Vec<u8>,
+    pub bytes: futures::stream::BoxStream<'static, Result<Vec<u8>, std::io::Error>>,
     pub mime_type: String,
+    pub file_name: Option<String>,
 }
 
 pub struct Upload {

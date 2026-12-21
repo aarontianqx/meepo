@@ -26,6 +26,7 @@ mod supervisor;
 mod team;
 mod turn_input;
 mod worker_file;
+mod workspace;
 
 pub use config::{ConfigError, WorkerConfig};
 pub use live::{LiveConfig, Settings};

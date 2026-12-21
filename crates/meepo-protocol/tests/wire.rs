@@ -17,9 +17,9 @@ use meepo_protocol::jsonrpc::{
 };
 use meepo_protocol::method::{
     Delta, EventsAppend, Heartbeat, Hello, Notification, PromptPrepare, PromptRecord, Request,
-    RunSteer, SessionCompaction, SessionSnapshot,
+    SessionCompaction, SessionSnapshot, TakeInput,
 };
-use meepo_protocol::notice::RunSteerParams;
+use meepo_protocol::notice::TakeInputParams;
 use meepo_protocol::prompt::{
     MemoryMap, PrepareParams, PrepareResult, PromptSnapshot, RecordParams, ToolSummary,
 };
@@ -109,6 +109,7 @@ mod framing {
         let id = RequestId::Number(3);
         let params = HeartbeatParams {
             cleanup_warnings: 0,
+            extension_failures: Default::default(),
             active_slots: 1,
             active_run_ids: vec!["r1".to_owned()],
         };
@@ -116,7 +117,7 @@ mod framing {
             serde_json::from_str(&encode_request::<Heartbeat>(&id, &params)).unwrap();
         assert_eq!(
             frame,
-            json!({"jsonrpc":"2.0","id":3,"method":"worker.heartbeat","params":{"cleanupWarnings":0,"activeSlots":1,"activeRunIds":["r1"]}})
+            json!({"jsonrpc":"2.0","id":3,"method":"worker.heartbeat","params":{"cleanupWarnings":0,"extensionFailures":{},"activeSlots":1,"activeRunIds":["r1"]}})
         );
         let delta = RunDelta {
             run_id: "r1".to_owned(),
@@ -155,7 +156,7 @@ mod framing {
         assert_eq!(Delta::METHOD, "run.delta");
         assert_eq!(PromptPrepare::METHOD, "prompt.prepare");
         assert_eq!(PromptRecord::METHOD, "prompt.record");
-        assert_eq!(RunSteer::METHOD, "run.steer");
+        assert_eq!(TakeInput::METHOD, "run.takeInput");
         assert_eq!(SessionSnapshot::METHOD, "session.snapshot");
         assert_eq!(SessionCompaction::METHOD, "session.compaction");
     }
@@ -165,14 +166,14 @@ mod golden {
     use super::*;
 
     #[test]
-    fn steer_notice() {
+    fn input_request() {
         assert_wire(
-            &RunSteerParams {
+            &TakeInputParams {
                 run_id: "r".into(),
                 dispatch_epoch: 2,
-                text: "use B".into(),
+                batch_id: "batch".into(),
             },
-            json!({"runId": "r", "dispatchEpoch": 2, "text": "use B"}),
+            json!({"runId": "r", "dispatchEpoch": 2, "batchId":"batch"}),
         );
     }
 
@@ -221,7 +222,7 @@ mod golden {
     #[test]
     fn hello() {
         let params = serde_json::from_value::<HelloParams>(json!({
-            "protocol": {"min": 6, "max": 6}, "workerId": "w1", "hostname": "h", "os": "linux",
+            "protocol": {"min": 7, "max": 7}, "workerId": "w1", "hostname": "h", "os": "linux",
             "arch": "aarch64", "tags": ["gpu"], "capacity": {"maxSlots": 4}, "version": "0.1.0",
             "features": []
         }))
@@ -285,7 +286,8 @@ mod golden {
                 session_id: "s1".to_owned(),
                 session_kind: SessionKind::Main,
                 prompt: "hi".to_owned(),
-                reset_context: false,
+                workspace_epoch: 0,
+                more_queued: false,
                 merged_source_ids: vec![],
                 attachments: vec![],
             },
@@ -422,7 +424,7 @@ mod secrets_and_contract {
             "PromptSnapshot",
             "RecordParams",
             "RunAbortParams",
-            "RunSteerParams",
+            "TakeInputParams",
             "SessionCloseParams",
             "RpcError",
             "ErrorData",

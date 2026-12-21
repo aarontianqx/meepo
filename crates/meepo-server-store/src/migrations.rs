@@ -24,6 +24,13 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0016_cleanup_warnings.sql"),
     include_str!("../migrations/0017_retrieval.sql"),
     include_str!("../migrations/0018_share_cards.sql"),
+    include_str!("../migrations/0019_workspace.sql"),
+    include_str!("../migrations/0020_health.sql"),
+    include_str!("../migrations/0021_attachments.sql"),
+    include_str!("../migrations/0022_steering.sql"),
+    include_str!("../migrations/0023_inbox.sql"),
+    include_str!("../migrations/0024_delivery.sql"),
+    include_str!("../migrations/0025_console.sql"),
 ];
 
 /// Applies every migration the database has not seen, tracked in `PRAGMA user_version`, and
@@ -33,8 +40,12 @@ pub fn migrate(tx: &Transaction) -> Result<(), StoreError> {
     let applied: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(applied as usize) {
         tx.execute_batch(sql)?;
+        if index + 1 == 25 {
+            crate::session::index::seed(tx)?;
+        }
         tx.pragma_update(None, "user_version", index as i64 + 1)?;
     }
+    tx.execute("UPDATE channels SET connected=0 WHERE connected<>0", [])?;
     let dangling: Option<(String, String)> = tx
         .query_row("PRAGMA foreign_key_check", [], |row| {
             Ok((row.get(0)?, row.get(2)?))

@@ -582,44 +582,36 @@ mod run_attachments {
             .unwrap()
             .unwrap();
 
-        let channel = |message: &str, key: &str| {
-            let (run_id, message, key) = (run.id.clone(), message.to_owned(), key.to_owned());
-            let store = &store;
-            async move {
-                store
-                    .run_attachment_channel(
-                        &run_id,
-                        &message,
-                        &key,
-                        meepo_protocol::dispatch::MediaKind::Image,
-                    )
-                    .await
-                    .unwrap()
-            }
+        let mut resource = Attachment {
+            message_id: "om_pic".into(),
+            file_key: "img_1".into(),
+            kind: meepo_protocol::dispatch::MediaKind::Image,
+            file_name: None,
         };
-        assert_eq!(channel("om_pic", "img_1").await.as_deref(), Some(CHANNEL));
+        let id = resource.reference();
+        assert_eq!(
+            store.run_attachment(&run.id, &id).await.unwrap(),
+            Some((CHANNEL.into(), resource.clone()))
+        );
         assert!(
             store
-                .run_attachment_channel(
-                    &run.id,
-                    "om_pic",
-                    "img_1",
-                    meepo_protocol::dispatch::MediaKind::File
-                )
+                .run_attachment("run_other", &id)
                 .await
                 .unwrap()
                 .is_none()
         );
-        assert!(channel("om_pic", "img_other").await.is_none());
-        assert!(channel("om_other", "img_1").await.is_none());
+        resource.kind = meepo_protocol::dispatch::MediaKind::File;
         assert!(
             store
-                .run_attachment_channel(
-                    "run_other",
-                    "om_pic",
-                    "img_1",
-                    meepo_protocol::dispatch::MediaKind::Image
-                )
+                .run_attachment(&run.id, &resource.reference())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        resource.file_key = "other".into();
+        assert!(
+            store
+                .run_attachment(&run.id, &resource.reference())
                 .await
                 .unwrap()
                 .is_none()

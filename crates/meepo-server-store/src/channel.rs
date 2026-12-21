@@ -30,7 +30,7 @@ fn channel_from_row(row: &Row) -> rusqlite::Result<Channel> {
     })
 }
 
-fn load_channel(conn: &Connection, id: &str) -> Result<Channel, StoreError> {
+pub(crate) fn load_channel(conn: &Connection, id: &str) -> Result<Channel, StoreError> {
     conn.query_row(
         &format!("SELECT {CHANNEL_COLUMNS} FROM channels WHERE id = ?1"),
         [id],
@@ -182,6 +182,14 @@ impl ChannelStore for SqliteStore {
             load_channel(tx, &channel_id)?;
             tx.execute(
                 "UPDATE sessions SET channel_id = NULL WHERE channel_id = ?1",
+                [&channel_id],
+            )?;
+            tx.execute(
+                "DELETE FROM inbound_inbox WHERE channel_id=?1",
+                [&channel_id],
+            )?;
+            tx.execute(
+                "DELETE FROM window_fences WHERE channel_id=?1",
                 [&channel_id],
             )?;
             tx.execute("DELETE FROM channels WHERE id = ?1", [&channel_id])?;

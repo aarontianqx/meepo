@@ -107,7 +107,6 @@ async fn a_message_becomes_work_once() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(store.run_initiators(&run.id).await.unwrap(), ["ou_a"]);
 }
 
 #[tokio::test]
@@ -209,10 +208,10 @@ async fn runs_with_unsettled_cards_stay_live_and_cards_round_trip() {
         .unwrap()
         .expect("queued");
 
-    let live = store.live_runs(CHANNEL, 0).await.unwrap();
+    let live = store.live_runs(CHANNEL).await.unwrap();
     assert_eq!(live.len(), 1);
     assert_eq!(live[0].run.id, run.id);
-    assert!(store.live_runs("chn_other", 0).await.unwrap().is_empty());
+    assert!(store.live_runs("chn_other").await.unwrap().is_empty());
 
     let record = CardRecord {
         run_id: run.id.clone(),
@@ -238,49 +237,51 @@ async fn processed_records_are_forgotten_after_their_retention() {
 }
 
 #[tokio::test]
-async fn the_inbox_keeps_events_in_order_until_they_are_done() {
+async fn the_inbox_orders_windows_retries_and_preserves_the_first_deadline() {
+    use meepo_server_domain::{InboxEntry, Receipt};
     let (store, _space, _dir) = open().await;
-    store
-        .inbox_put(CHANNEL, "om_2", &json!({"n": 2}), 20)
-        .await
-        .unwrap();
-    store
-        .inbox_put(CHANNEL, "om_1", &json!({"n": 1}), 10)
-        .await
-        .unwrap();
-    // A repeated id keeps the first copy; another channel's events are not ours.
-    store
-        .inbox_put(CHANNEL, "om_1", &json!({"n": 99}), 30)
-        .await
-        .unwrap();
-    store
-        .inbox_put("chn_other", "om_x", &json!({}), 10)
-        .await
-        .unwrap();
-
-    let pending = store.inbox_pending(CHANNEL, 0).await.unwrap();
-    assert_eq!(
-        pending,
-        [
-            ("om_1".to_owned(), json!({"n": 1})),
-            ("om_2".to_owned(), json!({"n": 2}))
-        ]
-    );
-
-    store.inbox_done(CHANNEL, "om_1").await.unwrap();
-    let ids = |pending: Vec<(String, serde_json::Value)>| {
-        pending.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    let item = |id: &str, window: &str, time| InboxEntry {
+        id: id.into(),
+        window: window.into(),
+        urgent: false,
+        body: json!({"n":time}),
+        received_at: time,
+        sent_at: time,
+        expires_at: time + 80,
+        attempts: 0,
     };
+    for event in [
+        item("a", "x", 10),
+        item("b", "x", 20),
+        item("c", "y", 22),
+        item("a", "x", 40),
+    ] {
+        store.inbox_put(CHANNEL, event).await.unwrap();
+    }
     assert_eq!(
-        ids(store.inbox_pending(CHANNEL, 0).await.unwrap()),
-        ["om_2"]
+        store.inbox_pending(CHANNEL, 40).await.unwrap(),
+        [item("a", "x", 10), item("c", "y", 22)]
     );
-
-    // Events received before the cut-off are dropped, not returned.
-    assert!(store.inbox_pending(CHANNEL, 21).await.unwrap().is_empty());
-    assert!(store.inbox_pending(CHANNEL, 0).await.unwrap().is_empty());
+    store
+        .inbox_done(CHANNEL, "a", Receipt::Retry("platform", 120))
+        .await
+        .unwrap();
     assert_eq!(
-        ids(store.inbox_pending("chn_other", 0).await.unwrap()),
-        ["om_x"]
+        store.inbox_pending(CHANNEL, 60).await.unwrap(),
+        [item("c", "y", 22)]
     );
+    assert_eq!(
+        store.inbox_pending(CHANNEL, 90).await.unwrap()[0].attempts,
+        1
+    );
+    store
+        .inbox_done(CHANNEL, "a", Receipt::Failed("expired"))
+        .await
+        .unwrap();
+    store.inbox_put(CHANNEL, item("a", "x", 100)).await.unwrap();
+    assert_eq!(
+        store.inbox_pending(CHANNEL, 100).await.unwrap(),
+        [item("b", "x", 20), item("c", "y", 22)]
+    );
+    assert!(store.inbox_pending("other", 100).await.unwrap().is_empty());
 }

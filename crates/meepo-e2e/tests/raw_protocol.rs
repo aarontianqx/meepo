@@ -109,7 +109,7 @@ mod handshake {
         let mut worker = RawWorker::open(stack.addr(), Some("not-a-token"))
             .await
             .unwrap();
-        let failure = worker.hello(WORKER, (6, 6)).await.unwrap_err();
+        let failure = worker.hello(WORKER, (7, 7)).await.unwrap_err();
         assert_eq!(failure.reason, "unauthorized");
     }
 
@@ -149,7 +149,7 @@ mod handshake {
         let mut worker = RawWorker::open(stack.addr(), Some(&space.token))
             .await
             .unwrap();
-        worker.hello(WORKER, (6, 6)).await.unwrap();
+        worker.hello(WORKER, (7, 7)).await.unwrap();
         worker
             .call(
                 "run.reconcile",
@@ -387,7 +387,7 @@ mod reconcile {
         let mut worker = RawWorker::open(s.stack.addr(), Some(&s.space.token))
             .await
             .unwrap();
-        worker.hello(WORKER, (6, 6)).await.unwrap();
+        worker.hello(WORKER, (7, 7)).await.unwrap();
         let verdict = worker
             .call(
                 "run.reconcile",

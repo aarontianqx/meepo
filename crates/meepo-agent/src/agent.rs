@@ -87,6 +87,9 @@ pub enum AgentEvent {
 /// the next step until it returns, which is how a caller makes events durable before work goes on.
 #[async_trait]
 pub trait EventSink: Send {
+    async fn take_input(&mut self) -> Vec<String> {
+        vec![]
+    }
     fn input_recorded(&mut self) {}
     fn steer_recorded(&mut self) {}
     async fn emit(&mut self, event: AgentEvent);
@@ -129,6 +132,7 @@ pub struct Agent {
     journal: Journal,
     messages: Vec<Message>,
     context_window_tokens: u64,
+    effective_window: u64,
     steer: mpsc::UnboundedReceiver<String>,
     final_answer: Option<String>,
     /// Indices of the current goal and steering, distinct from tool pictures.
@@ -193,6 +197,7 @@ impl Agent {
             journal,
             messages,
             context_window_tokens,
+            effective_window: context_window_tokens,
             steer,
             final_answer: None,
             pinned: Vec::new(),
@@ -266,7 +271,17 @@ impl Agent {
         }
         sink.input_recorded();
         let mut replan = false;
+        let mut pending = Vec::new();
         loop {
+            if pending.is_empty() {
+                pending = sink.take_input().await;
+            }
+            for text in pending.drain(..) {
+                if let Err(error) = self.pin(Message::user_text(&text)) {
+                    return journal_failure(error);
+                }
+                sink.steer_recorded();
+            }
             while let Ok(steering) = self.steer.try_recv() {
                 if let Err(error) = self.pin(Message::user_text(&steering)) {
                     return journal_failure(error);
@@ -308,6 +323,17 @@ impl Agent {
                 .map(|(id, name, args)| (id.to_owned(), name.to_owned(), args.clone()))
                 .collect();
             let input = usage.input + usage.cache_read + usage.cache_write;
+            tracing::debug!(
+                estimated,
+                input,
+                error = input as i64 - estimated as i64,
+                effective_window = self.effective_window,
+                "model input budget"
+            );
+            if input > 0 && input <= estimated {
+                self.effective_window = (self.effective_window + self.context_window_tokens / 20)
+                    .min(self.context_window_tokens);
+            }
             self.reported = (stop == Stop::End && input > 0).then(|| Reported {
                 tokens: input + usage.output,
                 messages: self.messages.len() + 1,
@@ -342,7 +368,11 @@ impl Agent {
             // Continuing depends only on the presence of tool calls, never on a stop reason.
             if calls.is_empty() {
                 // A steer that arrived during the final response still belongs to this turn.
-                if self.steer.is_empty() {
+                pending = sink.take_input().await;
+                if cancel.is_cancelled() {
+                    return Outcome::Cancelled;
+                }
+                if self.steer.is_empty() && pending.is_empty() {
                     return Outcome::Completed;
                 }
                 continue;

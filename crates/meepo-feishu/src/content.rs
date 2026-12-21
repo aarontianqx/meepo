@@ -48,7 +48,13 @@ pub struct Mention {
 
 /// `card.action.trigger` (wire input).
 #[derive(Debug, Clone, Deserialize)]
+pub struct CardContext {
+    pub open_chat_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct CardActionEvent {
+    pub context: Option<CardContext>,
     pub operator: Option<SenderId>,
     pub action: Option<CardAction>,
 }

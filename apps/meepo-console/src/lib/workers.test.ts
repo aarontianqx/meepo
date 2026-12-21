@@ -25,6 +25,7 @@ function worker(overrides: Partial<WorkerNode>): WorkerNode {
     maxSlots: 1,
     activeSlots: 0,
     cleanupWarnings: 0,
+    extensionFailures: {},
     status: 'online',
     lastHeartbeatAt: NOW,
     version: '1',

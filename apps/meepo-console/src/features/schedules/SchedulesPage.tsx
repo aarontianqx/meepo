@@ -1,8 +1,10 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 // Schedules: recurring or one-off automation that creates tickets or resumes conversations.
 
 import type { ScheduleItem } from '../../api/contract.generated';
 import { useEffect, useState } from 'react';
 
+import { useSessions } from '../conversations/useSessions';
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { invalidate, useQuery } from '../../api/query';
@@ -34,9 +36,7 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
   const schedules = useQuery(keys.schedules(space.id), () => api.listSchedules(space.id), {
     interval: 10_000,
   });
-  const sessions = useQuery(keys.sessions(space.id), () => api.listSessions(space.id), {
-    interval: 15_000,
-  });
+  const sessions = useSessions(space.id, { closed: false, source: 'all', search: '' });
   const [creating, setCreating] = useState(Boolean(query.get('new')));
 
   useEffect(() => {
@@ -69,7 +69,7 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
   };
 
   const sessionTitle = (id: string): string => {
-    const found = sessions.data?.find((s) => s.id === id);
+    const found = sessions.rows.find((s) => s.id === id);
     return found ? sessionName(found) : 'a conversation';
   };
 
@@ -147,6 +147,7 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
         }
       />
       <Page>
+        {schedules.data && <QueryNotice query={schedules} label='Schedules' />}
         {schedules.error && !schedules.data ? (
           <ErrorState message={schedules.error} onRetry={() => void schedules.refresh()} />
         ) : !schedules.data ? (
@@ -186,7 +187,9 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
       {creating ? (
         <NewScheduleModal
           onClose={() => setCreating(false)}
-          sessions={(sessions.data ?? []).filter((s) => s.status !== 'closed')}
+          sessions={sessions.rows}
+          more={!!sessions.more}
+          load={() => void sessions.load()}
         />
       ) : null}
     </div>

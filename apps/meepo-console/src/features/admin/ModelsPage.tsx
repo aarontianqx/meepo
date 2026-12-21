@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 // Platform admin: providers (endpoint + key, stored once) and the models they host.
 
 import {
@@ -69,6 +70,8 @@ export function ModelsPage(): React.JSX.Element {
         }
       />
       <Page>
+        {models.data && <QueryNotice query={models} label='Models' />}
+        {providers.data && <QueryNotice query={providers} label='Providers' />}
         {error && !loaded ? (
           <ErrorState message={error} onRetry={retry} />
         ) : !loaded ? (

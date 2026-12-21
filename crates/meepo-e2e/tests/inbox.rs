@@ -15,8 +15,8 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 fn leave_in_inbox(db: &Path, channel_id: &str, message_id: &str, event: &str, received_at: i64) {
     let conn = rusqlite::Connection::open(db).unwrap();
     conn.execute(
-        "INSERT INTO inbound_inbox (channel_id, message_id, event, received_at) \
-         VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO inbound_inbox (channel_id, message_id, event, received_at,window,urgent,sent_at,expires_at) \
+         VALUES (?1, ?2, ?3, ?4,?2,0,?4,?4+86400000)",
         rusqlite::params![channel_id, message_id, event, received_at],
     )
     .unwrap();
@@ -24,8 +24,12 @@ fn leave_in_inbox(db: &Path, channel_id: &str, message_id: &str, event: &str, re
 
 fn inbox_rows(db: &Path) -> i64 {
     let conn = rusqlite::Connection::open(db).unwrap();
-    conn.query_row("SELECT COUNT(*) FROM inbound_inbox", [], |row| row.get(0))
-        .unwrap()
+    conn.query_row(
+        "SELECT COUNT(*) FROM inbound_inbox WHERE event IS NOT NULL",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
 }
 
 async fn channel_id(chat: &Chat) -> String {
@@ -94,11 +98,12 @@ async fn an_event_too_old_to_replay_is_dropped() {
     stack
         .restart_after(|db| assert_eq!(inbox_rows(db), 0))
         .await;
-    assert!(feishu.cards().is_empty(), "nothing was answered");
+    assert!(feishu.cards().is_empty());
+    assert!(feishu.reply_texts().iter().any(|t| t.contains("过期")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_message_handled_live_leaves_nothing_behind() {
+async fn a_message_handled_live_leaves_no_body() {
     let Chat {
         stack,
         feishu,

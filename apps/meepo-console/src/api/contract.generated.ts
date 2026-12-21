@@ -460,6 +460,8 @@ export interface RunView {
   attempt: number;
   completedAt?: number | null;
   createdAt: number;
+  delivery?: string | null;
+  deliveryError?: string | null;
   dispatchEpoch: number;
   id: string;
   /**
@@ -630,6 +632,7 @@ export interface SessionItem {
   chatId: string;
   chatLabel?: string | null;
   createdAt: number;
+  held: number;
   id: string;
   kind: SessionKind;
   lastActiveAt: number;
@@ -637,6 +640,9 @@ export interface SessionItem {
    * The "processing" card that spawned a thread, until the first run streams into it.
    */
   prewarmCardId?: string | null;
+  queued: number;
+  revision: number;
+  schedules: number;
   spaceId: string;
   status: SessionStatus;
   threadId: string;
@@ -644,6 +650,13 @@ export interface SessionItem {
    * The opening message collapsed to one line.
    */
   title?: string | null;
+}
+export interface SessionPage {
+  closed: number;
+  items: SessionItem[];
+  more: boolean;
+  open: number;
+  revision: number;
 }
 /**
  * One user's place in one space.
@@ -666,6 +679,24 @@ export interface SpaceModel {
    * `low`, `high` or `max`; used only when the model supports it.
    */
   thinkingLevel?: string | null;
+}
+export interface SpaceOverview {
+  active: number;
+  channels: number;
+  connected: number;
+  failedDelivery: number;
+  failedInbox: number;
+  firstSuccess: boolean;
+  lastFailure: string | null;
+  mainHeld: number;
+  mainQueued: number;
+  mainSessions: number;
+  modelReady: boolean;
+  nextRetry: number | null;
+  open: number;
+  pendingDelivery: number;
+  pendingInbox: number;
+  recent: SessionItem[];
 }
 /**
  * Changes to a space's settings; `None` leaves a setting as it is. An empty `description`,
@@ -787,6 +818,8 @@ export interface TicketAttempt {
   attempt: number;
   completedAt?: number | null;
   createdAt: number;
+  delivery?: string | null;
+  deliveryError?: string | null;
   dispatchEpoch: number;
   events: SessionEvent[];
   id: string;
@@ -814,6 +847,9 @@ export interface TransferOwnerResponse {
 export interface WorkerNode {
   activeSlots: number;
   cleanupWarnings: number;
+  extensionFailures: {
+    [k: string]: string;
+  };
   hostname: string;
   id: string;
   lastHeartbeatAt: number;

@@ -233,6 +233,18 @@ mod authentication {
 }
 
 mod claiming {
+    async fn dispatch(f: &Fixture, now: i64) -> meepo_protocol::dispatch::DispatchTarget {
+        let mut claims = f.store.claim_runs("w1", LEASE, now).await.unwrap();
+        assert_eq!(claims.len(), 1);
+        let request = meepo_server_domain::build_dispatch(claims.remove(0), vec![], now).unwrap();
+        f.store
+            .finalize_dispatch(request, now)
+            .await
+            .unwrap()
+            .unwrap()
+            .target
+    }
+
     use super::*;
 
     #[tokio::test]
@@ -347,13 +359,11 @@ mod claiming {
             )
             .await
             .unwrap();
-        let channel = || {
-            f.store
-                .run_attachment_channel(&first.id, "om_file", "key", MediaKind::File)
-        };
+        let reference = attachment.reference();
+        let channel = || f.store.run_attachment(&first.id, &reference);
         assert!(channel().await.unwrap().is_none());
-        claim_one(&f, "w1", 3).await;
-        assert_eq!(channel().await.unwrap().as_deref(), Some("ch"));
+        dispatch(&f, 3).await;
+        assert_eq!(channel().await.unwrap().unwrap().0, "ch");
         f.store
             .release_rejected("w1", &first.id, 1, RejectReason::Draining, 4)
             .await
@@ -365,6 +375,68 @@ mod claiming {
     }
 
     #[tokio::test]
+    async fn escaped_bytes_limit_merging_without_skipping_the_head() {
+        use meepo_protocol::dispatch::DispatchTarget;
+        let f = fixture(true).await;
+        enroll(&f, "w1", 1).await;
+        let escaped = "\u{0001}".repeat(100_000);
+        post(&f, &escaped, 1).await;
+        post(&f, "fits", 2).await;
+        let large = post(&f, &escaped, 3).await;
+        let small = post(&f, "wait", 4).await;
+        let DispatchTarget::Turn {
+            merged_source_ids,
+            more_queued,
+            prompt,
+            ..
+        } = dispatch(&f, 5).await
+        else {
+            panic!()
+        };
+        assert!(more_queued && prompt.ends_with("fits"));
+        assert_eq!(merged_source_ids.len(), 2);
+        for id in [large.id, small.id] {
+            assert_eq!(
+                f.store.get_run(&id).await.unwrap().status,
+                RunStatus::Queued
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_input_batch_replays_only_its_own_sources() {
+        use meepo_protocol::notice::TakeInputParams;
+        let f = fixture(true).await;
+        enroll(&f, "w1", 1).await;
+        let first = post(&f, "start", 1).await;
+        dispatch(&f, 2).await;
+        f.store
+            .append_events("w1", &first.id, 1, vec![started("w1")], 3)
+            .await
+            .unwrap();
+        let pull = |batch: &str| {
+            f.store.take_input(
+                "w1",
+                TakeInputParams {
+                    run_id: first.id.clone(),
+                    dispatch_epoch: 1,
+                    batch_id: batch.into(),
+                },
+                10,
+            )
+        };
+        post(&f, "correction", 4).await;
+        let batch = pull("a").await.unwrap();
+        assert_eq!(batch.len(), 1);
+        post(&f, "more", 5).await;
+        assert_eq!(pull("a").await.unwrap(), batch);
+        let later = pull("b").await.unwrap();
+        assert_eq!(later.len(), 1);
+        assert!(later[0].contains("more"));
+        assert!(pull("c").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn queued_turns_are_answered_together_by_the_oldest_of_them() {
         let f = fixture(true).await;
         enroll(&f, "w1", 4).await;
@@ -372,17 +444,21 @@ mod claiming {
         let second = post(&f, "two", 2).await;
         let third = post(&f, "three", 3).await;
 
-        let claimed = f.store.claim_runs("w1", LEASE, 4).await.unwrap();
-        assert_eq!(claimed.len(), 1);
-        let survivor = &claimed[0].run;
-        assert_eq!(survivor.id, first.id);
+        let meepo_protocol::dispatch::DispatchTarget::Turn {
+            prompt,
+            merged_source_ids,
+            ..
+        } = dispatch(&f, 4).await
+        else {
+            panic!()
+        };
         assert!(
-            survivor.prompt.starts_with("[queued message 1]") && survivor.prompt.contains("two"),
-            "{}",
-            survivor.prompt
+            prompt.starts_with("[queued message 1]")
+                && prompt.contains("two")
+                && prompt.ends_with("three"),
+            "{prompt}"
         );
-        assert!(survivor.prompt.ends_with("three"), "{}", survivor.prompt);
-        let sources = &claimed[0].turn.as_ref().unwrap().merged_source_ids;
+        let sources = &merged_source_ids;
         assert_eq!(
             sources,
             &[first.id.clone(), second.id.clone(), third.id.clone()]
@@ -402,7 +478,7 @@ mod claiming {
     }
 
     #[tokio::test]
-    async fn queued_messages_from_distinct_senders_have_separate_stop_authority() {
+    async fn distinct_senders_never_share_a_dispatch_or_input_batch() {
         let f = fixture(true).await;
         enroll(&f, "w1", 4).await;
         let from = |author: &str, text: &str| Turn::User {
@@ -420,11 +496,36 @@ mod claiming {
             .post_turn(&f.session_id, from("u2", "two"), 2)
             .await
             .unwrap();
-        assert_eq!(f.store.run_initiators(&second.id).await.unwrap(), ["u2"]);
-
-        f.store.claim_runs("w1", LEASE, 3).await.unwrap();
-        assert_eq!(f.store.run_initiators(&first.id).await.unwrap(), ["u1"]);
-        assert_eq!(f.store.run_initiators(&second.id).await.unwrap(), ["u2"]);
+        let meepo_protocol::dispatch::DispatchTarget::Turn {
+            more_queued,
+            merged_source_ids,
+            ..
+        } = dispatch(&f, 3).await
+        else {
+            panic!()
+        };
+        assert!(more_queued);
+        assert_eq!(merged_source_ids, std::slice::from_ref(&first.id));
+        assert_eq!(
+            f.store.get_run(&second.id).await.unwrap().status,
+            RunStatus::Queued
+        );
+        f.store
+            .append_events("w1", &first.id, 1, vec![started("w1")], 4)
+            .await
+            .unwrap();
+        let request = meepo_protocol::notice::TakeInputParams {
+            run_id: first.id,
+            dispatch_epoch: 1,
+            batch_id: "one".into(),
+        };
+        assert!(
+            f.store
+                .take_input("w1", request, 5)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -612,7 +713,14 @@ mod leases_and_reconcile {
         let run = post(&f, "hi", 1).await;
         claim_one(&f, "w1", 2).await;
         f.store
-            .heartbeat("w1", 1, 0, std::slice::from_ref(&run.id), LEASE, 30_000)
+            .heartbeat(
+                "w1",
+                1,
+                Default::default(),
+                std::slice::from_ref(&run.id),
+                LEASE,
+                30_000,
+            )
             .await
             .unwrap();
         assert!(f.store.expire_leases(2 + LEASE).await.unwrap().is_empty());
@@ -1137,7 +1245,14 @@ async fn dispatch_deadline_survives_replay_heartbeats_and_reconcile() {
                 .unwrap();
             assert_eq!(ack.remaining_ms, limit.map(|_| (2300 - now) as u64));
             f.store
-                .heartbeat("w1", 1, 0, std::slice::from_ref(&id), LEASE, now)
+                .heartbeat(
+                    "w1",
+                    1,
+                    Default::default(),
+                    std::slice::from_ref(&id),
+                    LEASE,
+                    now,
+                )
                 .await
                 .unwrap();
         }
@@ -1167,7 +1282,14 @@ async fn dispatch_deadline_survives_replay_heartbeats_and_reconcile() {
         } else {
             for now in (30000..=7_230_000).step_by(30000) {
                 f.store
-                    .heartbeat("w1", 1, 0, std::slice::from_ref(&id), LEASE, now)
+                    .heartbeat(
+                        "w1",
+                        1,
+                        Default::default(),
+                        std::slice::from_ref(&id),
+                        LEASE,
+                        now,
+                    )
                     .await
                     .unwrap();
             }
@@ -1180,7 +1302,7 @@ async fn dispatch_deadline_survives_replay_heartbeats_and_reconcile() {
 }
 
 #[tokio::test]
-async fn offline_cleanup_needs_proof_and_stop_cannot_mask_expiry() {
+async fn retiring_offline_pins_needs_proof_and_stop_cannot_mask_expiry() {
     let mut f = fixture(true).await;
     f.store = f.store.with_timeouts(Some(2), 7200);
     enroll(&f, "w1", 1).await;

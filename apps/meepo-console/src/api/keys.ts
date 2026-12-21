@@ -7,6 +7,7 @@ export const keys = {
   tickets: (spaceId: string) => `tickets:${spaceId}`,
   ticket: (id: string) => `ticket:${id}`,
   ticketRuns: (id: string) => `ticket-runs:${id}`,
+  overview: (spaceId: string) => `overview:${spaceId}`,
   sessions: (spaceId: string) => `sessions:${spaceId}`,
   session: (id: string) => `session:${id}`,
   runActivity: (id: string) => `run-activity:${id}`,

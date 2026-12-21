@@ -9,7 +9,8 @@ use meepo_protocol::{limits::MIN_CONTEXT_WINDOW, reasoning::REASONING_EFFORTS};
 use meepo_server_domain::{
     Channel, ChannelInput, ChannelPatch, IssuedEnrollment, MEMORY_MAX_ENTRIES, Me, MemoryWindow,
     MemoryWriteInput, ModelChoice, ModelInput, ModelOption, NewSpace, NewTicket, PostedTurn,
-    ProviderInput, ProviderView, SessionItem, SpaceUpdate, SpaceUsage, SpaceView, TicketAttempt,
+    ProviderInput, ProviderView, SessionItem, SessionPage, SpaceOverview, SpaceUpdate, SpaceUsage,
+    SpaceView, TicketAttempt,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Value, json};
@@ -51,6 +52,8 @@ pub fn console_contract() -> Value {
         IssuedEnrollment,
         Session,
         SessionItem,
+        SessionPage,
+        SpaceOverview,
         SessionEvent,
         super::sessions::RunActivity,
         RunView,

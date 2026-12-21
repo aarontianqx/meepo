@@ -2,7 +2,8 @@
 //! messages submitted to the model, including reasoning the server transcript omits.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+mod checkpoint;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,8 @@ enum Entry {
     },
 
     Compaction {
+        #[serde(default)]
+        anchor: String,
         prefix: Vec<Message>,
         degraded: bool,
         kept: usize,
@@ -63,6 +66,7 @@ pub struct Journal {
     pub(crate) reported: Option<Reported>,
     pub(crate) degraded: bool,
     file: Option<File>,
+    path: std::path::PathBuf,
     entries: usize,
 }
 
@@ -72,6 +76,7 @@ impl Journal {
             reported: None,
             degraded: false,
             file: None,
+            path: Default::default(),
             entries: 0,
         }
     }
@@ -100,11 +105,18 @@ impl Journal {
         let tmp = path.with_extension("rebuilding");
         File::create(&tmp)?;
         let (mut journal, _) = Self::open(&tmp)?;
-        journal.append_compaction(messages, 0, degraded)?;
+        journal.append_compaction(messages, &[], degraded)?;
         if let Some(file) = &journal.file {
             file.sync_all()?;
         }
         drop(journal);
+        // A different journal version may still contain the only copy of local work.
+        if path.try_exists()? {
+            std::fs::rename(
+                path,
+                path.with_extension(format!("{}.archived", uuid::Uuid::new_v4())),
+            )?;
+        }
         std::fs::rename(tmp, path)?;
         Ok(())
     }
@@ -120,28 +132,27 @@ impl Journal {
             .read(true)
             .append(true)
             .open(path)?;
-        let mut content = Vec::new();
-        file.read_to_end(&mut content)?;
-
-        let complete = content
-            .iter()
-            .rposition(|b| *b == b'\n')
-            .map_or(0, |last| last + 1);
-        if complete < content.len() {
-            tracing::warn!(path = %path.display(), "dropping a torn last journal line");
-            file.set_len(complete as u64)?;
-        }
-
-        let mut messages = Vec::new();
-        let mut entries = 0;
+        let saved = checkpoint::load(&file, path);
+        let (mut messages, mut entries, mut degraded, mut offset) = saved.unwrap_or_default();
+        file.seek(SeekFrom::Start(offset))?;
+        let mut reader = BufReader::new(&file);
         let mut reported = None;
-        let mut degraded = false;
-        for (index, line) in content[..complete]
-            .split_inclusive(|b| *b == b'\n')
-            .enumerate()
-        {
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            if reader.read_until(b'\n', &mut line)? == 0 {
+                break;
+            }
+            if line.last() != Some(&b'\n') {
+                tracing::warn!("dropping a torn last journal line");
+                file.set_len(offset)?;
+                break;
+            }
+            let index = entries;
+            let start = offset;
+            offset += line.len() as u64;
             let parsed: Line =
-                serde_json::from_slice(line).map_err(|source| JournalError::Corrupt {
+                serde_json::from_slice(&line).map_err(|source| JournalError::Corrupt {
                     line: index + 1,
                     source,
                 })?;
@@ -167,6 +178,7 @@ impl Journal {
                     messages.push(message);
                 }
                 Entry::Compaction {
+                    anchor,
                     mut prefix,
                     kept,
                     degraded: lost,
@@ -178,6 +190,9 @@ impl Journal {
                     messages = prefix;
                     reported = None;
                     degraded |= lost;
+                    if !anchor.is_empty() && start > 0 {
+                        checkpoint::save(path, &messages, entries + 1, degraded, start, &line);
+                    }
                 }
             }
             entries += 1;
@@ -185,6 +200,7 @@ impl Journal {
         Ok((
             Journal {
                 file: Some(file),
+                path: path.to_owned(),
                 entries,
                 reported,
                 degraded,
@@ -209,41 +225,142 @@ impl Journal {
         message: &Message,
         reported: Option<Reported>,
     ) -> Result<(), JournalError> {
-        self.append(Entry::Message {
-            message: message.clone(),
-            reported,
-        })
+        self.append(
+            None,
+            Entry::Message {
+                message: message.clone(),
+                reported,
+            },
+        )
     }
 
     pub(crate) fn append_compaction(
         &mut self,
         prefix: Vec<Message>,
-        kept: usize,
+        tail: &[Message],
         degraded: bool,
     ) -> Result<(), JournalError> {
-        self.append(Entry::Compaction {
-            prefix,
-            kept,
-            degraded,
-        })?;
+        self.append(
+            Some(tail),
+            Entry::Compaction {
+                anchor: uuid::Uuid::new_v4().to_string(),
+                prefix,
+                kept: tail.len(),
+                degraded,
+            },
+        )?;
         self.degraded |= degraded;
         Ok(())
     }
 
-    fn append(&mut self, entry: Entry) -> Result<(), JournalError> {
+    fn append(&mut self, tail: Option<&[Message]>, entry: Entry) -> Result<(), JournalError> {
         let Some(file) = &mut self.file else {
             self.entries += 1;
             return Ok(());
         };
-        let mut line = serde_json::to_string(&Line {
+        let record = Line {
             v: FORMAT_VERSION,
             entry,
-        })
-        .map_err(JournalError::Encode)?;
+        };
+        let mut line = serde_json::to_string(&record).map_err(JournalError::Encode)?;
         line.push('\n');
         // One write call keeps the window for a torn line as small as the OS allows.
         file.write_all(line.as_bytes())?;
         self.entries += 1;
+        if self.entries > 1
+            && let Some(tail) = tail
+            && let Entry::Compaction {
+                mut prefix,
+                degraded,
+                ..
+            } = record.entry
+            && let Ok(end) = file.stream_position()
+        {
+            prefix.extend_from_slice(tail);
+            checkpoint::save(
+                &self.path,
+                &prefix,
+                self.entries,
+                self.degraded || degraded,
+                end - line.len() as u64,
+                line.as_bytes(),
+            );
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn checkpoints_reject_other_histories_and_rebuild_after_interruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let create = |name: &str| {
+            let path = dir.path().join(name);
+            let (mut log, _) = Journal::open(&path).unwrap();
+            for _ in 0..100 {
+                log.append_message(&Message::user_text("history")).unwrap();
+            }
+            let tail = Message::user_text(name);
+            log.append_message(&tail).unwrap();
+            for degraded in [true, false] {
+                log.append_compaction(
+                    vec![Message::user_text("summary")],
+                    std::slice::from_ref(&tail),
+                    degraded,
+                )
+                .unwrap();
+            }
+            log.append_response(
+                &Message::user_text("increment"),
+                Some(Reported {
+                    messages: 3,
+                    tokens: 50,
+                    identity: "model".into(),
+                }),
+            )
+            .unwrap();
+            path
+        };
+        let path = create("one");
+        let cache = path.with_extension("checkpoint");
+        let other = create("two").with_extension("checkpoint");
+        let check = || {
+            let (log, msgs) = Journal::open(&path).unwrap();
+            assert!(log.degraded);
+            assert_eq!(log.entries, 104);
+            assert_eq!(log.reported.unwrap().tokens, 50);
+            assert_eq!(
+                msgs,
+                ["summary", "one", "increment"].map(Message::user_text)
+            );
+            assert!(checkpoint::load(log.file.as_ref().unwrap(), &path).is_some());
+        };
+        check();
+        for invalid in [fs::read(other).unwrap(), vec![0; 100]] {
+            fs::write(&cache, invalid).unwrap();
+            assert!(checkpoint::load(&File::open(&path).unwrap(), &path).is_none());
+            check();
+        }
+        fs::remove_file(&cache).unwrap();
+        check();
+        let len = fs::metadata(&path).unwrap().len();
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"torn")
+            .unwrap();
+        check();
+        assert_eq!(fs::metadata(&path).unwrap().len(), len);
+        fs::create_dir(path.with_extension("checkpoint.tmp")).unwrap();
+        fs::remove_file(&cache).unwrap();
+        let (log, msgs) = Journal::open(&path).unwrap();
+        assert!(log.degraded && !cache.exists());
+        assert_eq!(msgs.len(), 3);
     }
 }

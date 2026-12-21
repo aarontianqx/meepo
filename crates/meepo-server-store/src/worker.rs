@@ -35,7 +35,6 @@ fn turn_brief(
     conn: &Connection,
     run_id: &str,
     session_id: &Option<String>,
-    target_worker_id: &str,
 ) -> Result<TurnBrief, StoreError> {
     let Some(session_id) = session_id else {
         return Ok(TurnBrief {
@@ -43,7 +42,7 @@ fn turn_brief(
             source: DispatchSource::System,
             attachments: vec![],
             merged_source_ids: vec![],
-            reset_context: false,
+            workspace_epoch: 0,
         });
     };
     let session = load_session(conn, session_id)?;
@@ -66,26 +65,17 @@ fn turn_brief(
         attachments.extend(attachments_of(&payload));
         merged_source_ids.push(message_id_of(&payload).unwrap_or(id).to_owned());
     }
-    // Only regular turns that started can establish journal affinity. In
-    // particular, a publication after a rebind never opened the journal.
-    let last_worker: Option<String> = conn
-        .query_row(
-            "SELECT json_extract(payload, '$.workerId') FROM session_events \
-             WHERE session_id = ?1 AND type = 'run_started'
-               AND NOT EXISTS (SELECT 1 FROM search_authority a
-                               WHERE a.subject=session_events.run_id AND a.mode IN ('share','offer'))
-             ORDER BY seq DESC LIMIT 1",
-            [session_id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .flatten();
+    let epoch = conn.query_row(
+        "SELECT workspace_epoch FROM sessions WHERE id=?1",
+        [session_id],
+        |r| r.get::<_, i64>(0).map(|v| v as u64),
+    )?;
     Ok(TurnBrief {
         session_kind: session.kind,
         source,
         attachments,
         merged_source_ids,
-        reset_context: last_worker.is_some_and(|last| last != target_worker_id),
+        workspace_epoch: epoch,
     })
 }
 
@@ -164,66 +154,29 @@ fn attachments_of(payload: &Value) -> Vec<Attachment> {
         .unwrap_or_default()
 }
 
-/// Fold only the contiguous queue prefix with the survivor's authority.
-/// Skipping a different sender would reorder inputs and running them together
-/// would let one sender act with another sender's retrieval grant.
-fn merge_queued(conn: &Connection, survivor: &Run, now: i64) -> Result<(), StoreError> {
-    let Some(session_id) = &survivor.session_id else {
-        return Ok(());
-    };
-    let mut statement = conn.prepare(
-        "SELECT id FROM runs WHERE session_id = ?1 AND status = 'queued' AND id <> ?2 \
-         ORDER BY rowid",
-    )?;
-    let ids = statement
-        .query_map(params![session_id, survivor.id], |row| {
-            row.get::<_, String>(0)
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    drop(statement);
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let mut prompts = vec![survivor.prompt.clone()];
-    for id in &ids {
-        if !crate::retrieval::mergeable(conn, &survivor.id, id)? {
-            break;
-        }
-        let run = load_run(conn, id)?;
-        let seq = run.acked_seq + 1;
-        let event = CanonicalEvent::RunMerged {
-            merged_into_run_id: survivor.id.clone(),
-        };
-        conn.execute(
-            "INSERT INTO run_events (run_id, seq, event, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![run.id, int(seq), serde_json::to_string(&event)?, now],
-        )?;
-        conn.execute(
-            "UPDATE runs SET status = 'merged', merged_into_run_id = ?2, acked_seq = ?3, \
-             completed_at = ?4, updated_at = ?4 WHERE id = ?1",
-            params![run.id, survivor.id, int(seq), now],
-        )?;
-        project_event(conn, &run, &event, now)?;
-        prompts.push(run.prompt);
-    }
-    if prompts.len() == 1 {
-        return Ok(());
-    }
-    let merged = prompts
-        .iter()
-        .enumerate()
-        .map(|(index, prompt)| format!("[queued message {}]\n{prompt}", index + 1))
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    conn.execute(
-        "UPDATE runs SET prompt = ?2 WHERE id = ?1",
-        params![survivor.id, merged],
-    )?;
-    Ok(())
-}
+mod inputs;
 
 #[async_trait]
 impl WorkerStore for SqliteStore {
+    async fn finalize_dispatch(
+        &self,
+        dispatch: meepo_protocol::dispatch::RunDispatchParams,
+        now: i64,
+    ) -> Result<Option<meepo_protocol::dispatch::RunDispatchParams>, DomainError> {
+        self.write(move |tx| inputs::finish(tx, dispatch, now))
+            .await
+    }
+    async fn take_input(
+        &self,
+        worker: &str,
+        request: meepo_protocol::notice::TakeInputParams,
+        now: i64,
+    ) -> Result<Vec<String>, DomainError> {
+        let worker = worker.to_owned();
+        self.write(move |tx| inputs::take(tx, &worker, request, now))
+            .await
+    }
+
     async fn authenticate_worker(
         &self,
         token_hash: &str,
@@ -343,7 +296,7 @@ impl WorkerStore for SqliteStore {
                 invalid: vec![],
                 acked_through: BTreeMap::new(),
             };
-            // Only explicit closed/rebound sessions the worker actually ran can be reclaimed.
+            // Retire in-memory pins only for confirmed closes or transfers.
             // A missing row or a never-started dispatch proves no ownership.
             let mut retired = tx.prepare(
                 "SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.id=?1
@@ -406,7 +359,7 @@ impl WorkerStore for SqliteStore {
         &self,
         worker_id: &str,
         active_slots: u32,
-        cleanup_warnings: u32,
+        health: (u32, std::collections::BTreeMap<String, String>),
         run_ids: &[String],
         lease_ms: i64,
         now: i64,
@@ -415,8 +368,8 @@ impl WorkerStore for SqliteStore {
         let run_ids = run_ids.to_vec();
         self.write(move |tx| {
             tx.execute(
-                "UPDATE workers SET active_slots = ?2, last_seen_at = ?3, cleanup_warnings=?4 WHERE id = ?1",
-                params![worker_id, active_slots, now,cleanup_warnings],
+                "UPDATE workers SET active_slots = ?2, last_seen_at = ?3, cleanup_warnings=?4, extension_failures=?5 WHERE id = ?1",
+                params![worker_id, active_slots, now,health.0,serde_json::to_string(&health.1)?],
             )?;
             for run_id in run_ids {
                 tx.execute(
@@ -561,37 +514,22 @@ impl WorkerStore for SqliteStore {
         .await
     }
 
-    async fn run_attachment_channel(
+    async fn run_attachment(
         &self,
         run_id: &str,
-        message_id: &str,
-        file_key: &str,
-        kind: meepo_protocol::dispatch::MediaKind,
-    ) -> Result<Option<String>, DomainError> {
-        let (run_id, message_id, file_key) = (
-            run_id.to_owned(),
-            message_id.to_owned(),
-            file_key.to_owned(),
-        );
+        reference: &str,
+    ) -> Result<Option<(String, Attachment)>, DomainError> {
+        let (run_id, reference) = (run_id.to_owned(), reference.to_owned());
         self.read(move |conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT s.channel_id FROM runs r \
-                     JOIN sessions s ON s.id = r.session_id \
-                     JOIN session_events e ON e.session_id = s.id, json_each(e.payload, '$.attachments') i \
-                     WHERE r.id = ?1 AND e.type = 'user_message' \
-                       AND (e.run_id = ?1 OR e.run_id IN (SELECT id FROM runs \
-                         WHERE session_id = (SELECT session_id FROM runs WHERE id = ?1) AND merged_into_run_id = ?1)) \
-                       AND json_extract(i.value, '$.messageId') = ?2 \
-                       AND json_extract(i.value, '$.fileKey') = ?3 \
-                       AND json_extract(i.value, '$.kind') = ?4 LIMIT 1",
-                    params![run_id, message_id, file_key, kind.as_str()],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-                .optional()?
-                .flatten())
-        })
-        .await
+            let row=conn.query_row(
+                "SELECT s.channel_id, a.attachment FROM runs r JOIN sessions s ON s.id=r.session_id
+                 JOIN session_attachments a ON a.session_id=s.id JOIN runs origin ON origin.id=a.run_id
+                 JOIN runs owner ON owner.id=COALESCE(origin.merged_into_run_id,origin.id)
+                 WHERE r.id=?1 AND a.reference=?2 AND s.channel_id IS NOT NULL
+                 AND (owner.id=r.id OR (owner.started_at IS NOT NULL AND owner.rowid<r.rowid)) LIMIT 1",
+                params![run_id,reference],|r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
+            Ok(row.and_then(|(id,json)|serde_json::from_str(&json).ok().map(|a|(id,a))))
+        }).await
     }
 
     async fn run_context(&self, run_id: &str) -> Result<RunContext, DomainError> {
@@ -936,7 +874,7 @@ impl WorkerStore for SqliteStore {
                     }
                     Err(error) => return Err(error),
                 };
-                merge_queued(tx, &run, now)?;
+
                 tx.execute(
                     "UPDATE runs SET status = 'dispatched', worker_id = ?2, dispatch_epoch = dispatch_epoch + 1, \
                      lease_expires_at = ?3, updated_at = ?4 WHERE id = ?1",
@@ -950,7 +888,7 @@ impl WorkerStore for SqliteStore {
                     run: load_run(tx, &run.id)?,
                     model,
                     ticket: None,
-                    turn: Some(turn_brief(tx, &run.id, &run.session_id, &worker_id)?),
+                    turn: Some(turn_brief(tx, &run.id, &run.session_id)?),
                 });
             }
             let free = free.saturating_sub(u32::try_from(claimed.len()).unwrap_or(u32::MAX));

@@ -8,6 +8,7 @@ mod chat_context;
 mod console;
 mod cron;
 mod dispatch;
+pub use dispatch::build_dispatch;
 pub mod extensions;
 mod housekeeping;
 mod im;
@@ -60,14 +61,15 @@ pub use ports::{
     AbortOutcome, BotPost, CardRecord, Channel, ChannelCredentials, ChannelInput, ChannelKind,
     ChannelPatch, ChannelStore, ChatMessage, ChatTurn, ClaimedRun, DirectMessage, Effect,
     EnrollmentStore, ExpiredOutcome, ExpiredRun, Fallout, Fire, Fired, FrozenIdentity,
-    HistoryEntry, ImPerson, ImStore, Initiator, Interrupted, IssueEnrollment, LiveRun, MemberStore,
-    MemoryStore, MemoryWrite, NewCompaction, NewSchedule, NewSpace, NewTicket, OpenWindow,
-    OutboundStore, PromptOrigin, PromptSource, QuestionEffects, QuestionStore, Reconciled,
-    RegistryStore, Resolution, RetrievalChange, RetrievalSettings, RunContext, ScheduleStore,
-    SessionItem, SessionRef, SessionStore, SettingsStore, ShareCardUpdate, ShareConfirmation,
-    SpaceStore, SpaceUpdate, SpaceUsage, Store, StoredCompaction, TicketAttempt, TicketBrief,
-    TicketStore, TranscriptPage, Turn, TurnBrief, TurnCursor, WebhookKey, WebhookStore,
-    WorkerGrant, WorkerInfo, WorkerStore,
+    HistoryEntry, ImPerson, ImStore, InboxEntry, Initiator, Interrupted, IssueEnrollment, LiveRun,
+    MemberStore, MemoryStore, MemoryWrite, NewCompaction, NewSchedule, NewSpace, NewTicket,
+    OpenWindow, OutboundStore, PromptOrigin, PromptSource, QuestionEffects, QuestionStore, Receipt,
+    Reconciled, RegistryStore, Resolution, RetrievalChange, RetrievalSettings, RunContext,
+    ScheduleStore, SessionFilter, SessionItem, SessionPage, SessionRef, SessionStore,
+    SettingsStore, ShareCardUpdate, ShareConfirmation, SpaceOverview, SpaceStore, SpaceUpdate,
+    SpaceUsage, Store, StoredCompaction, TicketAttempt, TicketBrief, TicketStore, TranscriptPage,
+    Turn, TurnBrief, TurnCursor, WebhookKey, WebhookStore, WindowStop, WorkerGrant, WorkerInfo,
+    WorkerStore, window_key,
 };
 pub use prompt::{Window, render_base};
 pub use questions::{

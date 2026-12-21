@@ -153,7 +153,7 @@ pub struct TurnBrief {
     pub merged_source_ids: Vec<String>,
     /// The session's last started run executed on another worker, so the target's local
     /// conversation is stale.
-    pub reset_context: bool,
+    pub workspace_epoch: u64,
 }
 
 /// What happened to a run whose lease ran out.
@@ -175,6 +175,18 @@ pub struct ExpiredRun {
 /// What the worker channel reads and writes.
 #[async_trait]
 pub trait WorkerStore: Send + Sync {
+    async fn finalize_dispatch(
+        &self,
+        dispatch: meepo_protocol::dispatch::RunDispatchParams,
+        now: i64,
+    ) -> Result<Option<meepo_protocol::dispatch::RunDispatchParams>, DomainError>;
+    async fn take_input(
+        &self,
+        worker: &str,
+        request: meepo_protocol::notice::TakeInputParams,
+        now: i64,
+    ) -> Result<Vec<String>, DomainError>;
+
     async fn session_lookup(
         &self,
         worker: &str,
@@ -206,7 +218,7 @@ pub trait WorkerStore: Send + Sync {
         &self,
         worker_id: &str,
         active_slots: u32,
-        cleanup_warnings: u32,
+        health: (u32, std::collections::BTreeMap<String, String>),
         run_ids: &[String],
         lease_ms: i64,
         now: i64,
@@ -231,15 +243,12 @@ pub trait WorkerStore: Send + Sync {
         now: i64,
     ) -> Result<(), DomainError>;
 
-    /// The channel of the session whose turn `run_id` carries this exact attachment, if it does:
-    /// the only attachments a worker may download.
-    async fn run_attachment_channel(
+    /// Resolve only resources explicitly received by this session.
+    async fn run_attachment(
         &self,
         run_id: &str,
-        message_id: &str,
-        file_key: &str,
-        kind: meepo_protocol::dispatch::MediaKind,
-    ) -> Result<Option<String>, DomainError>;
+        reference: &str,
+    ) -> Result<Option<(String, Attachment)>, DomainError>;
 
     /// The space and session or ticket behind a run, and its author.
     async fn run_context(&self, run_id: &str) -> Result<RunContext, DomainError>;

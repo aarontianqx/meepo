@@ -28,7 +28,7 @@ pub fn build_dispatch(
         source: DispatchSource::System,
         attachments: vec![],
         merged_source_ids: vec![],
-        reset_context: false,
+        workspace_epoch: 0,
     });
     let target = match (ticket, run.session_id) {
         (Some(ticket), _) => DispatchTarget::Ticket {
@@ -44,7 +44,8 @@ pub fn build_dispatch(
                 meepo_core::SessionKind::Thread => SessionKind::Thread,
             },
             prompt: run.prompt,
-            reset_context: turn.reset_context,
+            workspace_epoch: turn.workspace_epoch,
+            more_queued: false,
             merged_source_ids: turn.merged_source_ids.clone(),
             attachments: turn.attachments.clone(),
         },

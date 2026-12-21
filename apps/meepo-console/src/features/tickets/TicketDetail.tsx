@@ -1,3 +1,4 @@
+import { QueryNotice } from '../../ui/QueryNotice';
 import { RunDetails } from '../transcript/RunDetails';
 // One ticket: outcome, review controls, brief, and every attempt with its event trace.
 
@@ -273,6 +274,7 @@ export function TicketDetail({
               </Button>
             </div>
           </div>
+          {runs.data && <QueryNotice query={runs} label='Runs' />}
           {runs.error && !runs.data ? (
             <ErrorState message={runs.error} onRetry={() => void runs.refresh()} />
           ) : !runs.data ? (

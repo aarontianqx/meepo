@@ -1,4 +1,4 @@
-//! Server-to-worker notifications that carry no response.
+//! Run controls and session lifecycle messages.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -12,18 +12,16 @@ pub struct RunAbortParams {
     pub reason: Option<String>,
 }
 
-/// Adds a user message to the run's turn at its next safe point: after the tool results of the
-/// step in progress, before the next model request. Dropped when the run no longer holds the
-/// epoch or its turn has ended.
+/// Idempotent pull before a model request or a final answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct RunSteerParams {
+pub struct TakeInputParams {
     pub run_id: String,
     pub dispatch_epoch: u32,
-    pub text: String,
+    pub batch_id: String,
 }
 
-/// Abort the session's work and delete its local state.
+/// Release transient session resources. Run cancellation is separately fenced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SessionCloseParams {

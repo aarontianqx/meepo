@@ -115,6 +115,10 @@ impl Turn {
 #[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionItem {
+    pub revision: i64,
+    pub queued: u32,
+    pub held: u32,
+    pub schedules: u32,
     #[serde(flatten)]
     pub session: Session,
     /// The opening message collapsed to one line.
@@ -124,6 +128,48 @@ pub struct SessionItem {
     pub chat_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionFilter {
+    #[serde(default)]
+    pub closed: bool,
+    pub source: Option<String>,
+    pub search: Option<String>,
+    pub before: Option<i64>,
+    pub after_id: Option<String>,
+}
+
+#[derive(schemars::JsonSchema, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPage {
+    pub items: Vec<SessionItem>,
+    pub open: u32,
+    pub closed: u32,
+    pub revision: i64,
+    pub more: bool,
+}
+
+#[derive(schemars::JsonSchema, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceOverview {
+    pub open: u32,
+    pub active: u32,
+    pub recent: Vec<SessionItem>,
+    pub model_ready: bool,
+    pub first_success: bool,
+    pub channels: u32,
+    pub connected: u32,
+    pub pending_inbox: u32,
+    pub failed_inbox: u32,
+    pub last_failure: Option<String>,
+    pub next_retry: Option<i64>,
+    pub pending_delivery: u32,
+    pub failed_delivery: u32,
+    pub main_sessions: u32,
+    pub main_held: u32,
+    pub main_queued: u32,
 }
 
 /// What aborting a run did.
@@ -145,7 +191,19 @@ pub trait SessionStore: Send + Sync {
         now: i64,
     ) -> Result<Session, DomainError>;
     /// The space's sessions, newest activity first, each with its derived labels.
-    async fn list_sessions(&self, space_id: &str) -> Result<Vec<SessionItem>, DomainError>;
+    async fn list_sessions(
+        &self,
+        space_id: &str,
+        filter: SessionFilter,
+    ) -> Result<SessionPage, DomainError>;
+    async fn session_changes(
+        &self,
+        space_id: &str,
+        after: i64,
+    ) -> Result<Vec<SessionItem>, DomainError>;
+    async fn session_item(&self, id: &str) -> Result<SessionItem, DomainError>;
+    async fn overview(&self, space_id: &str) -> Result<SpaceOverview, DomainError>;
+    async fn channel_connected(&self, id: &str, connected: bool) -> Result<(), DomainError>;
     async fn get_session(&self, session_id: &str) -> Result<Session, DomainError>;
     /// Closes the session and ends its queued and running runs.
     async fn close_session(

@@ -30,14 +30,22 @@ pub fn rebuild(entries: &[SnapshotEntry], timezone: &str) -> Vec<Message> {
             "user_message" => {
                 let text = render_user_turn(payload, entry.timestamp, timezone);
                 builder.user(&frame(&text, entry.timestamp, timezone, None));
-                let attachments = payload
+                for value in payload
                     .get("attachments")
                     .and_then(Value::as_array)
-                    .map_or(0, Vec::len);
-                if attachments > 0 {
-                    builder.user(&format!(
-                        "[{attachments} attachment(s) sent with this message are not part of the restored history]"
-                    ));
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Ok(resource) = serde_json::from_value::<
+                        meepo_protocol::dispatch::Attachment,
+                    >(value.clone())
+                    {
+                        let name = resource.file_name.as_deref().unwrap_or("image");
+                        builder.user(&format!(
+                            "[Attachment {name:?}, download_attachment id={}]",
+                            resource.reference()
+                        ));
+                    }
                 }
             }
             "message" | "system_note" => builder.user(&render_history_entry(

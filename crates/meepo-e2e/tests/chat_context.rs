@@ -1,6 +1,6 @@
 //! What the agent learns about its chat besides the message addressed to it: quoted messages,
 //! the history of a thread it joins, the main stream around its trigger, other bots' messages,
-//! messages missed while the server was down, and images.
+//! the limits of offline recovery, and images.
 #![allow(clippy::unwrap_used, clippy::expect_used)] // test helpers, not #[test] items
 
 mod support;
@@ -221,11 +221,11 @@ mod other_bots {
     }
 }
 
-mod backfill {
+mod recovery {
     use super::*;
 
     #[tokio::test]
-    async fn a_mention_that_arrived_while_the_server_was_down_gets_an_answer() {
+    async fn startup_does_not_replay_unreceived_mentions() {
         let feishu = FakeFeishu::start().await;
         let stack = Stack::start_with_feishu(feishu.base_url()).await;
         let space = stack.space().await;
@@ -245,14 +245,9 @@ mod backfill {
 
         bind(&stack, &feishu, &space, &["oc_group"]).await;
 
-        eventually("the missed message to be answered", || async {
-            feishu
-                .cards()
-                .values()
-                .any(|card| card.streaming_off && card.text().contains("sorry for the delay"))
-        })
-        .await;
-        assert!(prompt(&models, 0).contains("missed you"));
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        assert!(feishu.calls("GET", "/im/v1/messages").is_empty());
+        assert!(models.seen.lock().unwrap().is_empty());
         worker.stop().await;
     }
 }
@@ -261,7 +256,7 @@ mod attachments {
     use super::*;
 
     #[tokio::test]
-    async fn a_file_is_saved_as_data_even_for_text_only_models() {
+    async fn a_later_turn_can_download_and_reuse_a_file() {
         let feishu = FakeFeishu::start().await;
         let stack = Stack::start_with_feishu(feishu.base_url()).await;
         let space = stack.space().await;
@@ -271,7 +266,25 @@ mod attachments {
             feishu,
             space,
         };
-        let models = ScriptedModels::new(vec![reply(vec![text("received")])]);
+        let resource = meepo_protocol::dispatch::Attachment {
+            message_id: "om_file".into(),
+            file_key: "file_1".into(),
+            kind: meepo_protocol::dispatch::MediaKind::File,
+            file_name: None,
+        };
+        let fetch = |id| {
+            support::models::call(
+                id,
+                "download_attachment",
+                json!({"id":resource.reference()}),
+            )
+        };
+        let models = ScriptedModels::new(vec![
+            reply(vec![text("received")]),
+            reply(vec![fetch("c1")]),
+            reply(vec![fetch("c2")]),
+            reply(vec![text("read")]),
+        ]);
         let worker = chat.worker(&models);
         worker.connected().await;
         let bytes = br#"{"data":"private contents"}"#;
@@ -284,7 +297,7 @@ mod attachments {
         chat.settled_cards(1).await;
         let seen = prompt(&models, 0);
         assert!(
-            seen.contains("File original: attachments/") && seen.contains("/数据.json]"),
+            seen.contains("download_attachment id=") && seen.contains("数据.json"),
             "{seen}"
         );
         assert!(!seen.contains("private contents"));
@@ -300,7 +313,16 @@ mod attachments {
                 }
             })
         }
+        assert!(find(worker.data_dir()).is_none());
+        chat.feishu
+            .say(&Say::dm("om_again", "please read it"))
+            .await;
+        chat.settled_cards(2).await;
         assert_eq!(find(worker.data_dir()).unwrap(), bytes);
+        assert_eq!(
+            chat.feishu.calls("GET", "/om_file/resources/file_1").len(),
+            1
+        );
         worker.stop().await;
     }
     fn png() -> Vec<u8> {
@@ -367,7 +389,7 @@ mod attachments {
             .bearer_auth("not-a-token")
             .json(&json!({
                 "workerId": "w_x", "runId": "run_x", "dispatchEpoch": 1,
-                "attachment": { "kind":"image", "messageId": "om_1", "fileKey": "img_1" },
+                "attachmentId":"unknown",
             }))
             .send()
             .await
@@ -428,12 +450,12 @@ mod shared_material {
             "/new",
             "消息已撤回",
             "部分转发内容缺失",
-            "File original: attachments/",
+            "download_attachment id=",
         ] {
             assert!(seen.contains(part), "{seen}");
         }
         assert!(!seen.contains("withdrawn text") && !seen.contains("orphaned text"));
-        assert_eq!(c.feishu.calls("GET", "/om_outer/resources/file_1").len(), 1);
+        assert_eq!(c.feishu.calls("GET", "/om_outer/resources/file_1").len(), 0);
         assert!(c.feishu.calls("GET", "/messages/om_inner").is_empty());
         assert!(c.feishu.reply_texts().is_empty());
         worker.stop().await;

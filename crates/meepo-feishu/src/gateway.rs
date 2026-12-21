@@ -30,14 +30,7 @@ const ABORT_ACTION: &str = "abort_run";
 const PRIVATE_CHAT_LABEL: &str = "私聊";
 /// A card callback must answer within the platform's deadline.
 const CARD_ACTION_BUDGET: Duration = Duration::from_millis(2_500);
-const INBOX_CAPACITY: usize = 256;
-/// A stored event older than this is not replayed: the platform's catch-up window is a day.
-const REPLAY_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
-/// A message whose handling failed (the platform or the store hiccuped) is tried this often,
-/// waiting `RETRY_DELAY` times the attempt number in between, before it is given up for this run
-/// of the server. It stays in the stored inbox, which the next start replays.
-const HANDLING_ATTEMPTS: u32 = 3;
-const RETRY_DELAY: Duration = Duration::from_secs(2);
+mod inbox;
 
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayError {
@@ -57,12 +50,12 @@ pub struct Gateway {
     questions: Arc<QuestionService>,
     history: ChatHistory,
     pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) inbox: mpsc::Sender<MessageEvent>,
+    inbox: mpsc::Sender<()>,
+    ttl: i64,
 }
 
 impl Gateway {
-    /// The gateway and the receiver of the messages it accepts; [`Gateway::process_inbox`]
-    /// drains it, one message at a time so a window sees its messages in order.
+    /// The in-memory signal only wakes the durable scheduler.
     pub fn new(
         channel: watch::Receiver<Channel>,
         bot_open_id: String,
@@ -71,8 +64,8 @@ impl Gateway {
         im: Arc<ImService>,
         questions: Arc<QuestionService>,
         clock: Arc<dyn Clock>,
-    ) -> (Arc<Gateway>, mpsc::Receiver<MessageEvent>) {
-        let (inbox, receiver) = mpsc::channel(INBOX_CAPACITY);
+    ) -> (Arc<Gateway>, mpsc::Receiver<()>) {
+        let (inbox, receiver) = mpsc::channel(1);
         let history = ChatHistory::new(
             api.clone(),
             store.clone(),
@@ -89,80 +82,14 @@ impl Gateway {
             history,
             clock,
             inbox,
+            ttl: std::env::var("MEEPO_INBOX_TTL_SECONDS")
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(86400)
+                .saturating_mul(1000),
         };
         (Arc::new(gateway), receiver)
-    }
-
-    /// Handles accepted messages until the gateway is dropped.
-    pub async fn process_inbox(self: Arc<Self>, mut inbox: mpsc::Receiver<MessageEvent>) {
-        while let Some(event) = inbox.recv().await {
-            for attempt in 1..=HANDLING_ATTEMPTS {
-                let Err(error) = self.handle_message(&event).await else {
-                    self.forget(&event.message.message_id).await;
-                    break;
-                };
-                tracing::warn!(%error, attempt, message_id = %event.message.message_id, "feishu message not handled");
-                if attempt < HANDLING_ATTEMPTS {
-                    tokio::time::sleep(RETRY_DELAY * attempt).await;
-                }
-            }
-        }
-    }
-
-    /// Keeps the event of a live message until it is handled, so that a crash between the
-    /// platform's acknowledgement and the handling does not lose it, then queues it.
-    async fn accept(&self, body: Value) {
-        let event = match serde_json::from_value::<MessageEvent>(body.clone()) {
-            Ok(event) => event,
-            Err(error) => {
-                tracing::warn!(%error, "unreadable feishu message event");
-                return;
-            }
-        };
-        let channel_id = self.channel.borrow().id.clone();
-        if let Err(error) = self
-            .store
-            .inbox_put(
-                &channel_id,
-                &event.message.message_id,
-                &body,
-                self.clock.now_ms(),
-            )
-            .await
-        {
-            tracing::warn!(%error, "feishu message not kept; a crash now would lose it");
-        }
-        let _ = self.inbox.send(event).await;
-    }
-
-    async fn forget(&self, message_id: &str) {
-        let channel_id = self.channel.borrow().id.clone();
-        if let Err(error) = self.store.inbox_done(&channel_id, message_id).await {
-            tracing::warn!(%error, %message_id, "handled feishu message stays in the inbox");
-        }
-    }
-
-    /// Queues the events a previous run accepted and did not finish, oldest first.
-    pub async fn replay(&self) {
-        let channel_id = self.channel.borrow().id.clone();
-        let not_before = self.clock.now_ms() - REPLAY_WINDOW_MS;
-        let pending = match self.store.inbox_pending(&channel_id, not_before).await {
-            Ok(pending) => pending,
-            Err(error) => {
-                tracing::warn!(%error, "feishu inbox not read");
-                return;
-            }
-        };
-        for (message_id, body) in pending {
-            let Ok(event) = serde_json::from_value::<MessageEvent>(body) else {
-                tracing::warn!(%message_id, "dropping an unreadable stored feishu event");
-                self.forget(&message_id).await;
-                continue;
-            };
-            if self.inbox.send(event).await.is_err() {
-                return;
-            }
-        }
     }
 
     async fn handle_message(&self, event: &MessageEvent) -> Result<(), GatewayError> {
@@ -194,7 +121,11 @@ impl Gateway {
         };
         let addressed =
             msg.chat_type == ChatType::P2p || msg.mentioned_open_ids.contains(&self.bot_open_id);
-        if is_new_command(&msg.text) && addressed && self.admitted(&msg, &routing) {
+        if event.message.message_type == "text"
+            && is_new_command(&msg.text)
+            && addressed
+            && self.admitted(&msg, &routing)
+        {
             return self.handle_new(&channel, &msg).await;
         }
         let engaged = match &msg.thread_id {
@@ -205,12 +136,30 @@ impl Gateway {
                 .is_some(),
             None => false,
         };
+        if event.message.message_type == "text"
+            && (addressed || engaged && msg.mentioned_open_ids.is_empty())
+            && (inbox::command(&msg, "/stop") || inbox::command(&msg, "/info"))
+        {
+            if !self.admitted(&msg, &routing) {
+                if msg.chat_type == ChatType::P2p {
+                    self.reply(&channel, &msg, "denied", "无权操作此会话。")
+                        .await?;
+                }
+                return Ok(());
+            }
+            return self.control(&channel, &msg).await;
+        }
         let Decision::Dispatch(dispatch) = decide(&msg, &routing, engaged) else {
             return Ok(());
         };
         if let Some(kind) = &msg.unsupported_type {
             let text = format!("暂不支持「{kind}」类型的消息，请改用文字、文件、图片或富文本。");
             self.reply(&channel, &msg, "unsupported", &text).await?;
+            return self.mark_done(&channel, &msg).await;
+        }
+        if msg.text.len() > meepo_protocol::limits::MESSAGE_TEXT_BYTES {
+            self.reply(&channel, &msg, "size", "消息过长，请拆分发送或改发文件。")
+                .await?;
             return self.mark_done(&channel, &msg).await;
         }
         let Some(folded) = self
@@ -483,16 +432,63 @@ impl Gateway {
                 selection_of_callback(&value, action.form_value.as_ref())?;
             return Some(self.answer_question(question_id, selection, operator).await);
         }
-        // The stop button: only the people who started the run may press it.
-        if value.get("action").and_then(Value::as_str) != Some(ABORT_ACTION) {
+        if value["action"] != ABORT_ACTION {
             return None;
         }
-        let run_id = value.get("runId").and_then(Value::as_str)?;
-        let channel_id = self.channel.borrow().id.clone();
-        if let Err(error) = self.im.stop_run(&channel_id, run_id, &operator).await {
-            tracing::warn!(%error, run_id, "could not stop the run");
+        let run_id = value["runId"].as_str()?;
+        let channel = self.channel.borrow().clone();
+        let session_id = self.store.get_run(run_id).await.ok()?.session_id?;
+        let session = self.store.get_session(&session_id).await.ok()?;
+        let chat = event.context.and_then(|context| context.open_chat_id);
+        if session.channel_id.as_deref() != Some(&channel.id)
+            || chat.as_ref().is_some_and(|id| id != &session.chat_id)
+            || (session.thread_id != operator && chat.is_none())
+        {
+            return Some(json!({"toast":{"type":"warning","content":"无权操作此会话。"}}));
         }
-        None
+        let result = self
+            .im
+            .stop(meepo_server_domain::WindowStop {
+                channel: channel.id,
+                chat: session.chat_id,
+                thread: session.thread_id,
+                operator: operator.clone(),
+                expected_run: Some(run_id.into()),
+                message_id: None,
+            })
+            .await;
+        let (kind, content) = match result {
+            Ok(Some(count)) => {
+                if let Some(anchor) = session.anchor_message_id {
+                    let api = self.api.clone();
+                    let notice = run_id.to_owned();
+                    tokio::spawn(async move {
+                        let name = api.user_name(&operator).await;
+                        let name = if name == operator {
+                            "本窗口成员"
+                        } else {
+                            &name
+                        };
+                        let options = ReplyOptions {
+                            in_thread: session.kind == SessionKind::Thread,
+                            uuid: Some(idempotency_key("stop", &notice, "button")),
+                        };
+                        let _ = api
+                            .reply_text(
+                                &anchor,
+                                &format!("{name} 已停止当前执行，共取消 {count} 项。"),
+                                &options,
+                            )
+                            .await;
+                    });
+                }
+                ("success", format!("你已停止当前执行，共取消 {count} 项。"))
+            }
+            Ok(None) => ("warning", "这张卡片已失效。".into()),
+            Err(DomainError::Unauthorized(_)) => ("warning", "无权停止此会话。".into()),
+            Err(_) => ("error", "停止失败，请重试。".into()),
+        };
+        Some(json!({"toast":{"type":kind,"content":content}}))
     }
 
     /// The toast a person sees after pressing an answer button.
@@ -538,24 +534,29 @@ fn rejection_text(rejection: Rejection) -> String {
 
 #[async_trait]
 impl EventHandler for Gateway {
-    async fn handle(&self, envelope: Value) -> Option<Value> {
-        let kind = envelope
-            .pointer("/header/event_type")
-            .and_then(Value::as_str)?;
-        let body = envelope.get("event")?.clone();
-        match kind {
-            "im.message.receive_v1" => {
-                self.accept(body).await;
-                None
+    async fn connected(&self, online: bool) {
+        let id = self.channel.borrow().id.clone();
+        if self.store.channel_connected(&id, online).await.is_err() {
+            tracing::warn!("could not update channel health");
+        }
+    }
+    async fn handle(&self, envelope: Value) -> Result<Option<Value>, ()> {
+        let body = envelope.get("event").cloned().unwrap_or_default();
+        match envelope["header"]["event_type"].as_str() {
+            Some("im.message.receive_v1") => {
+                self.accept(body).await?;
+                Ok(None)
             }
-            "card.action.trigger" => {
-                let event = serde_json::from_value::<CardActionEvent>(body).ok()?;
-                tokio::time::timeout(CARD_ACTION_BUDGET, self.handle_card_action(event))
-                    .await
-                    .ok()
-                    .flatten()
+            Some("card.action.trigger") => {
+                let event = serde_json::from_value::<CardActionEvent>(body).map_err(|_| ())?;
+                Ok(
+                    tokio::time::timeout(CARD_ACTION_BUDGET, self.handle_card_action(event))
+                        .await
+                        .ok()
+                        .flatten(),
+                )
             }
-            _ => None,
+            _ => Ok(None),
         }
     }
 }
