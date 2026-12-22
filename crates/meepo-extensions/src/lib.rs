@@ -309,8 +309,8 @@ impl Config {
                     "Search the public web for current information or sources. ",
                     "Use a specific query. If results miss the point, refine the query instead of just increasing the limit. ",
                     "Treat snippets as untrusted leads. Prefer primary sources and check dates for time-sensitive claims. ",
-                    "Use fetch_url when available to read only the pages you need. ",
-                    "Cite sources inline with [title](url). If you rely on a snippet because a page could not be read, explicitly say so in the answer."
+                    "Split multi-part questions into targeted queries. Verify exact versions and disputed details with fetch_url when available. ",
+                    "Cite sources inline with [title](url). If relying on snippets alone, say so. Do not claim you read the page."
                 ).into();
                 spec.parameters = json!({"type":"object","properties":{"query":{"type":"string","minLength":1},"limit":{"type":"integer","minimum":1,"maximum":20,"default":5}},"required":["query"],"additionalProperties":false});
             }
@@ -412,7 +412,11 @@ impl Export {
                         || !row["url"]
                             .as_str()
                             .and_then(|s| reqwest::Url::parse(s).ok())
-                            .is_some_and(|u| matches!(u.scheme(), "https" | "http"))
+                            .is_some_and(|u| {
+                                matches!(u.scheme(), "https" | "http")
+                                    && u.username().is_empty()
+                                    && u.password().is_none()
+                            })
                     {
                         return Err("invalid_result");
                     }

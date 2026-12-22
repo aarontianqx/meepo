@@ -596,7 +596,10 @@ fn tools(
     if !run.snapshot.settings.disable_fetch {
         tools.insert(
             "fetch_url".into(),
-            Arc::new(Budgeted::new(Arc::new(meepo_tools::FetchUrl), task_dir)),
+            Arc::new(Budgeted::new(
+                Arc::new(meepo_tools::FetchUrl::new(task_dir)),
+                task_dir,
+            )),
         );
     }
     // Tickets pass their key along so a repeated attempt is not a repeated effect.

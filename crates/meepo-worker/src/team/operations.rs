@@ -44,7 +44,7 @@ impl Tool for Operation {
         let string = json!({"type":"string","minLength":1});
         let (description, props, required) = match self.name {
             "spawn_agent" => (
-                "Delegate one independent objective asynchronously. general can write and run commands in YOUR shared directory. Assign non-overlapping files. explore reviews read-only, plan designs read-only. Provide all necessary context. Wait for results before answering.",
+                "Delegate a substantial independent objective asynchronously. Prefer direct tools for small lookups unless delegation was requested. general can write and run commands in YOUR shared directory. Assign non-overlapping files. explore reviews read-only, plan designs read-only. Provide all necessary context. Wait for results before answering.",
                 json!({"task":string,"profile":{"type":"string","enum":["general","explore","plan"]}}),
                 vec!["task"],
             ),

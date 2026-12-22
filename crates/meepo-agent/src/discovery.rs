@@ -11,6 +11,7 @@ use crate::{Tool, ToolOutput, ToolSpec};
 type Tools = HashMap<String, Arc<dyn Tool>>;
 
 pub struct Discovery {
+    initial: BTreeSet<String>,
     available: BTreeMap<String, Arc<dyn Tool>>,
     selected: Mutex<BTreeSet<String>>,
 }
@@ -24,6 +25,7 @@ impl Discovery {
             return None;
         }
         let search = Arc::new(Self {
+            initial: tools.keys().cloned().collect(),
             available,
             selected: Mutex::default(),
         });
@@ -55,7 +57,7 @@ impl Tool for Discovery {
             name: "tool_search".into(),
             description: concat!(
                 "Find and enable additional tools for your next step. ",
-                "Search by capability or tool name."
+                "Call tools already listed directly. Search by capability or exact tool name."
             )
             .into(),
             parameters: json!({
@@ -71,12 +73,25 @@ impl Tool for Discovery {
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase();
+        // A description may mention a different tool, including a native one.
+        if self.initial.contains(&query) {
+            return ToolOutput {
+                text: json!({"enabled":[],"alreadyAvailable":[query]}).to_string(),
+                ..Default::default()
+            };
+        }
+        let exact = self.available.contains_key(&query);
         let mut selected = self.selected.lock().unwrap_or_else(PoisonError::into_inner);
         let matches: Vec<_> = self
             .available
             .iter()
             .filter(|(name, t)| {
-                name.contains(&query) || t.spec().description.to_ascii_lowercase().contains(&query)
+                if exact {
+                    name.as_str() == query
+                } else {
+                    name.contains(&query)
+                        || t.spec().description.to_ascii_lowercase().contains(&query)
+                }
             })
             .map(|(name, _)| name.clone())
             .collect();
@@ -116,15 +131,23 @@ mod tests {
     async fn search_exposes_only_authorized_names_on_the_next_step() {
         let mut tools = Tools::new();
         let tool = Arc::new(Discovery {
+            initial: BTreeSet::new(),
             available: BTreeMap::new(),
             selected: Mutex::default(),
         });
-        tools.insert("lookup".into(), tool);
+        tools.insert("lookup".into(), tool.clone());
+        tools.insert("capability".into(), tool);
         let search = Discovery::defer(&mut tools, ["lookup".into(), "absent".into()]).unwrap();
         assert!(!tools.contains_key("lookup"));
         let call = |q| search.call("id", json!({"query":q}), CancellationToken::new());
         assert!(call("").await.is_error);
         assert_eq!(call("absent").await.text, r#"{"enabled":[]}"#);
+        let native = call("CAPABILITY").await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&native.text).unwrap(),
+            json!({"enabled":[],"alreadyAvailable":["capability"]})
+        );
+        assert!(search.selected.lock().unwrap().is_empty());
         call("lookup").await;
         assert!(!tools.contains_key("lookup"));
         let mut specs = vec![];

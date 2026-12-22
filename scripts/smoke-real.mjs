@@ -10,6 +10,8 @@
 //
 // Run: node scripts/smoke-real.mjs [model-id ...]
 
+import { api, turn as runSession } from './eval-client.mjs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,42 +19,30 @@ import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 
 const http = process.env.MEEPO_HTTP_URL ?? 'http://127.0.0.1:8080';
-const adminToken = required('MEEPO_ADMIN_TOKEN');
+
 const workerBin = process.env.MEEPO_WORKER_BIN ?? 'target/release/meepo-worker';
-const workDir = process.env.MEEPO_SMOKE_DIR ?? mkdtempSync(join(tmpdir(), 'meepo-smoke-'));
+const workDir = mkdtempSync(join(process.env.MEEPO_SMOKE_DIR ?? tmpdir(), 'meepo-smoke-'));
 const wanted = process.argv.slice(2);
 
-function required(name) {
-  const value = process.env[name];
-  if (!value) throw new Error(`${name} is required`);
-  return value;
-}
-
-async function api(method, path, body) {
-  const response = await fetch(`${http}${path}`, {
-    method,
-    headers: { authorization: `Bearer ${adminToken}`, 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`${method} ${path} -> ${response.status} ${text}`);
-  return text ? JSON.parse(text) : {};
-}
-
-const registered = await api('GET', '/api/model-options');
+const registered = await api('model-options');
 const models = wanted.length === 0 ? registered : registered.filter((m) => wanted.includes(m.id));
 if (models.length === 0) {
   console.error('no model to test: register providers and models first (see README)');
   process.exit(2);
 }
 
-const space = await api('POST', '/api/spaces', { name: `smoke-${Date.now()}` });
-await api('PATCH', `/api/spaces/${space.id}`, { timezone: 'Asia/Shanghai' });
-const { token } = await api('POST', `/api/spaces/${space.id}/worker-tokens`, {});
+const space = await api('spaces', { name: 'Smoke test', timezone: 'Asia/Shanghai' });
+const { token } = await api('enrollments', { spaceIds: [space.id] });
 const worker = startWorker(token);
 const results = [];
 
 try {
+  const until = Date.now() + 30000;
+  while (!(await api('spaces/' + space.id)).boundWorkerId) {
+    if (worker.exitCode !== null || Date.now() > until)
+      throw new Error('Smoke worker did not bind');
+    await sleep(300);
+  }
   for (const model of models) await exercise(model);
 } finally {
   worker.kill('SIGINT');
@@ -60,14 +50,16 @@ try {
 
 const failed = results.filter((result) => !result.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
-process.exit(failed.length === 0 ? 0 : 1);
+process.exitCode = failed.length === 0 ? 0 : 1;
 
 function startWorker(enrollment) {
   const dataDir = join(workDir, 'worker');
   mkdirSync(dataDir, { recursive: true });
   const child = spawn(workerBin, [], {
     env: {
-      ...process.env,
+      ...Object.fromEntries(
+        Object.entries(process.env).filter(([name]) => !name.startsWith('MEEPO_'))
+      ),
       MEEPO_SERVER_URL: http.replace(/^http/, 'ws'),
       MEEPO_WORKER_TOKEN: enrollment,
       MEEPO_WORKER_DIR: dataDir,
@@ -83,16 +75,25 @@ function startWorker(enrollment) {
 
 async function exercise(model) {
   const kind = model.id;
-  await api('PUT', `/api/spaces/${space.id}/model`, { model: { modelId: model.id } });
-  const session = await api('POST', `/api/spaces/${space.id}/sessions`, {});
+  await api(`spaces/${space.id}/model`, { model: { modelId: model.id } }, 'PUT');
+  const session = await api('sessions', { spaceId: space.id });
   const sessionDir = join(workDir, 'worker', 'sessions', session.id);
   const image = model.imageInput;
-  console.log(`\n== ${model.id} (${model.providerName}: ${model.model}) session ${session.id}`);
+  console.log('Model ' + (models.indexOf(model) + 1));
 
-  const turn = (prompt) => runTurn(session.id, prompt);
+  const turn = async (prompt) => {
+    const { current, events } = await runSession(session.id, prompt);
+    if (current.status !== 'completed') throw new Error('Run ' + current.status);
+    const text = events
+      .filter((e) => e.type === 'assistant_text')
+      .map((e) => e.payload.content)
+      .join('\n');
+    const tools = events.filter((e) => e.type === 'tool_call').map((e) => e.payload.toolName);
+    return { text, tools };
+  };
   await check(kind, 'plain reply', async () => {
     const run = await turn('Reply with exactly the word PONG and nothing else.');
-    return expect(run.text.includes('PONG'), `got: ${run.text.slice(0, 120)}`);
+    return expect(run.text.includes('PONG'), 'unexpected answer');
   });
   await check(kind, 'file tools', async () => {
     const run = await turn(
@@ -103,12 +104,12 @@ async function exercise(model) {
       readFileSync(join(sessionDir, 'hello.txt'), 'utf8').includes('meepo-ok');
     return expect(
       run.tools.length >= 2 && onDisk && run.text.includes('meepo-ok'),
-      `tools=${run.tools} file=${onDisk} text=${run.text.slice(0, 120)}`
+      `tools=${run.tools.length} file=${onDisk}`
     );
   });
   await check(kind, 'shell timezone', async () => {
     const run = await turn('Run `date +%z` with your shell tool and report the exact output.');
-    return expect(run.text.includes('+0800'), `got: ${run.text.slice(0, 120)}`);
+    return expect(run.text.includes('+0800'), 'unexpected answer');
   });
   if (image) {
     await check(kind, 'image input', async () => {
@@ -116,13 +117,14 @@ async function exercise(model) {
       const run = await turn(
         'Read the file square.png and tell me its dominant color in one English word.'
       );
-      return expect(/red/i.test(run.text), `got: ${run.text.slice(0, 120)}`);
+      return expect(/red/i.test(run.text), 'unexpected answer');
     });
   }
   await check(kind, 'journal continuity', async () => {
     const run = await turn('Without using tools: what did hello.txt contain?');
-    return expect(run.text.includes('meepo-ok'), `got: ${run.text.slice(0, 120)}`);
+    return expect(run.tools.length === 0 && run.text.includes('meepo-ok'), 'unexpected answer');
   });
+  await api('sessions/' + session.id + '/close', {});
 }
 
 async function check(kind, name, body) {
@@ -138,33 +140,6 @@ async function check(kind, name, body) {
 
 function expect(ok, detail) {
   return { ok, detail };
-}
-
-/** Posts one message and waits for its run to end; returns the assistant text and tool names. */
-async function runTurn(sessionId, prompt) {
-  const { run } = await api('POST', `/api/sessions/${sessionId}/messages`, { text: prompt });
-  const deadline = Date.now() + 240_000;
-  for (;;) {
-    const current = await api('GET', `/api/runs/${run.id}`);
-    if (['completed', 'failed', 'dropped', 'merged'].includes(current.status)) {
-      const events = (await api('GET', `/api/runs/${run.id}/events`)).map((stored) => stored.event);
-      const failure = events.find((event) => event.type === 'run_failed');
-      if (current.status !== 'completed') {
-        throw new Error(
-          `run ${current.status}: ${failure ? `${failure.code}: ${failure.error}` : current.errorCode}`
-        );
-      }
-      return {
-        text: events
-          .filter((event) => event.type === 'assistant_text')
-          .map((event) => event.content)
-          .join('\n'),
-        tools: events.filter((event) => event.type === 'tool_call').map((event) => event.toolName),
-      };
-    }
-    if (Date.now() > deadline) throw new Error(`run ${run.id} still ${current.status} after 240 s`);
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  }
 }
 
 /** A solid-colour PNG, built by hand so the script needs no dependencies. */
