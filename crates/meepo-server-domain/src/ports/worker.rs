@@ -120,6 +120,7 @@ pub struct WorkerGrant {
 /// The server's verdict on a worker's reconcile report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reconciled {
+    pub leases_ms: BTreeMap<String, u64>,
     pub retired_sessions: Vec<String>,
     pub remaining_ms: BTreeMap<String, u64>,
     pub valid: Vec<String>,
@@ -202,7 +203,12 @@ pub trait WorkerStore: Send + Sync {
     ) -> Result<WorkerGrant, DomainError>;
 
     /// Whether the token is still valid and bound to `worker_id`; checked on every request.
-    async fn token_is_valid(&self, token_hash: &str, worker_id: &str) -> Result<bool, DomainError>;
+    async fn token_is_valid(
+        &self,
+        token_hash: &str,
+        worker_id: &str,
+        now: i64,
+    ) -> Result<bool, DomainError>;
 
     async fn reconcile(
         &self,
@@ -222,7 +228,7 @@ pub trait WorkerStore: Send + Sync {
         run_ids: &[String],
         lease_ms: i64,
         now: i64,
-    ) -> Result<(), DomainError>;
+    ) -> Result<BTreeMap<String, u64>, DomainError>;
 
     /// Applies an `events.append` batch; returns the highest durable sequence.
     async fn append_events(

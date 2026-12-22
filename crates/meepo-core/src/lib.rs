@@ -33,4 +33,6 @@ pub use speaker::{QuotedMessage, Speaker, format_quoted_message, format_user_mes
 pub use ticket::{MAX_TICKET_ATTEMPTS, TICKET_UNCLAIMED_MS, Ticket, TicketResult, TicketStatus};
 pub use time::{format_time, parse_instant, validate_timezone};
 pub use transcript::{render_history_entry, render_user_turn};
-pub use worker::{EnrollmentRecord, WorkerNode, WorkerStatus};
+pub use worker::{
+    EnrollmentRecord, Maintenance, WorkerNode, WorkerPhase, WorkerStatus, WorkerTask,
+};

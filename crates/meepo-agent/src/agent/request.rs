@@ -30,7 +30,7 @@ pub(super) async fn request_model(
         } else {
             None
         };
-        if cancel.is_cancelled() {
+        if !crate::model::admitted(model.gate(), cancel).await {
             return Err(Outcome::Cancelled);
         }
         let mut stream = model.stream(request.clone());

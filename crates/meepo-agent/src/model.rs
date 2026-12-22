@@ -103,6 +103,11 @@ pub enum ModelEvent {
 
 /// A streaming model. Dropping the receiver cancels the request.
 pub trait ModelClient: Send + Sync {
+    /// Local permission to start the next external action, shared with the tool loop.
+    fn gate(&self) -> Option<&dyn ExecutionGate> {
+        None
+    }
+
     /// Non-secret identity for validating usage estimates across turns.
     fn identity(&self) -> String {
         std::any::type_name::<Self>().into()
@@ -114,4 +119,25 @@ pub trait ModelClient: Send + Sync {
     }
 
     fn stream(&self, request: ModelRequest) -> mpsc::Receiver<ModelEvent>;
+}
+
+/// Implemented by hosts that can temporarily suspend a running agent.
+#[async_trait::async_trait]
+pub trait ExecutionGate: Send + Sync {
+    /// False if the host can no longer admit actions for this run.
+    async fn wait(&self) -> bool;
+}
+
+pub(crate) async fn admitted(
+    gate: Option<&dyn ExecutionGate>,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> bool {
+    let Some(gate) = gate else {
+        return !cancel.is_cancelled();
+    };
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => false,
+        allowed = gate.wait() => allowed && !cancel.is_cancelled(),
+    }
 }

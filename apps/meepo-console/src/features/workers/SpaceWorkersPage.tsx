@@ -120,6 +120,7 @@ export function SpaceWorkersPage(): React.JSX.Element {
                   <WorkerRow
                     key={worker.id}
                     worker={worker}
+                    spaceId={space.id}
                     spaces={spaces.data ?? []}
                     label={enrollments.data?.find((e) => e.workerId === worker.id)?.label}
                     badge={
@@ -134,7 +135,8 @@ export function SpaceWorkersPage(): React.JSX.Element {
                       ) : undefined
                     }
                     actions={
-                      worker.id !== space.boundWorkerId ? (
+                      worker.id !== space.boundWorkerId &&
+                      worker.version === worker.serverVersion ? (
                         <Button
                           size='sm'
                           loading={pendingKey === worker.id}

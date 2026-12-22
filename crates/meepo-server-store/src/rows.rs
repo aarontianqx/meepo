@@ -349,7 +349,7 @@ pub(crate) fn deadline_passed(conn: &Connection, run: &Run, now: i64) -> Result<
     }
     // An earlier lease loss still owns the outcome if the sweep ran late.
     Ok(conn.query_row(
-        "SELECT deadline_at IS NOT NULL AND deadline_at<=?2 AND lease_expires_at>=deadline_at
+        "SELECT deadline_at IS NOT NULL AND deadline_at<=?2 AND coalesce(recover_until,lease_expires_at)>=deadline_at
            FROM runs WHERE id=?1",
         params![run.id, now],
         |r| r.get(0),

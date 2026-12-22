@@ -35,7 +35,7 @@ mod expired_lease {
         // The worker drops off the network and the lease runs out.
         proxy.accept(false);
         proxy.cut();
-        stack.clock.advance(Duration::from_secs(10));
+        stack.clock.advance(Duration::from_secs(610));
         stack.console.wait_for_status(&run_id, "failed").await;
         assert_eq!(
             stack.console.run(&run_id).await["terminalReason"],

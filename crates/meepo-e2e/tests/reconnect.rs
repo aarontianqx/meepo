@@ -38,8 +38,20 @@ mod cut_connection {
             stack.console.event_types(&run_id).await.len() == 4
         })
         .await;
+        proxy.accept(false);
         proxy.cut();
+        eventually("disconnect observed", || async {
+            !worker.worker.is_connected()
+        })
+        .await;
+        stack.clock.advance(Duration::from_secs(60));
+        let node = stack
+            .console
+            .get(&format!("/api/workers/{}", worker.worker.worker_id()))
+            .await;
+        assert_eq!(node["maintenance"]["tasks"][0]["phase"], "recovering");
         gate.notify_one();
+        proxy.accept(true);
 
         stack.console.wait_for_status(&run_id, "completed").await;
         assert_eq!(

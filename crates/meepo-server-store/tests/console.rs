@@ -37,7 +37,7 @@ fn info(worker_id: &str) -> WorkerInfo {
         arch: "x86_64".to_owned(),
         tags: vec![],
         max_slots: 2,
-        version: "0".to_owned(),
+        version: meepo_protocol::limits::BUILD_ID.to_owned(),
     }
 }
 

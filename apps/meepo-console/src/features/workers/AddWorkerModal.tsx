@@ -281,11 +281,13 @@ function Step2({
     interval: 2_500,
   });
   const record = enrollments.data?.find((e) => e.id === token.id);
-  const connected = Boolean(record?.workerId);
+
   const workers = useQuery(keys.workers(space.id), () => api.listWorkers(space.id), {
     interval: 2_500,
   });
   const worker = workers.data?.find((w) => w.id === record?.workerId);
+  const mismatch = worker && worker.version !== worker.serverVersion;
+  const connected = worker && !mismatch && worker.status !== 'offline';
 
   useEffect(() => {
     if (connected) invalidate(keys.workers(space.id));
@@ -302,7 +304,12 @@ function Step2({
         </Button>
       }
     >
-      {connected ? (
+      {mismatch ? (
+        <Callout tone='warn' title='Build mismatch'>
+          Worker {worker.version} cannot connect. Install server build {worker.serverVersion} on the
+          same machine and restart the worker with its existing data directory.
+        </Callout>
+      ) : connected ? (
         <Callout
           tone='ok'
           title={worker ? `${worker.hostname} is online` : 'A worker used this token'}

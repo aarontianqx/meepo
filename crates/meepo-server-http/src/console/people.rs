@@ -28,6 +28,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/spaces/{id}/owner", post(transfer_owner))
         .route("/api/workers", get(list_workers))
         .route("/api/workers/{id}", get(get_worker))
+        .route("/api/workers/{id}/maintenance", post(maintain_worker))
         .route(
             "/api/enrollments",
             get(list_enrollments).post(issue_enrollment),
@@ -114,12 +115,26 @@ async fn list_workers(
     Extension(who): Extension<Identity>,
     Query(query): Query<SpaceQuery>,
 ) -> Result<Json<Vec<WorkerNode>>, ApiError> {
-    Ok(Json(
-        state
-            .console
-            .list_workers(&who, query.space_id.as_deref())
-            .await?,
-    ))
+    let mut workers = state
+        .console
+        .list_workers(&who, query.space_id.as_deref())
+        .await?;
+    for node in &mut workers {
+        check_connection(&state, node);
+    }
+    Ok(Json(workers))
+}
+
+fn check_connection(state: &AppState, node: &mut WorkerNode) {
+    if node.version != node.server_version
+        || !state
+            .hub
+            .get(&node.id)
+            .is_some_and(|c| c.is_ready() && !c.peer.closed.is_cancelled())
+    {
+        node.status = meepo_core::WorkerStatus::Offline;
+    }
+    node.maintenance.idle_confirmed &= node.status != meepo_core::WorkerStatus::Offline;
 }
 
 async fn get_worker(
@@ -127,7 +142,20 @@ async fn get_worker(
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
 ) -> Result<Json<WorkerNode>, ApiError> {
-    Ok(Json(state.console.get_worker(&who, &id).await?))
+    let mut node = state.console.get_worker(&who, &id).await?;
+    check_connection(&state, &mut node);
+    Ok(Json(node))
+}
+
+async fn maintain_worker(
+    State(state): Shared,
+    Extension(who): Extension<Identity>,
+    Path(id): Path<String>,
+    Body(change): Body<meepo_server_domain::MaintenanceChange>,
+) -> Result<Json<WorkerNode>, ApiError> {
+    let fallout = state.console.maintain_worker(&who, &id, change).await?;
+    crate::fallout::tell_workers(&state, &fallout, "aborted");
+    get_worker(State(state), Extension(who), Path(id)).await
 }
 
 async fn list_enrollments(
@@ -188,6 +216,7 @@ async fn revoke_enrollment(
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
 ) -> Result<Json<super::response::RevokeResponse>, ApiError> {
-    state.console.revoke_enrollment(&who, &id).await?;
+    let fallout = state.console.revoke_enrollment(&who, &id).await?;
+    crate::fallout::tell_workers(&state, &fallout, "revoked");
     Ok(Json(super::response::RevokeResponse { revoked: true }))
 }

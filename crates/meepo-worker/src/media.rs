@@ -189,6 +189,7 @@ impl MediaClient {
         attachments: &[Attachment],
         dir: &Path,
         image_input: bool,
+        gate: Option<&dyn meepo_agent::ExecutionGate>,
     ) -> TurnMedia {
         let mut turn = TurnMedia::default();
         for attachment in attachments {
@@ -202,6 +203,11 @@ impl MediaClient {
             if !image_input {
                 turn.notes.push(format!("{NO_IMAGE_INPUT_NOTE} {note}"));
                 continue;
+            }
+            if let Some(gate) = gate
+                && !gate.wait().await
+            {
+                break;
             }
             let prepared = async {
                 let path = self.original(run_id, epoch, &id, dir).await?;
@@ -333,7 +339,9 @@ mod tests {
             kind: MediaKind::Image,
         };
         let dir = tempfile::tempdir().unwrap();
-        let turn = client.attach("r", 1, &[image], dir.path(), false).await;
+        let turn = client
+            .attach("r", 1, &[image], dir.path(), false, None)
+            .await;
         assert!(turn.notes[0].starts_with(NO_IMAGE_INPUT_NOTE));
         assert!(turn.images.is_empty());
     }
@@ -348,7 +356,9 @@ mod tests {
             kind: MediaKind::Image,
         };
         let dir = tempfile::tempdir().unwrap();
-        let turn = client.attach("r", 1, &[image], dir.path(), true).await;
+        let turn = client
+            .attach("r", 1, &[image], dir.path(), true, None)
+            .await;
         assert!(turn.notes[0].starts_with(FAILED_NOTE));
     }
 }

@@ -174,7 +174,7 @@ mod attempts {
         // The worker drops off the network; the attempt had no side effects, so it is retried.
         proxy.accept(false);
         proxy.cut();
-        stack.clock.advance(Duration::from_secs(10));
+        stack.clock.advance(Duration::from_secs(610));
         wait_for(&stack, &id, "pending").await;
 
         let models = ScriptedModels::new(vec![reply(vec![text("second time lucky")])]);

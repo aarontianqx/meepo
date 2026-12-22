@@ -222,7 +222,7 @@ mod golden {
     #[test]
     fn hello() {
         let params = serde_json::from_value::<HelloParams>(json!({
-            "protocol": {"min": 7, "max": 7}, "workerId": "w1", "hostname": "h", "os": "linux",
+            "workerId": "w1", "hostname": "h", "os": "linux",
             "arch": "aarch64", "tags": ["gpu"], "capacity": {"maxSlots": 4}, "version": "0.1.0",
             "features": []
         }))
@@ -269,6 +269,7 @@ mod golden {
         );
         assert_wire(
             &AppendResult {
+                lease_ms: None,
                 remaining_ms: None,
                 acked_through: 3,
             },

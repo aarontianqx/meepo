@@ -55,6 +55,7 @@ async fn open(path: &std::path::Path, key: &str) -> SqliteStore {
     )
     .await
     .unwrap()
+    .with_recovery(0)
 }
 
 async fn provider(store: &SqliteStore, id: &str, api_key: &str) {
@@ -103,7 +104,7 @@ fn info(worker_id: &str, slots: u32) -> WorkerInfo {
         arch: "x86_64".to_owned(),
         tags: vec![],
         max_slots: slots,
-        version: "0".to_owned(),
+        version: meepo_protocol::limits::BUILD_ID.to_owned(),
     }
 }
 
@@ -206,8 +207,8 @@ mod authentication {
             .await
             .unwrap();
         assert_eq!(grant.space_ids, std::slice::from_ref(&f.space_id));
-        assert!(f.store.token_is_valid(&hash, "w1").await.unwrap());
-        assert!(!f.store.token_is_valid(&hash, "w2").await.unwrap());
+        assert!(f.store.token_is_valid(&hash, "w1", 0).await.unwrap());
+        assert!(!f.store.token_is_valid(&hash, "w2", 0).await.unwrap());
 
         let other = f.store.authenticate_worker(&hash, &info("w2", 2), 2).await;
         assert!(matches!(other, Err(DomainError::Unauthorized(_))));
@@ -1335,4 +1336,222 @@ async fn retiring_offline_pins_needs_proof_and_stop_cannot_mask_expiry() {
             .retired_sessions,
         [f.session_id]
     );
+}
+
+mod continuity {
+    use super::*;
+    use meepo_server_domain::{
+        MaintenanceAction as Action, MaintenanceChange, PauseScope, WorkerViewer,
+    };
+
+    async fn running(seconds: u32) -> (Fixture, ReconcileRun) {
+        let mut f = fixture(true).await;
+        f.store = f.store.with_recovery(seconds);
+        enroll(&f, "w1", 1).await;
+        let run = post(&f, "first", 1).await;
+        claim_one(&f, "w1", 2).await;
+        f.store
+            .append_events("w1", &run.id, 1, vec![started("w1")], 3)
+            .await
+            .unwrap();
+        (
+            f,
+            ReconcileRun {
+                run_id: run.id,
+                dispatch_epoch: 1,
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn recovery_reserves_ownership_and_survives_restart_without_extending_cutoff() {
+        let (mut f, report) = running(60).await;
+        let id = &report.run_id;
+        let now = 2 + LEASE;
+        assert!(f.store.expire_leases(now).await.unwrap().is_empty());
+        assert!(f.store.run_gate("w1", id, 1, now).await.is_err());
+        assert!(
+            f.store
+                .heartbeat(
+                    "w1",
+                    1,
+                    Default::default(),
+                    std::slice::from_ref(id),
+                    LEASE,
+                    now
+                )
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        post(&f, "later", now).await;
+        assert!(
+            f.store
+                .claim_runs("w1", LEASE, now)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        f.store = open(&f._dir.path().join("t.db"), KEY)
+            .await
+            .with_recovery(600);
+        let reply = f
+            .store
+            .reconcile("w1", std::slice::from_ref(&report), &[], &[], now + 59999)
+            .await
+            .unwrap();
+        assert_eq!(reply.leases_ms[id], 1);
+        assert_eq!(reply.acked_through[id], 1);
+        f.store.run_gate("w1", id, 1, now + 59999).await.unwrap();
+        assert_eq!(
+            f.store
+                .reconcile("w1", std::slice::from_ref(&report), &[], &[], now + 60000)
+                .await
+                .unwrap()
+                .invalid,
+            std::slice::from_ref(id)
+        );
+        assert_eq!(f.store.expire_leases(now + 60000).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn stop_revocation_and_process_loss_win_over_recovery() {
+        for cause in ["stop", "revoke", "lost"] {
+            let (f, report) = running(600).await;
+            let now = LEASE + 10;
+            match cause {
+                "stop" => {
+                    f.store
+                        .abort_run(&f.session_id, &report.run_id, now)
+                        .await
+                        .unwrap();
+                }
+                "revoke" => {
+                    let enrollment = f
+                        .store
+                        .list_enrollments(&f.space_id)
+                        .await
+                        .unwrap()
+                        .remove(0);
+                    assert_eq!(
+                        f.store
+                            .revoke_enrollment(&enrollment.id, "owner", now)
+                            .await
+                            .unwrap()
+                            .interrupted
+                            .len(),
+                        1
+                    );
+                }
+                _ => {
+                    f.store.reconcile("w1", &[], &[], &[], now).await.unwrap();
+                }
+            }
+            assert_eq!(
+                f.store.get_run(&report.run_id).await.unwrap().status,
+                RunStatus::Failed
+            );
+            assert!(
+                f.store
+                    .reconcile("w1", &[report], &[], &[], now + 1)
+                    .await
+                    .unwrap()
+                    .valid
+                    .is_empty()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pauses_compose_across_restart_and_only_cancel_held_work() {
+        let (mut f, report) = running(600).await;
+        let other = post(&f, "second", 4).await;
+        let change = |scope, action| MaintenanceChange {
+            scope,
+            action,
+            space_id: (scope == PauseScope::Space).then(|| f.space_id.clone()),
+            run_id: None,
+        };
+        let actor = |admin| WorkerViewer {
+            user_id: if admin { "ops" } else { "owner" }.into(),
+            admin,
+        };
+        for scope in [PauseScope::Space, PauseScope::Admin, PauseScope::Owner] {
+            f.store
+                .maintain_worker(
+                    "w1",
+                    actor(scope == PauseScope::Admin),
+                    change(scope, Action::Pause),
+                    5,
+                )
+                .await
+                .unwrap();
+        }
+        assert!(
+            f.store
+                .maintain_worker(
+                    "w1",
+                    actor(false),
+                    change(PauseScope::Admin, Action::Resume),
+                    5
+                )
+                .await
+                .is_err()
+        );
+        let input = meepo_protocol::notice::TakeInputParams {
+            run_id: report.run_id.clone(),
+            dispatch_epoch: 1,
+            batch_id: "batch".into(),
+        };
+        assert!(f.store.take_input("w1", input, 6).await.unwrap().is_empty());
+        f.store = open(&f._dir.path().join("t.db"), KEY).await;
+        let fallout = f
+            .store
+            .maintain_worker(
+                "w1",
+                actor(false),
+                change(PauseScope::Space, Action::CancelAll),
+                7,
+            )
+            .await
+            .unwrap();
+        assert_eq!(fallout.interrupted[0].run_id, report.run_id);
+        assert_eq!(
+            f.store.get_run(&other.id).await.unwrap().status,
+            RunStatus::Queued
+        );
+        assert!(
+            !f.store
+                .get_worker("w1", 7, LEASE, actor(false))
+                .await
+                .unwrap()
+                .maintenance
+                .idle_confirmed
+        );
+        f.store
+            .heartbeat("w1", 0, Default::default(), &[], LEASE, 8)
+            .await
+            .unwrap();
+        assert!(
+            f.store
+                .get_worker("w1", 8, LEASE, actor(false))
+                .await
+                .unwrap()
+                .maintenance
+                .idle_confirmed
+        );
+        for scope in [PauseScope::Owner, PauseScope::Admin, PauseScope::Space] {
+            assert!(f.store.claim_runs("w1", LEASE, 9).await.unwrap().is_empty());
+            f.store
+                .maintain_worker(
+                    "w1",
+                    actor(scope == PauseScope::Admin),
+                    change(scope, Action::Resume),
+                    10,
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(claim_one(&f, "w1", 11).await.id, other.id);
+    }
 }

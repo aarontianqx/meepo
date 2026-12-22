@@ -49,11 +49,11 @@ pub const LEASE_HEARTBEATS: u32 = 3;
 /// Seconds a request waits for its response before the connection is considered dead.
 pub const REQUEST_TIMEOUT_SECONDS: u64 = 30;
 
-/// Highest protocol version this build speaks.
-pub const PROTOCOL_VERSION: u32 = 7;
+/// Development peers must be built from the same revision and wire definitions.
+pub const BUILD_ID: &str = env!("MEEPO_BUILD");
 
 /// WebSocket subprotocol name of the worker channel.
-pub const SUBPROTOCOL: &str = "meepo.worker.v7";
+pub const SUBPROTOCOL: &str = "meepo.worker";
 
 /// Path of the worker channel.
 pub const WORKER_CHANNEL_PATH: &str = "/ws/worker";

@@ -37,7 +37,7 @@ impl MediaService {
     pub async fn fetch(&self, request: MediaRequest<'_>) -> Result<Media, DomainError> {
         if !self
             .store
-            .token_is_valid(request.token_hash, request.worker_id)
+            .token_is_valid(request.token_hash, request.worker_id, self.clock.now_ms())
             .await?
         {
             return Err(DomainError::Unauthorized("invalid worker token".to_owned()));

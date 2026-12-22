@@ -28,19 +28,20 @@ export MEEPO_ADMIN_TOKEN=<admin-token>
 MEEPO_CONSOLE_DIST=apps/meepo-console/dist cargo run --release -p meepo-server
 ```
 
-| Variable                             | Meaning                                                                                                                                       |
-| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MEEPO_SECRET_KEY` (required)        | 64 hex characters; encrypts provider and channel secrets stored in the database                                                               |
-| `MEEPO_DB`                           | SQLite file (default `meepo.db`)                                                                                                              |
-| `MEEPO_TURN_TIMEOUT_SECONDS`         | Positive seconds per interactive run. Omit for unlimited duration.                                                                            |
-| `MEEPO_INBOX_TTL_SECONDS`            | Positive seconds to retry incoming chat events before acceptance, default `86400`. Fixed on first receipt.                                    |
-| `MEEPO_TICKET_TIMEOUT_SECONDS`       | Positive seconds per running ticket attempt, default `7200`. Deploy the server and workers together when changing protocol versions.          |
-| `MEEPO_LISTEN`                       | `host:port` to listen on (default `127.0.0.1:8080`); expose it only behind a trusted network or an authenticating reverse proxy               |
-| `MEEPO_ADMIN_TOKEN`                  | Bearer token that identifies the platform admin                                                                                               |
-| `MEEPO_ALLOW_INSECURE_HEADER_AUTH=1` | Trust `x-meepo-user-id` / `x-meepo-user-name` as the caller's identity (default user `dev-user`); trusted networks and local development only |
-| `MEEPO_ADMIN_USER_IDS`               | Comma-separated user ids that are global admins (they manage **Models** and **Channels**, never private spaces)                               |
-| `MEEPO_CONSOLE_DIST`                 | Built console directory, served at `/`                                                                                                        |
-| `MEEPO_FEISHU_BASE_URL`              | Another Feishu/Lark OpenAPI host (a Lark tenant, or a fake for tests)                                                                         |
+| Variable                             | Meaning                                                                                                                                                      |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `MEEPO_SECRET_KEY` (required)        | 64 hex characters; encrypts provider and channel secrets stored in the database                                                                              |
+| `MEEPO_DB`                           | SQLite file (default `meepo.db`)                                                                                                                             |
+| `MEEPO_TURN_TIMEOUT_SECONDS`         | Positive seconds per interactive run. Omit for unlimited duration.                                                                                           |
+| `MEEPO_INBOX_TTL_SECONDS`            | Positive seconds to retry incoming chat events before acceptance, default `86400`. Fixed on first receipt.                                                   |
+| `MEEPO_TICKET_TIMEOUT_SECONDS`       | Positive seconds per running ticket attempt, default `7200`.                                                                                                 |
+| `MEEPO_RECOVERY_SECONDS`             | Positive seconds to reserve a started task after lease expiry while its original worker reconnects, default `600`. Existing execution deadlines still apply. |
+| `MEEPO_LISTEN`                       | `host:port` to listen on (default `127.0.0.1:8080`); expose it only behind a trusted network or an authenticating reverse proxy                              |
+| `MEEPO_ADMIN_TOKEN`                  | Bearer token that identifies the platform admin                                                                                                              |
+| `MEEPO_ALLOW_INSECURE_HEADER_AUTH=1` | Trust `x-meepo-user-id` / `x-meepo-user-name` as the caller's identity (default user `dev-user`); trusted networks and local development only                |
+| `MEEPO_ADMIN_USER_IDS`               | Comma-separated user ids that are global admins (they manage global registries and worker maintenance without access to private Space content)               |
+| `MEEPO_CONSOLE_DIST`                 | Built console directory, served at `/`                                                                                                                       |
+| `MEEPO_FEISHU_BASE_URL`              | Another Feishu/Lark OpenAPI host (a Lark tenant, or a fake for tests)                                                                                        |
 
 Losing or changing `MEEPO_SECRET_KEY` makes the stored keys unreadable: affected runs fail with `credentials_unreadable`. Replace header authentication with verified edge SSO before exposing the server to untrusted networks.
 
@@ -71,7 +72,9 @@ The first enrolled worker to register for an unbound space becomes its default `
 
 As a global admin, register a Feishu channel in **Channels** with its `appId`, `appSecret`, and target `spaceId`; the server picks it up within 10 seconds. Bind allowed group `chat_id`s from the space detail page or channel editor. An empty private-chat `allowedOpenIds` list admits any user able to message the bot. The server dials out to Feishu, so it needs no public URL.
 
-When using a reverse proxy, route both `/worker/media` and `/worker/media/send` to the server and allow request bodies up to 10 MiB. Upgrade the server and workers together. They must use the same worker protocol version.
+When using a reverse proxy, route both `/worker/media` and `/worker/media/send` to the server and allow request bodies up to 10 MiB. Build the server and workers together from the same checkout or the same source archive. Development builds compare their revision and protocol fingerprint during connection setup. A mismatch appears in **All workers** and in the worker log.
+
+For a planned upgrade, open **All workers → Maintenance** and select **Drain worker** on each affected machine. Wait for each worker to confirm it is idle. Replace the server and worker binaries, keep the worker data directories and start the new builds. Check connectivity and use **Lift pause** for each maintenance source. A Space pause only affects that Space. Stopping a worker process directly cancels its active tasks.
 
 In the Feishu Developer Console:
 
@@ -81,7 +84,7 @@ In the Feishu Developer Console:
 
 In a bound group, mentioning `@bot` in the main stream opens a dedicated thread session; subsequent replies inside an engaged thread require no mention, while replying to a main-stream message with `@bot` continues the group's main session. `/new` resets a private-chat or group-main session (group `/new` requires `@bot`). Use the streaming card's **停止** button or the console's **Stop** action to interrupt an active run.
 
-Deploy the server and workers together using worker protocol v7. To enable cross-group retrieval, have the user message the bot first. In **Settings → Members**, the Space owner can link that verified sender to an existing identity or create an ordinary member. This opens recorded history in all bound groups, including future bindings. Review the [sharing and retention rules](specs/features/session-retrieval.md) before adding members or groups. Webhook access is a separate opt-in for the current token.
+To enable cross-group retrieval, have the user message the bot first. In **Settings → Members**, the Space owner can link that verified sender to an existing identity or create an ordinary member. This opens recorded history in all bound groups, including future bindings. Review the [sharing and retention rules](specs/features/session-retrieval.md) before adding members or groups. Webhook access is a separate opt-in for the current token.
 
 ## Worker configuration
 
@@ -220,7 +223,7 @@ pnpm check                                # lint, typecheck, tests and contract 
 `scripts/smoke-real.mjs` drives a running server and a release worker through five turns (plain reply, file tools, shell timezone, image input, journal continuity) for every registered model. Real-deployment regression cases are listed in [`specs/testing/regression-catalog.md`](specs/testing/regression-catalog.md).
 
 - **Single control-plane instance**: Embedded SQLite and per-channel Feishu WebSocket connections assume a single `meepo-server` process. Back up SQLite with the SQLite backup API, or after stopping the server (copying WAL files safely).
-- **Upgrades**: SQLite schema migrations apply automatically on startup without wiping data; always back up the database before upgrading. Server and worker must speak the same wire protocol version; a mismatched worker is rejected at registration, so upgrade both together.
+- **Upgrades**: SQLite schema migrations apply automatically on startup without wiping data; always back up the database before upgrading. Use matching development builds and drain active workers before upgrading.
 - **Security boundaries**: Channel secrets and tenant tokens never leave `meepo-server` (Feishu files and images are proxied through the server's authorized media endpoint). Model API keys are encrypted at rest on the server and injected over the worker WebSocket per dispatch: use `wss://` (TLS) whenever workers connect across network boundaries, and enroll only workers whose host operators are trusted with the space's model credentials.
 
 Use a separate Feishu application for each active deployment. Simultaneous long connections for one application can split incoming events between deployments.

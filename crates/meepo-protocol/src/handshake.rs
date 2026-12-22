@@ -11,14 +11,6 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
 
-/// Protocol versions a worker can speak.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProtocolRange {
-    pub min: u32,
-    pub max: u32,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkerOs {
@@ -36,7 +28,6 @@ pub struct Capacity {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct HelloParams {
-    pub protocol: ProtocolRange,
     /// Stable identifier the worker generated and persisted itself.
     pub worker_id: String,
     pub hostname: String,
@@ -63,8 +54,7 @@ pub struct ConnectionLimits {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HelloResult {
-    /// The version both sides will speak.
-    pub protocol: u32,
+    pub version: String,
     /// Spaces the worker's enrollment token authorizes it to serve.
     pub space_ids: Vec<String>,
     pub heartbeat_sec: u32,
@@ -91,6 +81,7 @@ pub struct ReconcileParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconcileResult {
+    pub leases_ms: BTreeMap<String, u64>,
     pub retired_sessions: Vec<String>,
     pub remaining_ms: BTreeMap<String, u64>,
     /// Runs the worker still owns and may keep executing.

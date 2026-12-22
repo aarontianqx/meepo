@@ -61,7 +61,7 @@ request!(
     Heartbeat,
     "worker.heartbeat",
     HeartbeatParams,
-    crate::handshake::Empty
+    std::collections::BTreeMap<String,u64>
 );
 request!(EventsAppend, "events.append", AppendParams, AppendResult);
 request!(ToolCall, "tool.call", ToolCallParams, ToolCallResult);

@@ -1,9 +1,11 @@
 import type { SpaceView, WorkerNode } from '../../api/contract.generated';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { MaintenanceModal } from './MaintenanceModal';
+import { Button } from '../../ui/Button';
 
 import { absoluteTime } from '../../lib/format';
 import { workerStatus } from '../../lib/status';
-import { Chip, StatusBadge } from '../../ui/Badge';
+import { Badge, Chip, StatusBadge } from '../../ui/Badge';
 import { Icon } from '../../ui/Icon';
 import { Time } from '../../ui/Misc';
 
@@ -14,6 +16,7 @@ export function WorkerRow({
   label,
   badge,
   actions,
+  spaceId,
 }: {
   worker: WorkerNode;
   /** Name given to the join token this worker used; several workers can share a hostname. */
@@ -22,7 +25,10 @@ export function WorkerRow({
   spaces: SpaceView[];
   badge?: ReactNode;
   actions?: ReactNode;
+  spaceId?: string;
 }): React.JSX.Element {
+  const [open, setOpen] = useState(false);
+  const m = worker.maintenance;
   const known = worker.spaceIds
     .map((id) => spaces.find((s) => s.id === id))
     .filter((s): s is SpaceView => s !== undefined);
@@ -39,6 +45,20 @@ export function WorkerRow({
           <strong className='truncate'>{label ?? worker.hostname}</strong>
           <StatusBadge status={workerStatus(worker.status)} size='sm' />
           {badge}
+          {worker.version !== worker.serverVersion && (
+            <Badge tone='warn' size='sm'>
+              Build mismatch
+            </Badge>
+          )}
+          {m.ownerPaused || m.adminPaused ? (
+            <Badge tone='warn' size='sm'>
+              {m.idleConfirmed ? 'Paused · idle' : offline ? 'Paused' : 'Draining'}
+            </Badge>
+          ) : spaceId && m.pausedSpaces.includes(spaceId) ? (
+            <Badge tone='warn' size='sm'>
+              Dispatch paused
+            </Badge>
+          ) : null}
         </div>
         <div className='worker-sub'>
           {label ? (
@@ -52,7 +72,9 @@ export function WorkerRow({
             <Time at={worker.lastHeartbeatAt} />
           </span>
           <span className='faint'>·</span>
-          <span>v{worker.version}</span>
+          <span className='truncate' title={worker.version}>
+            {worker.version}
+          </span>
           {!offline &&
             Object.entries(worker.extensionFailures).map(([name, reason]) => (
               <span key={name} className='text-danger'>
@@ -103,7 +125,20 @@ export function WorkerRow({
           />
         </div>
       </div>
-      {actions ? <div className='worker-actions'>{actions}</div> : null}
+      <div className='worker-actions row-wrap'>
+        {actions}
+        <Button size='sm' onClick={() => setOpen(true)}>
+          Maintenance
+        </Button>
+      </div>
+      {open && (
+        <MaintenanceModal
+          worker={worker}
+          spaces={spaces}
+          spaceId={spaceId}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </li>
   );
 }

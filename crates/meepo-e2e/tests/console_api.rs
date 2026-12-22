@@ -532,3 +532,72 @@ mod served_console {
         assert_eq!(get("/ws/nothing").await.status(), 404);
     }
 }
+
+#[tokio::test]
+async fn maintenance_is_scoped_and_never_includes_task_content() {
+    let stack = Stack::start().await;
+    let alice = stack.console.as_user("alice");
+    let bob = stack.console.as_user("bob");
+    let a = alice.post("/api/spaces", json!({"name":"one"})).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let b = alice.post("/api/spaces", json!({"name":"two"})).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    alice
+        .post(&format!("/api/spaces/{a}/members"), json!({"userId":"bob"}))
+        .await;
+    let token = alice
+        .post("/api/enrollments", json!({"spaceIds":[a,b]}))
+        .await;
+    let worker = TestWorker::start(
+        format!("ws://{}", stack.addr()),
+        token["token"].as_str().unwrap(),
+        ScriptedModels::new(vec![]).provider(),
+    );
+    worker.connected().await;
+    let path = format!("/api/workers/{}", worker.worker.worker_id());
+    let control = format!("{path}/maintenance");
+    let node = bob.get(&path).await;
+    assert_eq!(node["spaceIds"], json!([a]));
+    assert!(!node.to_string().contains(&b));
+    for body in [
+        json!({"scope":"owner","action":"pause"}),
+        json!({"scope":"admin","action":"pause"}),
+        json!({"scope":"space","spaceId":b,"action":"pause"}),
+        json!({"scope":"admin","spaceId":a,"action":"pause"}),
+    ] {
+        assert_eq!(status(&bob, Method::POST, &control, body).await, 401);
+    }
+    bob.post(
+        &control,
+        json!({"scope":"space","spaceId":a,"action":"pause"}),
+    )
+    .await;
+    alice
+        .post(&control, json!({"scope":"owner","action":"pause"}))
+        .await;
+    stack
+        .console
+        .post(&control, json!({"scope":"admin","action":"pause"}))
+        .await;
+    let node = alice
+        .post(&control, json!({"scope":"owner","action":"resume"}))
+        .await;
+    assert_eq!(node["maintenance"]["adminPaused"], true);
+    assert_eq!(node["maintenance"]["ownerPaused"], false);
+    assert_eq!(node["maintenance"]["pausedSpaces"], json!([a]));
+    assert_eq!(
+        status(
+            &bob,
+            Method::POST,
+            &control,
+            json!({"scope":"space","action":"cancel","spaceId":a,"runId":"unknown"})
+        )
+        .await,
+        409
+    );
+    worker.stop().await;
+}

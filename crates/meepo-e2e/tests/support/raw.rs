@@ -44,7 +44,7 @@ impl RawWorker {
         }
         headers.insert(
             "Sec-WebSocket-Protocol",
-            HeaderValue::from_static("meepo.worker.v7"),
+            HeaderValue::from_static(meepo_protocol::limits::SUBPROTOCOL),
         );
         let (socket, _) = connect_async(request).await?;
         Ok(RawWorker {
@@ -134,13 +134,12 @@ impl RawWorker {
     }
 
     /// `worker.hello` for `worker_id`.
-    pub async fn hello(&mut self, worker_id: &str, protocol: (u32, u32)) -> Result<Value, Failure> {
+    pub async fn hello(&mut self, worker_id: &str, version: &str) -> Result<Value, Failure> {
         self.call(
             "worker.hello",
             json!({
-                "protocol": {"min": protocol.0, "max": protocol.1},
                 "workerId": worker_id, "hostname": "raw-host", "os": "linux", "arch": "x86_64",
-                "tags": [], "capacity": {"maxSlots": 2}, "version": "0", "features": []
+                "tags": [], "capacity": {"maxSlots": 2}, "version": version, "features": []
             }),
         )
         .await
@@ -148,7 +147,9 @@ impl RawWorker {
 
     /// The whole handshake with nothing active.
     pub async fn greet(&mut self, worker_id: &str) {
-        self.hello(worker_id, (7, 7)).await.unwrap();
+        self.hello(worker_id, meepo_protocol::limits::BUILD_ID)
+            .await
+            .unwrap();
         self.call(
             "run.reconcile",
             json!({"active": [], "recentlyFinished": []}),

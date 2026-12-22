@@ -20,5 +20,7 @@ pub use agent::{
 };
 pub use journal::{Journal, JournalError};
 pub use message::{Image, Message, Opaque, Part};
-pub use model::{Effort, ModelClient, ModelError, ModelEvent, ModelRequest, Stop, ToolSpec, Usage};
+pub use model::{
+    Effort, ExecutionGate, ModelClient, ModelError, ModelEvent, ModelRequest, Stop, ToolSpec, Usage,
+};
 pub use tool::{Tool, ToolImage, ToolOutput};

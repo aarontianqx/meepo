@@ -14,6 +14,7 @@ use crate::secret::SecretKey;
 /// The control-plane database.
 #[derive(Clone)]
 pub struct SqliteStore {
+    pub(crate) recovery_ms: i64,
     pub(crate) timeouts: (Option<u32>, u32),
     pub(crate) db: Db,
     /// Seals provider keys before they are written and opens them when a run is dispatched.
@@ -21,6 +22,10 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
+    pub fn with_recovery(mut self, seconds: u32) -> Self {
+        self.recovery_ms = i64::from(seconds) * 1000;
+        self
+    }
     pub fn with_timeouts(mut self, turn: Option<u32>, ticket: u32) -> Self {
         self.timeouts = (turn, ticket);
         self
@@ -37,6 +42,7 @@ impl SqliteStore {
             .await
             .map_err(OpenError::from_tx)?;
         Ok(SqliteStore {
+            recovery_ms: 600_000,
             timeouts: (None, 7200),
             db,
             secrets: Arc::new(secrets),

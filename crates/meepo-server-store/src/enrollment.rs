@@ -48,7 +48,11 @@ fn enrollment_spaces(conn: &Connection, id: &str) -> Result<Vec<String>, StoreEr
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-fn is_manager(conn: &Connection, space_id: &str, user_id: &str) -> Result<bool, StoreError> {
+pub(crate) fn is_manager(
+    conn: &Connection,
+    space_id: &str,
+    user_id: &str,
+) -> Result<bool, StoreError> {
     Ok(conn
         .query_row(
             "SELECT 1 FROM space_members WHERE space_id = ?1 AND user_id = ?2 AND role IN ('owner','operator')",
@@ -221,7 +225,7 @@ impl EnrollmentStore for SqliteStore {
         enrollment_id: &str,
         user_id: &str,
         now: i64,
-    ) -> Result<(), DomainError> {
+    ) -> Result<meepo_server_domain::Fallout, DomainError> {
         let (enrollment_id, user_id) = (enrollment_id.to_owned(), user_id.to_owned());
         self.write(move |tx| {
             let record = load_enrollment(tx, &enrollment_id)?;
@@ -239,9 +243,41 @@ impl EnrollmentStore for SqliteStore {
                 "UPDATE enrollments SET revoked_at = COALESCE(revoked_at, ?2) WHERE id = ?1",
                 params![enrollment_id, now],
             )?;
-            Ok(())
+            let mut fallout = meepo_server_domain::Fallout::default();
+            if let Some(id) = record.worker_id {
+                for run in crate::worker::held_runs(tx, &id)? {
+                    if run.status == meepo_core::RunStatus::Running {
+                        crate::tickets::fail_held_run(
+                            tx,
+                            &run,
+                            "lease_lost",
+                            "enrollment revoked",
+                            now,
+                        )?;
+                    } else {
+                        crate::worker::release_unstarted(tx, &run, now)?;
+                    }
+                    fallout.interrupted.push(meepo_server_domain::Interrupted {
+                        run_id: run.id,
+                        worker_id: id.clone(),
+                    });
+                }
+            }
+            Ok(fallout)
         })
         .await
+    }
+
+    async fn maintain_worker(
+        &self,
+        id: &str,
+        viewer: meepo_server_domain::WorkerViewer,
+        change: meepo_server_domain::MaintenanceChange,
+        now: i64,
+    ) -> Result<meepo_server_domain::Fallout, DomainError> {
+        let id = id.to_owned();
+        self.write(move |tx| crate::maintenance::apply(tx, &id, &viewer, change, now))
+            .await
     }
 
     async fn list_workers(
@@ -249,9 +285,11 @@ impl EnrollmentStore for SqliteStore {
         space_id: Option<&str>,
         now: i64,
         offline_after_ms: i64,
+        viewer: meepo_server_domain::WorkerViewer,
     ) -> Result<Vec<WorkerNode>, DomainError> {
         let space_id = space_id.map(str::to_owned);
-        self.read(move |conn| {
+        self.read(move |connection| {
+            let conn=&connection.unchecked_transaction()?;
             let mut statement = conn.prepare(
                 "SELECT id, hostname, tags, max_slots, active_slots, last_seen_at, version,cleanup_warnings,extension_failures \
                  FROM workers ORDER BY hostname, id",
@@ -261,7 +299,9 @@ impl EnrollmentStore for SqliteStore {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let mut nodes = Vec::new();
             for mut node in rows {
-                node.space_ids = worker_spaces(conn, &node.id, now)?;
+                if !crate::maintenance::project(conn, &mut node, &viewer, now)? {
+                    continue;
+                }
                 if space_id.as_ref().is_none_or(|s| node.space_ids.contains(s)) {
                     nodes.push(node);
                 }
@@ -276,9 +316,11 @@ impl EnrollmentStore for SqliteStore {
         worker_id: &str,
         now: i64,
         offline_after_ms: i64,
+        viewer: meepo_server_domain::WorkerViewer,
     ) -> Result<WorkerNode, DomainError> {
         let worker_id = worker_id.to_owned();
-        self.read(move |conn| {
+        self.read(move |connection| {
+            let conn=&connection.unchecked_transaction()?;
             let mut node = conn
                 .query_row(
                     "SELECT id, hostname, tags, max_slots, active_slots, last_seen_at, version,cleanup_warnings,extension_failures \
@@ -288,7 +330,9 @@ impl EnrollmentStore for SqliteStore {
                 )
                 .optional()?
                 .ok_or_else(|| DomainError::NotFound(format!("worker {worker_id}")))?;
-            node.space_ids = worker_spaces(conn, &node.id, now)?;
+            if !crate::maintenance::project(conn, &mut node, &viewer, now)? {
+                return Err(DomainError::Unauthorized("worker outside your spaces".into()).into());
+            }
             Ok(node)
         })
         .await
@@ -316,13 +360,19 @@ fn node_from_row(row: &Row, now: i64, offline_after_ms: i64) -> rusqlite::Result
         status,
         last_heartbeat_at: last_seen,
         version: row.get(6)?,
+        server_version: meepo_protocol::limits::BUILD_ID.into(),
+        maintenance: Default::default(),
         cleanup_warnings: row.get(7)?,
         extension_failures: serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or_default(),
     })
 }
 
 /// The spaces a worker's live enrollment covers.
-fn worker_spaces(conn: &Connection, worker_id: &str, now: i64) -> Result<Vec<String>, StoreError> {
+pub(crate) fn worker_spaces(
+    conn: &Connection,
+    worker_id: &str,
+    now: i64,
+) -> Result<Vec<String>, StoreError> {
     let mut statement = conn.prepare(
         "SELECT s.space_id FROM enrollments e JOIN enrollment_spaces s ON s.enrollment_id = e.id \
          WHERE e.worker_id = ?1 AND e.revoked_at IS NULL AND (e.expires_at IS NULL OR e.expires_at > ?2) \

@@ -13,19 +13,21 @@
 
 ## 2. Role Capability Matrix
 
-| Surface / Action                                                   | Space `operator` | Space `owner` | Global `admin` (non-member) |
-| ------------------------------------------------------------------ | :--------------: | :-----------: | :-------------------------: |
-| Create a new Space (becomes initial `owner`)                       |        ✓         |       ✓       |              ✓              |
-| View/edit Space settings, preset, model (`model-options`), chats   |        ✓         |       ✓       |              —              |
-| Rename Space                                                       |        ✓         |       ✓       |              —              |
-| Switch Space `boundWorkerId` (triggers `main` rebind)              |        ✓         |       ✓       |              —              |
-| Issue/revoke enrollment tokens & rotate/revoke webhook token       |        ✓         |       ✓       |              —              |
-| View Space usage totals, Workers, Conversations, Schedules, Memory |        ✓         |       ✓       |              —              |
-| Inject a note, stop an active Run, close a Conversation            |        ✓         |       ✓       |              —              |
-| Create/cancel Ticket; Retry (`requeue`) or Abandon review          |        ✓         |       ✓       |              —              |
-| Add Space members (`operator`)                                     |        ✓         |       ✓       |              —              |
-| Remove Space member, transfer ownership, or **Delete Space**       |        —         |       ✓       |              —              |
-| Manage global **Models**, **Channels** and **Instructions**        |        —         |       —       |              ✓              |
+| Surface / Action                                                   | Space `operator`  |   Space `owner`   | Global `admin` (non-member) |
+| ------------------------------------------------------------------ | :---------------: | :---------------: | :-------------------------: |
+| Create a new Space (becomes initial `owner`)                       |         ✓         |         ✓         |              ✓              |
+| View/edit Space settings, preset, model (`model-options`), chats   |         ✓         |         ✓         |              —              |
+| Rename Space                                                       |         ✓         |         ✓         |              —              |
+| Switch Space `boundWorkerId` (triggers `main` rebind)              |         ✓         |         ✓         |              —              |
+| Issue/revoke enrollment tokens & rotate/revoke webhook token       |         ✓         |         ✓         |              —              |
+| View Space usage totals, Workers, Conversations, Schedules, Memory |         ✓         |         ✓         |              —              |
+| Inject a note, stop an active Run, close a Conversation            |         ✓         |         ✓         |              —              |
+| Create/cancel Ticket; Retry (`requeue`) or Abandon review          |         ✓         |         ✓         |              —              |
+| Add Space members (`operator`)                                     |         ✓         |         ✓         |              —              |
+| Remove Space member, transfer ownership, or **Delete Space**       |         —         |         ✓         |              —              |
+| Pause and cancel held work within a managed Space                  |         ✓         |         ✓         |              —              |
+| Inspect and drain a machine across Spaces                          | Enrollment issuer | Enrollment issuer |              ✓              |
+| Manage global **Models**, **Channels** and **Instructions**        |         —         |         —         |              ✓              |
 
 Role-dependent controls are **hidden, not disabled with errors**: operators never see owner-only actions, and non-admins see no Platform registry entries (a direct URL shows an "Administrators only" state). The caller's identity and admin flag come from `GET /api/me`.
 
@@ -45,7 +47,7 @@ Sidebar
 - **Routing**: Hash routes keep deep links working behind any reverse-proxy prefix and need no server fallback rules — `#/s/:spaceId/<section>[/<item>][?query]`, `#/spaces`, `#/workers`, `#/models`, `#/channels`, `#/instructions`. The last visited space is remembered locally and opened on the bare root.
 - **Item selection** lives in the URL (`conversations/<sessionId>`, `tickets/<ticketId>`, `memory/<path>`, `settings/<tab>`), so every view is linkable and survives reload.
 - **Query hints**: `?new=1` opens the creation dialog of a section (tickets, schedules, spaces); `?filter=<active|review|completed|failed>` preselects a Tickets filter. Overview and the space switcher use these to deep-link into actions.
-- **Sidebar signals**: a Tickets badge shows the number of tickets needing review (warning tone) or, when none, in progress; Workers shows a dot when no worker is online.
+- **Sidebar signals**: a Tickets badge shows the number of tickets needing review (warning tone) or, when none, in progress; Workers shows a dot when no worker accepts dispatch.
 - **Master-detail**: Conversations, Tickets, and Memory show a list beside a detail pane. Below `900px` the sidebar becomes a drawer and the split views collapse to one pane at a time with a back control.
 - **Live data**. Share requests and invalidate affected queries on mutation. Load modules independently. Display a local retry on first failure. Keep the last successful snapshot with a stale warning and timestamp on transient failure. Retry automatically and on demand. Evict revoked or deleted data, discard superseded responses and clear caches on identity change. Mutations always require server authorization.
 
@@ -61,7 +63,7 @@ Sidebar
 The landing page of a Space answers "is everything fine, and what should I do next?":
 
 - **Get started**. Check effective model configuration, usable workers and a completed interaction or successful Ticket. A main session needs its bound worker. An independent Ticket needs a matching worker. No particular channel or task type is mandatory. Hide onboarding permanently after success. Continue showing model, primary worker, routing and delivery problems, responsible roles and permitted actions.
-- **Needs attention**: Actionable alerts only — tickets awaiting manual review, tickets failed in the last 24 h, all workers offline, tickets waiting over 10 minutes for a worker (likely a tag mismatch). Absent when healthy.
+- **Needs attention**: Actionable alerts only — tickets awaiting manual review, tickets failed in the last 24 h, all workers offline or paused, tickets waiting over 10 minutes for a worker (likely a tag mismatch). Absent when healthy.
 - **At a glance**: Counts of conversations, tickets in progress, workers online (with slot use), and usage totals (`runCount`, input/output tokens; cost shown only when at least one run reported it — unreported cost is never shown as `$0.00`).
 - **Recent conversations / tickets** and **upcoming schedules**.
 - Primary action: **New ticket**.
@@ -99,7 +101,8 @@ Worker rows report prolonged workspace waits since process start and sanitized e
 - **Space workers**: Connected workers (hostname or the name of the join token that enrolled it, status, heartbeat age, version, spaces served, tags, slot usage); the **Primary** worker is the one `main` sessions follow, and **Make primary** (`POST /api/spaces/:id/binding`) asks for confirmation noting that active main conversations will be interrupted and migrated while thread conversations stay where they are.
 - **Add worker**: When the user already runs workers that do not serve this space yet (live tokens they issued, `GET /api/enrollments` without `spaceId`), the dialog first offers **A worker I already run**: pick one and **Add to this space** (`POST /api/enrollments/:id/spaces`); it serves the space at once, with a note that spaces sharing a worker share its machine. Otherwise, or via **A new machine**, a two-step dialog — name the join token (validity defaults to _Never expires_; optionally cover more spaces) then show the ready-to-run start command with the plaintext token **once** and a one-time warning, polling until the worker connects. The command sets `MEEPO_WORKER_TOKEN` and `MEEPO_SERVER_URL` to the issued token and WebSocket origin respectively, using `wss` for HTTPS and `ws` for HTTP. The worker appends `/ws/worker` once.
 - **Join tokens**: Table with state _Waiting for a worker_ / _In use_ / _Expired_ / _Revoked_, creator, created and last-used times, and **Revoke**. A token binds permanently to the first worker that uses it, and an expired token also blocks reconnect — the dialog states both.
-- **All workers** (Platform): Workers across all the user's spaces.
+- **All workers** shows the machines the caller can inspect. Show build mismatch separately from connectivity with both identifiers and the required installation step. A token binding alone cannot prove that the worker connected.
+- **Maintenance** shows pause sources, affected Spaces, held tasks, their phase and elapsed time. Global controls appear under All workers and Space controls on that Space’s Workers page. Show draining until an idle heartbeat confirms a machine-wide pause. Waiting has no time limit. Allow lifting the caller’s pause or confirming cancellation of one or all held tasks in its scope. Explain the impact on Tickets and possible external effects. Installation and restart remain local operations.
 
 ### 4.8 Settings
 

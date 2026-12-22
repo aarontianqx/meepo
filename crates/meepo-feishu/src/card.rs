@@ -244,7 +244,7 @@ fn failure_notice(code: Option<&str>, error: &str) -> String {
         }
         Some("aborted") => "> ⏹ 已停止".to_owned(),
         Some("session_changed") => "> ⚠️ 任务失败：会话已被重置或换绑，本次执行已中断。".to_owned(),
-        Some("worker_lost") => "> ⚠️ 任务失败：Worker 连接中断，本次执行无法继续。".to_owned(),
+        Some("worker_lost") => "> ⚠️ 任务失败：Worker 进程已丢失本次任务。已保留可用的工作记录，请先核实未确认的操作，再发消息继续。".to_owned(),
         Some("lease_lost") => {
             "> ⚠️ 任务失败：Worker 连接中断，本次执行已终止。已发生的外部操作可能仍需核实。"
                 .to_owned()
@@ -556,7 +556,7 @@ mod tests {
         );
         assert_eq!(state.tools[1].state, ToolState::Failed);
         assert_eq!(state.phase, Phase::Failed);
-        assert!(state.text.starts_with("> ⚠️ 任务失败：Worker 连接中断"));
+        assert!(state.text.contains("请先核实未确认的操作"));
     }
 
     #[test]

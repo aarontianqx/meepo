@@ -4,6 +4,9 @@
  */
 export type Activity = 'model' | 'summary' | 'summary_request' | 'rebuild' | 'retry' | 'repeating';
 export type ChannelKind = 'feishu';
+export type WorkerPhase = 'dispatched' | 'running' | 'recovering';
+export type MaintenanceAction = 'pause' | 'resume' | 'cancel' | 'cancel_all';
+export type PauseScope = 'owner' | 'admin' | 'space';
 /**
  * Who last wrote an entry.
  */
@@ -283,6 +286,31 @@ export interface IssuedEnrollment {
   spaceIds: string[];
   token: string;
   workerId?: string | null;
+}
+export interface Maintenance {
+  admin: boolean;
+  adminPaused: boolean;
+  idleConfirmed: boolean;
+  owner: boolean;
+  ownerPaused: boolean;
+  pausedSpaces: string[];
+  tasks: WorkerTask[];
+}
+/**
+ * Operational metadata only. Never include prompts or tool data here.
+ */
+export interface WorkerTask {
+  phase: WorkerPhase;
+  runId: string;
+  since: number;
+  spaceId: string;
+  ticket: boolean;
+}
+export interface MaintenanceChange {
+  action: MaintenanceAction;
+  runId?: string | null;
+  scope: PauseScope;
+  spaceId?: string | null;
 }
 /**
  * Who the caller is, as `GET /api/me` shows it.
@@ -853,7 +881,9 @@ export interface WorkerNode {
   hostname: string;
   id: string;
   lastHeartbeatAt: number;
+  maintenance: Maintenance;
   maxSlots: number;
+  serverVersion: string;
   /**
    * The spaces its live enrollment covers.
    */

@@ -34,7 +34,8 @@ async fn fixture() -> Fixture {
         SecretKey::parse(KEY).unwrap(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .with_recovery(0);
     let space = store
         .create_space(
             "owner",
@@ -109,7 +110,7 @@ async fn fixture() -> Fixture {
                 arch: "x86_64".to_owned(),
                 tags: vec![],
                 max_slots: 2,
-                version: "0".to_owned(),
+                version: meepo_protocol::limits::BUILD_ID.to_owned(),
             },
             0,
         )
@@ -788,4 +789,50 @@ mod retrieval_authority {
         f.store.add_member(&f.space.id, "ops", 1003).await.unwrap();
         assert!(!lookup(&f, &run).await);
     }
+}
+
+#[tokio::test]
+async fn maintenance_cancels_a_held_ticket_and_preserves_pending_work() {
+    use meepo_server_domain::{MaintenanceAction, MaintenanceChange, PauseScope, WorkerViewer};
+    let f = fixture().await;
+    let active = ticket(&f, true, 1).await;
+    let run = claim(&f, 2).await;
+    start(&f, &active.id, &run, 3).await;
+    let pending = ticket(&f, true, 4).await;
+    let viewer = WorkerViewer {
+        user_id: "owner".into(),
+        admin: false,
+    };
+    let change = |action, run_id| MaintenanceChange {
+        action,
+        run_id,
+        scope: PauseScope::Space,
+        space_id: Some(f.space.id.clone()),
+    };
+    f.store
+        .maintain_worker(
+            "w1",
+            viewer.clone(),
+            change(MaintenanceAction::Pause, None),
+            5,
+        )
+        .await
+        .unwrap();
+    assert!(f.store.claim_runs("w1", LEASE, 6).await.unwrap().is_empty());
+    let stopped = f
+        .store
+        .maintain_worker(
+            "w1",
+            viewer,
+            change(MaintenanceAction::Cancel, Some(run.0.clone())),
+            7,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stopped.interrupted[0].run_id, run.0);
+    assert_eq!(
+        f.store.get_ticket(&active.id).await.unwrap().status,
+        TicketStatus::Cancelled
+    );
+    assert_eq!(f.store.get_ticket(&pending.id).await.unwrap().attempt, 0);
 }

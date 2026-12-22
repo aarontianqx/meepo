@@ -178,17 +178,18 @@ pub fn accept(
         .models
         .client(&dispatch.model)
         .map_err(|reason| (RejectReason::Unsupported, reason))?;
-    let model: Arc<dyn ModelClient> = Arc::new(crate::team::Limited {
-        inner: model,
-        pool: env.model_pool.clone(),
-        owner: dispatch.run_id.clone(),
-        endpoint: dispatch.model.base_url.clone(),
-    });
     let channel = Arc::new(RunChannel::new(
         dispatch.run_id.clone(),
         dispatch.dispatch_epoch,
         env.link.clone(),
     ));
+    let model: Arc<dyn ModelClient> = Arc::new(crate::team::Limited {
+        inner: model,
+        channel: channel.clone(),
+        pool: env.model_pool.clone(),
+        owner: dispatch.run_id.clone(),
+        endpoint: dispatch.model.base_url.clone(),
+    });
     let handle = Arc::new(RunHandle {
         run_id: dispatch.run_id,
         session_id,
@@ -472,6 +473,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
                 references,
                 &task_dir,
                 run.image_input,
+                run.model.gate(),
             )=>result };
             images = attached.images;
             migrated.then_some("<workspace-change>This session moved to a fresh workspace. Prior files and child agents did not migrate. Verify local state before continuing.</workspace-change>")

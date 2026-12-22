@@ -164,7 +164,7 @@ mod private_chat {
             feishu
                 .reply_texts()
                 .iter()
-                .any(|text| text.contains("没有在线的 worker"))
+                .any(|text| text.contains("没有可接收任务的 Worker"))
         })
         .await;
 

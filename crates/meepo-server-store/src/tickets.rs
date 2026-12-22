@@ -226,45 +226,7 @@ impl TicketStore for SqliteStore {
         now: i64,
     ) -> Result<(Ticket, Fallout), DomainError> {
         let ticket_id = ticket_id.to_owned();
-        self.write(move |tx| {
-            let ticket = load_ticket(tx, &ticket_id)?;
-            let ticket = match ticket.status {
-                TicketStatus::Cancelled => ticket,
-                TicketStatus::Completed | TicketStatus::Failed => {
-                    return Err(DomainError::Conflict(
-                        "the ticket has finished and cannot be cancelled".to_owned(),
-                    )
-                    .into());
-                }
-                _ => {
-                    let runs = unfinished_runs(tx, &ticket_id)?;
-                    for run in &runs {
-                        if crate::rows::deadline_passed(tx, run, now)? {
-                            fail_held_run(tx, run, "timeout", "Run deadline exceeded", now)?;
-                            return Ok((load_ticket(tx, &ticket_id)?, to_stop(tx, &ticket_id)?));
-                        }
-                    }
-                    // The ticket moves first, so failing its runs does not look like a lost attempt.
-                    let cancelled = finish(
-                        tx,
-                        &ticket_id,
-                        TicketStatus::Cancelled,
-                        "cancelled",
-                        None,
-                        now,
-                    )?;
-                    for run in runs {
-                        match run.status {
-                            RunStatus::Queued => crate::rows::drop_run(tx, &run, now)?,
-                            _ => fail_run(tx, &run, "cancelled", "the ticket was cancelled", now)?,
-                        }
-                    }
-                    cancelled
-                }
-            };
-            Ok((ticket, to_stop(tx, &ticket_id)?))
-        })
-        .await
+        self.write(move |tx| cancel_tx(tx, &ticket_id, now)).await
     }
 
     async fn expire_unclaimed_tickets(&self, now: i64) -> Result<u32, DomainError> {
@@ -586,4 +548,47 @@ pub(crate) fn attempt_timeout(conn: &Connection, run: &Run, now: i64) -> Result<
             now,
         )
     }
+}
+
+pub(crate) fn cancel_tx(
+    tx: &Connection,
+    ticket_id: &str,
+    now: i64,
+) -> Result<(Ticket, Fallout), StoreError> {
+    let ticket = load_ticket(tx, ticket_id)?;
+    let ticket = match ticket.status {
+        TicketStatus::Cancelled => ticket,
+        TicketStatus::Completed | TicketStatus::Failed => {
+            return Err(DomainError::Conflict(
+                "the ticket has finished and cannot be cancelled".to_owned(),
+            )
+            .into());
+        }
+        _ => {
+            let runs = unfinished_runs(tx, ticket_id)?;
+            for run in &runs {
+                if crate::rows::deadline_passed(tx, run, now)? {
+                    fail_held_run(tx, run, "timeout", "Run deadline exceeded", now)?;
+                    return Ok((load_ticket(tx, ticket_id)?, to_stop(tx, ticket_id)?));
+                }
+            }
+            // The ticket moves first, so failing its runs does not look like a lost attempt.
+            let cancelled = finish(
+                tx,
+                ticket_id,
+                TicketStatus::Cancelled,
+                "cancelled",
+                None,
+                now,
+            )?;
+            for run in runs {
+                match run.status {
+                    RunStatus::Queued => crate::rows::drop_run(tx, &run, now)?,
+                    _ => fail_run(tx, &run, "cancelled", "the ticket was cancelled", now)?,
+                }
+            }
+            cancelled
+        }
+    };
+    Ok((ticket, to_stop(tx, ticket_id)?))
 }

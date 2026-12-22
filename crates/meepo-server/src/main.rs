@@ -36,6 +36,7 @@ async fn main() -> Result<()> {
         .context("MEEPO_SECRET_KEY")?,
         echo_tool: false,
         heartbeat_sec: 15,
+        recovery_seconds: seconds("MEEPO_RECOVERY_SECONDS")?.unwrap_or(600),
         turn_timeout_seconds: seconds("MEEPO_TURN_TIMEOUT_SECONDS")?,
         ticket_timeout_seconds: seconds("MEEPO_TICKET_TIMEOUT_SECONDS")?.unwrap_or(7200),
         feishu_rescan: Duration::from_secs(10),

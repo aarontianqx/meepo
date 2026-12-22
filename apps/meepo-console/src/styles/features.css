@@ -1188,6 +1188,13 @@ mark {
   text-align: right;
 }
 
+.maintenance-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .worker-actions {
   flex: none;
 }

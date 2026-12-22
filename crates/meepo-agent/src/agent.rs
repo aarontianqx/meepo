@@ -424,9 +424,17 @@ impl Agent {
             let conflict = keys
                 .iter()
                 .any(|k| counts.get(k).is_some_and(|count| *count > 1));
+            let gate = self.model.gate();
             let tool = self.tools.get(name).cloned();
             let (id, args, cancel) = (id.clone(), args.clone(), tool_cancel.clone());
             async move {
+                if !crate::model::admitted(gate, &cancel).await {
+                    return ToolOutput {
+                        is_error: true,
+                        text: "cancelled".into(),
+                        ..Default::default()
+                    };
+                }
                 match tool {
                     Some(_) if conflict => ToolOutput {
                         text: "Conflicting operations on one agent. Issue them in separate steps."

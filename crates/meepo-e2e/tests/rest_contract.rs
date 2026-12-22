@@ -69,6 +69,7 @@ impl Ids {
             Value::Number(_) if matches!(key, Some("nextFireAt" | "elapsedMs" | "estimated")) => {
                 json!(0)
             }
+            Value::String(text) if text == meepo_protocol::limits::BUILD_ID => json!("dev-test"),
             Value::String(text) => Value::String(self.rewrite(&text)),
             Value::Array(items) => {
                 Value::Array(items.into_iter().map(|v| self.normalize(v, key)).collect())

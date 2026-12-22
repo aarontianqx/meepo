@@ -109,7 +109,10 @@ mod handshake {
         let mut worker = RawWorker::open(stack.addr(), Some("not-a-token"))
             .await
             .unwrap();
-        let failure = worker.hello(WORKER, (7, 7)).await.unwrap_err();
+        let failure = worker
+            .hello(WORKER, meepo_protocol::limits::BUILD_ID)
+            .await
+            .unwrap_err();
         assert_eq!(failure.reason, "unauthorized");
     }
 
@@ -131,14 +134,33 @@ mod handshake {
     }
 
     #[tokio::test]
-    async fn a_protocol_range_without_version_three_is_refused() {
+    async fn a_different_development_build_is_refused() {
         let stack = Stack::start().await;
         let space = stack.space().await;
         let mut worker = RawWorker::open(stack.addr(), Some(&space.token))
             .await
             .unwrap();
-        let failure = worker.hello(WORKER, (1, 1)).await.unwrap_err();
+        let failure = worker.hello(WORKER, "dev-other").await.unwrap_err();
         assert_eq!(failure.reason, "validation");
+        let node = stack.console.get(&format!("/api/workers/{WORKER}")).await;
+        assert_eq!(node["version"], "dev-other");
+        assert_eq!(node["serverVersion"], meepo_protocol::limits::BUILD_ID);
+        assert_eq!(node["status"], "offline");
+        assert!(
+            stack
+                .console
+                .get(&format!("/api/spaces/{}", space.id))
+                .await["boundWorkerId"]
+                .is_null()
+        );
+        assert_eq!(
+            worker
+                .call("worker.ready", json!({}))
+                .await
+                .unwrap_err()
+                .reason,
+            "unauthorized"
+        );
     }
 
     #[tokio::test]
@@ -149,7 +171,18 @@ mod handshake {
         let mut worker = RawWorker::open(stack.addr(), Some(&space.token))
             .await
             .unwrap();
-        worker.hello(WORKER, (7, 7)).await.unwrap();
+        worker
+            .hello(WORKER, meepo_protocol::limits::BUILD_ID)
+            .await
+            .unwrap();
+        assert_eq!(
+            worker
+                .call("worker.ready", json!({}))
+                .await
+                .unwrap_err()
+                .reason,
+            "conflict"
+        );
         worker
             .call(
                 "run.reconcile",
@@ -387,7 +420,10 @@ mod reconcile {
         let mut worker = RawWorker::open(s.stack.addr(), Some(&s.space.token))
             .await
             .unwrap();
-        worker.hello(WORKER, (7, 7)).await.unwrap();
+        worker
+            .hello(WORKER, meepo_protocol::limits::BUILD_ID)
+            .await
+            .unwrap();
         let verdict = worker
             .call(
                 "run.reconcile",

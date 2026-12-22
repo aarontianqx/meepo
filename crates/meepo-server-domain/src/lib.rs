@@ -62,14 +62,14 @@ pub use ports::{
     ChannelPatch, ChannelStore, ChatMessage, ChatTurn, ClaimedRun, DirectMessage, Effect,
     EnrollmentStore, ExpiredOutcome, ExpiredRun, Fallout, Fire, Fired, FrozenIdentity,
     HistoryEntry, ImPerson, ImStore, InboxEntry, Initiator, Interrupted, IssueEnrollment, LiveRun,
-    MemberStore, MemoryStore, MemoryWrite, NewCompaction, NewSchedule, NewSpace, NewTicket,
-    OpenWindow, OutboundStore, PromptOrigin, PromptSource, QuestionEffects, QuestionStore, Receipt,
-    Reconciled, RegistryStore, Resolution, RetrievalChange, RetrievalSettings, RunContext,
-    ScheduleStore, SessionFilter, SessionItem, SessionPage, SessionRef, SessionStore,
-    SettingsStore, ShareCardUpdate, ShareConfirmation, SpaceOverview, SpaceStore, SpaceUpdate,
-    SpaceUsage, Store, StoredCompaction, TicketAttempt, TicketBrief, TicketStore, TranscriptPage,
-    Turn, TurnBrief, TurnCursor, WebhookKey, WebhookStore, WindowStop, WorkerGrant, WorkerInfo,
-    WorkerStore, window_key,
+    MaintenanceAction, MaintenanceChange, MemberStore, MemoryStore, MemoryWrite, NewCompaction,
+    NewSchedule, NewSpace, NewTicket, OpenWindow, OutboundStore, PauseScope, PromptOrigin,
+    PromptSource, QuestionEffects, QuestionStore, Receipt, Reconciled, RegistryStore, Resolution,
+    RetrievalChange, RetrievalSettings, RunContext, ScheduleStore, SessionFilter, SessionItem,
+    SessionPage, SessionRef, SessionStore, SettingsStore, ShareCardUpdate, ShareConfirmation,
+    SpaceOverview, SpaceStore, SpaceUpdate, SpaceUsage, Store, StoredCompaction, TicketAttempt,
+    TicketBrief, TicketStore, TranscriptPage, Turn, TurnBrief, TurnCursor, WebhookKey,
+    WebhookStore, WindowStop, WorkerGrant, WorkerInfo, WorkerStore, WorkerViewer, window_key,
 };
 pub use prompt::{Window, render_base};
 pub use questions::{

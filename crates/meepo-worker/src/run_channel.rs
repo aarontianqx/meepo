@@ -35,6 +35,7 @@ struct Queue {
 
 /// Sends one run's events in order and tells when each is durable.
 pub struct RunChannel {
+    lease: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
     deadline: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
     pub fenced: tokio_util::sync::CancellationToken,
     run_id: String,
@@ -45,7 +46,54 @@ pub struct RunChannel {
     failed: AtomicBool,
 }
 
+#[async_trait::async_trait]
+impl meepo_agent::ExecutionGate for RunChannel {
+    async fn wait(&self) -> bool {
+        let mut link = self.link.subscribe();
+        let mut lease = self.lease.subscribe();
+        loop {
+            // An append holds this lock until even a lost acknowledgement has been resolved.
+            let queue = self.queue.lock().await;
+            let live = link
+                .borrow_and_update()
+                .as_ref()
+                .is_some_and(|p| !p.closed.is_cancelled());
+            let valid = lease
+                .borrow_and_update()
+                .is_some_and(|end| end > tokio::time::Instant::now());
+            if self.fenced.is_cancelled() || self.has_failed() {
+                return false;
+            }
+            if live && valid {
+                if queue.unacked.is_empty() {
+                    return true;
+                }
+                // A cancelled child can leave its append in the shared queue.
+                drop(queue);
+                if self.append(Vec::new()).await.is_err() {
+                    return false;
+                }
+                continue;
+            }
+            drop(queue);
+            tokio::select! { _=link.changed()=>{}, _=lease.changed()=>{} }
+        }
+    }
+}
+
 impl RunChannel {
+    pub fn renew(&self, sent: tokio::time::Instant, ms: u64) {
+        let end = sent.checked_add(Duration::from_millis(ms));
+        self.lease.send_if_modified(|old| {
+            if end > *old {
+                *old = end;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
     pub async fn take_input(&self) -> Result<Vec<String>, RpcError> {
         self.link
             .request_durable::<meepo_protocol::method::TakeInput>(
@@ -87,6 +135,7 @@ impl RunChannel {
             run_id,
             epoch,
             link,
+            lease: tokio::sync::watch::channel(None).0,
             deadline: tokio::sync::watch::channel(None).0,
             fenced: tokio_util::sync::CancellationToken::new(),
             queue: Mutex::new(Queue {
@@ -155,6 +204,9 @@ impl RunChannel {
             let sent = tokio::time::Instant::now();
             match self.link.request_durable::<EventsAppend>(&params).await {
                 Ok(result) => {
+                    if let Some(ms) = result.lease_ms {
+                        self.renew(sent, ms);
+                    }
                     if let Some(ms) = result.remaining_ms {
                         self.tighten(sent, ms);
                     }
@@ -216,5 +268,38 @@ mod tests {
         channel.tighten(tokio::time::Instant::now(), 7200000);
         channel.expired().await;
         assert_eq!(start.elapsed(), Duration::from_secs(5));
+    }
+}
+
+#[cfg(test)]
+mod admission {
+    use super::*;
+    use meepo_agent::ExecutionGate;
+    use tokio::time::{Instant, advance, timeout};
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test(start_paused = true)]
+    async fn admission_is_local_and_requires_both_connection_and_live_lease() {
+        let link = Arc::new(Link::new());
+        let channel = RunChannel::new("run".into(), 1, link.clone());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let peer = Arc::new(meepo_rpc::Peer::new(tx, CancellationToken::new()));
+        link.connect(peer.clone());
+        let tick = Duration::from_millis(1);
+        assert!(timeout(tick, channel.wait()).await.is_err());
+        channel.renew(Instant::now(), 45_000);
+        for _ in 0..20 {
+            assert_eq!(timeout(tick, channel.wait()).await, Ok(true));
+        }
+        assert!(rx.try_recv().is_err());
+        link.disconnect();
+        assert!(timeout(tick, channel.wait()).await.is_err());
+        advance(Duration::from_secs(45)).await;
+        link.connect(peer.clone());
+        assert!(timeout(tick, channel.wait()).await.is_err());
+        channel.renew(Instant::now(), 45_000);
+        assert_eq!(timeout(tick, channel.wait()).await, Ok(true));
+        peer.closed.cancel();
+        assert!(timeout(tick, channel.wait()).await.is_err());
     }
 }

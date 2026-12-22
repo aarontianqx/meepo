@@ -75,6 +75,18 @@ impl Registry {
     pub fn local_sessions(&self) -> Vec<String> {
         self.env.live.pinned_sessions()
     }
+    pub fn renew(
+        &self,
+        sent: tokio::time::Instant,
+        leases: std::collections::BTreeMap<String, u64>,
+    ) {
+        let runs = self.lock_runs();
+        for (id, ms) in leases {
+            if let Some(run) = runs.get(&id) {
+                run.channel.renew(sent, ms);
+            }
+        }
+    }
     pub fn tighten(
         &self,
         sent: tokio::time::Instant,
@@ -175,6 +187,12 @@ impl Registry {
     /// How many slots are in use.
     pub fn active_slots(&self) -> u32 {
         self.max_slots - u32::try_from(self.slots.available_permits()).unwrap_or(0)
+    }
+
+    pub fn is_executing(&self, id: &str) -> bool {
+        self.lock_runs()
+            .get(id)
+            .is_some_and(|run| !run.cancel.is_cancelled())
     }
 
     /// Stops the runs the server declared invalid.

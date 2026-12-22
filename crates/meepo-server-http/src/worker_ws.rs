@@ -68,6 +68,7 @@ struct Socket {
     closed: CancellationToken,
     /// Set by a successful `worker.hello`.
     connection: Option<Arc<Connection>>,
+    reconciled: bool,
 }
 
 async fn serve_socket(state: Arc<AppState>, socket: WebSocket, token_hash: String) {
@@ -80,6 +81,7 @@ async fn serve_socket(state: Arc<AppState>, socket: WebSocket, token_hash: Strin
         out,
         closed: closed.clone(),
         connection: None,
+        reconciled: false,
     };
 
     loop {
@@ -199,10 +201,25 @@ async fn handle_request(
         ));
     };
     authorize(state, &socket.token_hash, &conn).await?;
-    handle_authenticated(state, &conn, method, params).await
+    // A socket must apply the ownership verdict before it can renew or dispatch.
+    if !socket.reconciled && method != Reconcile::METHOD
+        || socket.reconciled && method == Reconcile::METHOD
+        || socket.reconciled && !conn.is_ready() && method != Ready::METHOD
+        || conn.is_ready() && method == Ready::METHOD
+    {
+        return Err(RpcError::new(
+            ErrorReason::Conflict,
+            "expected hello, reconcile, ready, then run traffic",
+        ));
+    }
+    let result = handle_authenticated(state, &conn, method, params).await?;
+    if method == Reconcile::METHOD {
+        socket.reconciled = true;
+    }
+    Ok(result)
 }
 
-/// Authenticates the token, negotiates the version and registers the socket, replacing any
+/// Authenticates the token, checks the build and registers the socket, replacing any
 /// older socket of the same worker.
 async fn handle_hello(
     state: &Arc<AppState>,
@@ -267,12 +284,11 @@ async fn handle_authenticated(
             state.wake.notify_one();
             encode(&ReadyResult { accepted: true })
         }
-        Heartbeat::METHOD => {
-            api.heartbeat(worker_id, decode(params)?)
+        Heartbeat::METHOD => encode(
+            &api.heartbeat(worker_id, decode(params)?)
                 .await
-                .map_err(|e| to_rpc(&e))?;
-            encode(&Empty {})
-        }
+                .map_err(|e| to_rpc(&e))?,
+        ),
         meepo_protocol::method::TakeInput::METHOD => encode(
             &api.take_input(worker_id, decode(params)?)
                 .await

@@ -22,7 +22,7 @@ use crate::history::ChatHistory;
 use crate::question_card::{ANSWER_ACTION, selection_of_callback};
 use crate::ws::EventHandler;
 
-const WORKER_OFFLINE_TEXT: &str = "当前没有在线的 worker，消息已排队，worker 恢复后会自动处理。";
+const WORKER_OFFLINE_TEXT: &str = "当前没有可接收任务的 Worker，消息已排队，恢复派发后会自动处理。";
 const NEW_IN_THREAD_TEXT: &str = "话题内不支持 /new（话题过长时会自动压缩）。";
 const NO_SESSION_TEXT: &str = "当前窗口没有进行中的会话。";
 const RESET_TEXT: &str = "已关闭当前会话并开启新会话。";

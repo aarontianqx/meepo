@@ -35,7 +35,7 @@ Every normalized inbound IM event passes four sequential gates:
 4. **Session binding & placement**:
    - Reuse the window's active session if present (coalescing concurrent session-creation races onto the same session).
    - On creation: `main` sessions bind to `space.boundWorkerId`; `thread` sessions go to the first enrolled, tag-matched worker that claims their first turn and remain pinned to it permanently.
-   - **No worker online**: When a session's bound worker is offline or no eligible worker is online to place a new `thread`, the gateway sends a single notice (`当前没有在线的 worker，消息已排队，worker 恢复后会自动处理。`) to the reply window. Their turns wait as `queued` runs and are dispatched when a worker connects; the thread a new mention opened is reused, without repeating the notice, when a failed first attempt is retried.
+   - **No eligible worker**. When no connected worker can take a turn because of affinity, tags, connectivity or maintenance, send one notice (`当前没有可接收任务的 Worker，消息已排队，恢复派发后会自动处理。`). Keep the turn queued. Reuse the original thread on retry without repeating the notice.
      _Rationale: Gives users immediate confirmation that their message was accepted rather than leaving an unchanging processing card._
 
 ### Receipt and recovery
@@ -68,7 +68,7 @@ After admission and deduplication, resolve an addressed `interactive` or `merge_
 
 The oldest queued Run survives. Once configuration and declarations are known, atomically merge the longest consecutive prefix with the same principal and identical [retrieval authority](session-retrieval.md) that fits the encoded 1 MiB request and 32 attachments. Include framing, escaping, source IDs and configuration. Recheck the complete frame before dispatch. Each absorbed Run ends as `merged` with `mergedIntoRunId` pointing to the survivor. Redispatch includes all absorbed sources and attachments. Set `moreQueued` when a suffix remains. Never skip a blocked head.
 
-Before another model request or final completion, take eligible text inputs at a safe boundary. Keep new instructions verbatim without interrupting tools. Leave incompatible inputs, attachments, isolated private operations and previously deferred suffixes queued. This permits correction without transferring another person's authority. Reject a single body over 256 KiB with advice to split it or send a file. Excess configuration, an input too large to dispatch and exhausted model context are distinct failures. Never truncate the request or silently turn it into a file.
+While dispatch is paused, leave new inputs queued and continue accepting control commands. Otherwise before another model request or final completion, take eligible text inputs at a safe boundary. Keep new instructions verbatim without interrupting tools. Leave incompatible inputs, attachments, isolated private operations and previously deferred suffixes queued. This permits correction without transferring another person's authority. Reject a single body over 256 KiB with advice to split it or send a file. Excess configuration, an input too large to dispatch and exhausted model context are distinct failures. Never truncate the request or silently turn it into a file.
 
 ### Delivery Modes
 
@@ -106,7 +106,7 @@ _Rationale: Rebinding is most urgently needed when a developer laptop goes offli
 - **Localized settlement & failure notices**:
   - User stop (`abort_run` / Console Stop / worker `aborted`): appends neutral `> ⏹ 已停止` rather than an error banner.
   - Session reset, rebind, or close (`session_changed`): `会话已被重置或换绑，本次执行已中断。` A run fenced as `interrupted` in storage renders `本次执行已中断。`; a `cancelled` ticket renders `任务已取消。`.
-  - Worker disconnect / lease loss: `worker_lost` renders `Worker 连接中断，本次执行无法继续。`; `lease_lost` renders `Worker 连接中断，本次执行已终止。已发生的外部操作可能仍需核实。`.
+  - Worker disconnect / lease loss: `worker_lost` renders `Worker 进程已丢失本次任务。已保留可用的工作记录，请先核实未确认的操作，再发消息继续。`; `lease_lost` renders `Worker 连接中断，本次执行已终止。已发生的外部操作可能仍需核实。`.
   - Model provider errors (`error`): classified into localized user-safe summaries (authentication/configuration failure, rate limit/quota exceeded, upstream `5xx` unavailable, or generic `模型调用失败，请稍后再试。`) — raw provider error payloads are never echoed into chat cards.
   - An expired publication grant asks the user to submit the request again. For missing or unrecognized failure codes, display a generic notice directing the user to an administrator. Raw diagnostics stay off the card.
 

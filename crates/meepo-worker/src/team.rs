@@ -28,12 +28,16 @@ type Tools = HashMap<String, Arc<dyn Tool>>;
 type Result<T> = std::result::Result<T, String>;
 
 pub(crate) struct Limited {
+    pub channel: Arc<crate::run_channel::RunChannel>,
     pub inner: Arc<dyn ModelClient>,
     pub pool: Pool,
     pub owner: String,
     pub endpoint: String,
 }
 impl ModelClient for Limited {
+    fn gate(&self) -> Option<&dyn meepo_agent::ExecutionGate> {
+        Some(self.channel.as_ref())
+    }
     fn identity(&self) -> String {
         format!(
             "{:x}",

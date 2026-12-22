@@ -80,6 +80,7 @@ pub fn console_contract() -> Value {
         SpaceUpdate,
         ModelChoice,
         IssueBody,
+        meepo_server_domain::MaintenanceChange,
         NewTicket,
         meepo_server_domain::RetrievalChange,
         ScheduleBody,

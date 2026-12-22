@@ -35,6 +35,10 @@ impl Link {
         self.current.borrow().clone()
     }
 
+    pub fn subscribe(&self) -> watch::Receiver<Option<Arc<Peer>>> {
+        self.current.subscribe()
+    }
+
     /// Sends `params`, and when the connection drops mid-request waits for the next connection and
     /// sends again. Only for requests the server answers idempotently. Fails only with the
     /// server's own error.

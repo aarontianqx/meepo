@@ -30,9 +30,9 @@ Agent tool / Console / HTTP / Webhook / Schedule
 | `claimed`                                           | Lease expires before `run_started`, `attempt < 3`         | `pending`       | `Run` marked `failed(worker_lost)`; `pendingSince` reset; no receipt |
 | `running`                                           | Agent finishes normally (`run_completed`)                 | `completed`     | `result.summary` stored; enqueues origin receipt                     |
 | `running`                                           | Agent/model errors (`run_failed`)                         | `failed`        | `error` (summary stores error message); enqueues origin receipt      |
-| `running`                                           | Lease expires, retry-eligible, `attempt < 3`              | `pending`       | `Run` marked `failed(lease_lost)`; `pendingSince` reset; no receipt  |
-| `running`                                           | Lease expires, **not** retry-eligible, `attempt < 3`      | `manual_review` | `Run` marked `failed(lease_lost)`; enqueues origin receipt           |
-| `claimed` / `running`                               | Lease expires with `attempt >= 3`                         | `failed`        | `max_attempts`; enqueues origin receipt                              |
+| `running`                                           | Recovery expires, retry-eligible, `attempt < 3`           | `pending`       | `Run` marked `failed(lease_lost)`; `pendingSince` reset; no receipt  |
+| `running`                                           | Recovery expires, **not** retry-eligible, `attempt < 3`   | `manual_review` | `Run` marked `failed(lease_lost)`; enqueues origin receipt           |
+| `claimed` / `running`                               | Dispatch or recovery expires with `attempt >= 3`          | `failed`        | `max_attempts`; enqueues origin receipt                              |
 | `manual_review`                                     | Operator retries (`POST /api/tickets/:id/requeue`, `< 3`) | `pending`       | `assignedWorkerId` cleared, `pendingSince` reset to `now`            |
 | `manual_review`                                     | Operator abandons (`POST /api/tickets/:id/abandon`)       | `failed`        | `abandoned`; enqueues origin receipt                                 |
 | `pending` / `claimed` / `running` / `manual_review` | Operator cancels (`POST /api/tickets/:id/cancel`)         | `cancelled`     | `cancelled`; fences runs, sends `run.abort`, enqueues origin receipt |
@@ -45,7 +45,7 @@ Agent tool / Console / HTTP / Webhook / Schedule
 
 Each attempt has a separate execution deadline, normally two hours from start. Expiry atomically fails the run and reports the ticket outcome to the origin. Never auto-retry a timeout. An unresolved potentially mutating tool requires manual review while attempts remain, otherwise fail with an unknown-outcome warning.
 
-When a worker's execution lease expires mid-attempt (`TxExpire`), Meepo never blindly replays potentially side-effectful operations:
+An expired execution lease reserves the attempt during [recovery](../architecture/worker-protocol.md). Apply these rules only on definitive loss, including a missing attempt at reconciliation or loss of enrollment. A manual maintenance cancellation follows normal Ticket cancellation and never triggers retry.
 
 1. **Never started (`run.startedAt === undefined`)**: Safe to auto-retry (`pending`).
 2. **Explicitly idempotent (`ticket.idempotent === true`)**: Safe to auto-retry (`pending`).

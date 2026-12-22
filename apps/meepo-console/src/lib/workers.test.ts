@@ -1,7 +1,7 @@
 import type { EnrollmentRecord, WorkerNode } from '../api/contract.generated';
 import { describe, expect, it } from 'vitest';
 
-import { reusableWorkers, workerCommand } from './workers';
+import { acceptsWork, reusableWorkers, workerCommand } from './workers';
 
 const NOW = 1_000_000;
 
@@ -29,6 +29,16 @@ function worker(overrides: Partial<WorkerNode>): WorkerNode {
     status: 'online',
     lastHeartbeatAt: NOW,
     version: '1',
+    serverVersion: '1',
+    maintenance: {
+      admin: false,
+      owner: true,
+      adminPaused: false,
+      ownerPaused: false,
+      pausedSpaces: [],
+      idleConfirmed: false,
+      tasks: [],
+    },
     ...overrides,
   };
 }
@@ -76,4 +86,17 @@ it.each([
     'MEEPO_WORKER_TOKEN=test-token',
     'cargo run --release -p meepo-worker',
   ]);
+});
+
+it('distinguishes a space pause from a machine-wide pause and a build mismatch', () => {
+  const w = worker({ spaceIds: ['a', 'b'] });
+  w.maintenance.pausedSpaces = ['a'];
+  expect(acceptsWork(w, 'a')).toBe(false);
+  expect(acceptsWork(w, 'b')).toBe(true);
+  w.maintenance.ownerPaused = true;
+  expect(acceptsWork(w, 'b')).toBe(false);
+  w.maintenance.ownerPaused = false;
+  w.maintenance.adminPaused = true;
+  expect(acceptsWork(w, 'b')).toBe(false);
+  expect(acceptsWork(worker({ version: 'dev-other' }), 'a')).toBe(false);
 });

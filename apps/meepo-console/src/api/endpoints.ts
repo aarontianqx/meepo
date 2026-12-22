@@ -53,6 +53,7 @@ import type {
   TokenResponse,
   TransferOwnerResponse,
   WorkerNode,
+  MaintenanceChange,
 } from './contract.generated';
 import { enc, request } from './client';
 
@@ -96,6 +97,8 @@ export const api = {
     request<TransferOwnerResponse>('POST', `${space(id)}/owner`, { userId }),
 
   // Workers and enrollment
+  maintainWorker: (id: string, body: MaintenanceChange) =>
+    request<WorkerNode>('POST', `/api/workers/${enc(id)}/maintenance`, body),
   listWorkers: (spaceId?: string) =>
     request<WorkerNode[]>('GET', spaceId ? `/api/workers?spaceId=${enc(spaceId)}` : '/api/workers'),
   listEnrollments: (spaceId: string) =>

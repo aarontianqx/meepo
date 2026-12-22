@@ -27,6 +27,8 @@ pub struct WorkerNode {
     pub status: WorkerStatus,
     pub last_heartbeat_at: i64,
     pub version: String,
+    pub server_version: String,
+    pub maintenance: Maintenance,
 }
 
 /// An enrollment token without its secret; the plaintext is shown once, at issue time.
@@ -47,4 +49,35 @@ pub struct EnrollmentRecord {
     pub created_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<i64>,
+}
+
+/// Operational metadata only. Never include prompts or tool data here.
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerTask {
+    pub run_id: String,
+    pub space_id: String,
+    pub ticket: bool,
+    pub since: i64,
+    pub phase: WorkerPhase,
+}
+
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerPhase {
+    Dispatched,
+    Running,
+    Recovering,
+}
+
+#[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Maintenance {
+    pub owner: bool,
+    pub admin: bool,
+    pub owner_paused: bool,
+    pub admin_paused: bool,
+    pub paused_spaces: Vec<String>,
+    pub idle_confirmed: bool,
+    pub tasks: Vec<WorkerTask>,
 }

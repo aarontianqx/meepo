@@ -295,8 +295,7 @@ impl ImStore for SqliteStore {
             let space = load_space(conn, &session.space_id)?;
             let mut statement = conn.prepare(
                 "SELECT w.id, w.tags FROM workers w WHERE EXISTS (\
-                   SELECT 1 FROM enrollments e JOIN enrollment_spaces es ON es.enrollment_id = e.id \
-                   WHERE e.worker_id = w.id AND es.space_id = ?1 AND e.revoked_at IS NULL \
+                   SELECT 1 FROM dispatch_spaces e WHERE e.worker_id = w.id AND e.space_id = ?1 \
                      AND (e.expires_at IS NULL OR e.expires_at > ?2))",
             )?;
             let workers = statement

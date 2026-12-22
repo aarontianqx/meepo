@@ -145,6 +145,8 @@ pub struct AppendParams {
 #[serde(rename_all = "camelCase")]
 pub struct AppendResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining_ms: Option<u64>,
     /// Highest sequence now durable for the run; duplicates of lower ones are skipped silently.
     pub acked_through: u64,

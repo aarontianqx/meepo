@@ -29,6 +29,15 @@ fn size(dispatch: &RunDispatchParams) -> usize {
     encode_request::<RunDispatch>(&RequestId::Number(i64::MAX), dispatch).len()
 }
 
+fn paused(db: &Connection, run: &Run) -> Result<bool, StoreError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM worker_pauses
+          WHERE worker_id=?1 AND (space_id='' OR space_id=?2))",
+        params![run.worker_id, run.space_id],
+        |row| row.get(0),
+    )?)
+}
+
 fn pending(db: &Connection) -> Result<rusqlite::Statement<'_>, StoreError> {
     Ok(db.prepare("SELECT id FROM runs WHERE session_id=?1 AND status='queued' ORDER BY rowid")?)
 }
@@ -40,6 +49,12 @@ pub(super) fn finish(
 ) -> Result<Option<RunDispatchParams>, StoreError> {
     let run = load_run(db, &dispatch.run_id)?;
     if run.status != RunStatus::Dispatched || run.dispatch_epoch != dispatch.dispatch_epoch {
+        return Ok(None);
+    }
+    // A claimed ticket has already spent an attempt and cannot absorb new input.
+    // Let it drain instead of consuming a retry on a concurrent pause.
+    if run.session_id.is_some() && paused(db, &run)? {
+        release_unstarted(db, &run, now)?;
         return Ok(None);
     }
     let mut used = size(&dispatch);
@@ -157,7 +172,7 @@ pub(super) fn take(
     let mut result = stmt
         .query_map(params![run.id, request.batch_id], |r| r.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
-    if !result.is_empty() {
+    if !result.is_empty() || paused(db, &run)? {
         return Ok(result);
     }
     let mut left = MESSAGE_TEXT_BYTES;

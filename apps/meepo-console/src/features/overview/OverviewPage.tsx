@@ -1,3 +1,4 @@
+import { acceptsWork } from '../../lib/workers';
 // Space landing page: what needs attention, what is running, and how to get set up.
 
 import type {
@@ -111,7 +112,7 @@ function SetupChecklist({
   workers?: WorkerNode[];
 }): React.JSX.Element | null {
   const me = useMe();
-  const available = workers?.filter((w) => w.status !== 'offline');
+  const available = workers?.filter((w) => acceptsWork(w, space.id));
   const main = available?.some((w) => w.id === space.boundWorkerId);
   const ticket = available?.some((w) => space.requiredTags.every((tag) => w.tags.includes(tag)));
   const workerAction = { label: 'Workers', href: spaceHref(space.id, 'workers') };
@@ -129,7 +130,7 @@ function SetupChecklist({
       done: Boolean(main || ticket),
       title: 'Worker ready',
       detail: workers
-        ? 'A machine owner needs to start the primary worker for conversations or an eligible worker for tickets.'
+        ? 'Check the primary worker for conversations or an eligible worker for tickets. Check for active pauses before restarting a worker.'
         : 'Checking worker status…',
       action: workerAction,
     },
@@ -293,12 +294,12 @@ function Attention({
       cta: 'See failures',
     });
 
-  if (workers.length > 0 && !workers.some((w) => w.status !== 'offline'))
+  if (workers.length > 0 && !workers.some((w) => acceptsWork(w, space.id)))
     items.push({
       key: 'offline',
       tone: 'danger',
       icon: 'server',
-      text: <>No worker is online. Conversations and tickets will wait until one reconnects.</>,
+      text: <>No worker can receive tasks. Check connections and dispatch pauses.</>,
       href: spaceHref(space.id, 'workers'),
       cta: 'Open workers',
     });
@@ -306,7 +307,7 @@ function Attention({
   const queuedLong = tickets.filter(
     (t) => t.status === 'pending' && Date.now() - t.pendingSince > 10 * 60_000
   ).length;
-  if (queuedLong > 0 && workers.some((w) => w.status !== 'offline'))
+  if (queuedLong > 0 && workers.some((w) => acceptsWork(w, space.id)))
     items.push({
       key: 'queued',
       tone: 'warn',

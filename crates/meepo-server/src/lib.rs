@@ -45,6 +45,7 @@ pub struct Config {
     /// Offers the `echo` tool, which exercises idempotent tool calls in tests.
     pub echo_tool: bool,
     /// Seconds between worker heartbeats; a run lease lasts three of them.
+    pub recovery_seconds: u32,
     pub heartbeat_sec: u32,
     pub turn_timeout_seconds: Option<u32>,
     pub ticket_timeout_seconds: u32,
@@ -103,6 +104,7 @@ pub async fn start_with_clock(
     let store = Arc::new(
         SqliteStore::open(&config.db_path, readers, config.secret_key)
             .await?
+            .with_recovery(config.recovery_seconds)
             .with_timeouts(config.turn_timeout_seconds, config.ticket_timeout_seconds),
     );
     let memory = Arc::new(MemoryService::new(store.clone(), clock.clone()));

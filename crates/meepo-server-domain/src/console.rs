@@ -337,24 +337,29 @@ impl ConsoleApi {
 
     // --- workers and enrollments ---
 
-    /// Workers serving `space_id`, or any space the caller belongs to.
+    fn viewer(&self, who: &Identity) -> crate::WorkerViewer {
+        crate::WorkerViewer {
+            user_id: who.user_id.clone(),
+            admin: self.is_admin(&who.user_id),
+        }
+    }
+
     pub async fn list_workers(
         &self,
         who: &Identity,
         space_id: Option<&str>,
     ) -> Result<Vec<WorkerNode>, DomainError> {
-        if let Some(space_id) = space_id {
-            self.require_manager(space_id, who).await?;
+        if let Some(id) = space_id {
+            self.require_manager(id, who).await?;
         }
-        let mine = self.managed_space_ids(who).await?;
-        let workers = self
-            .store
-            .list_workers(space_id, self.clock.now_ms(), self.offline_after_ms)
-            .await?;
-        Ok(workers
-            .into_iter()
-            .filter(|w| w.space_ids.iter().any(|id| mine.contains(id)))
-            .collect())
+        self.store
+            .list_workers(
+                space_id,
+                self.clock.now_ms(),
+                self.offline_after_ms,
+                self.viewer(who),
+            )
+            .await
     }
 
     pub async fn get_worker(
@@ -362,18 +367,25 @@ impl ConsoleApi {
         who: &Identity,
         worker_id: &str,
     ) -> Result<WorkerNode, DomainError> {
-        let worker = self
-            .store
-            .get_worker(worker_id, self.clock.now_ms(), self.offline_after_ms)
-            .await?;
-        let mine = self.managed_space_ids(who).await?;
-        if worker.space_ids.iter().any(|id| mine.contains(id)) {
-            Ok(worker)
-        } else {
-            Err(DomainError::Unauthorized(
-                "the worker is outside your spaces".to_owned(),
-            ))
-        }
+        self.store
+            .get_worker(
+                worker_id,
+                self.clock.now_ms(),
+                self.offline_after_ms,
+                self.viewer(who),
+            )
+            .await
+    }
+
+    pub async fn maintain_worker(
+        &self,
+        who: &Identity,
+        worker_id: &str,
+        change: crate::MaintenanceChange,
+    ) -> Result<Fallout, DomainError> {
+        self.store
+            .maintain_worker(worker_id, self.viewer(who), change, self.clock.now_ms())
+            .await
     }
 
     /// Tokens covering `space_id`, or every token the caller issued.
@@ -427,7 +439,7 @@ impl ConsoleApi {
         &self,
         who: &Identity,
         enrollment_id: &str,
-    ) -> Result<(), DomainError> {
+    ) -> Result<crate::Fallout, DomainError> {
         self.store
             .revoke_enrollment(enrollment_id, &who.user_id, self.clock.now_ms())
             .await

@@ -10,6 +10,7 @@ mod enrollment;
 mod error;
 mod extensions;
 mod im;
+mod maintenance;
 mod member;
 mod memory;
 mod migrations;

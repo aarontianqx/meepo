@@ -2,6 +2,18 @@
 
 import type { EnrollmentRecord, WorkerNode } from '../api/contract.generated';
 
+/** Connectivity and dispatch permission are independent during maintenance. */
+export function acceptsWork(worker: WorkerNode, spaceId: string): boolean {
+  const state = worker.maintenance;
+  return (
+    worker.status !== 'offline' &&
+    worker.version === worker.serverVersion &&
+    !state.adminPaused &&
+    !state.ownerPaused &&
+    !state.pausedSpaces.includes(spaceId)
+  );
+}
+
 export interface ReusableWorker {
   enrollment: EnrollmentRecord;
   worker: WorkerNode;
@@ -24,7 +36,7 @@ export function reusableWorkers(
     if (enrollment.expiresAt != null && enrollment.expiresAt <= now) continue;
     if (enrollment.spaceIds.includes(spaceId)) continue;
     const worker = workers.find((w) => w.id === enrollment.workerId);
-    if (worker) found.push({ enrollment, worker });
+    if (worker && worker.version === worker.serverVersion) found.push({ enrollment, worker });
   }
   return found.sort(
     (a, b) =>

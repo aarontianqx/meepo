@@ -14,6 +14,13 @@ pub struct IssueEnrollment {
 
 #[async_trait]
 pub trait EnrollmentStore: Send + Sync {
+    async fn maintain_worker(
+        &self,
+        worker_id: &str,
+        viewer: WorkerViewer,
+        change: MaintenanceChange,
+        now: i64,
+    ) -> Result<super::Fallout, DomainError>;
     /// Stores a token (by hash) for the spaces; the issuer must belong to every one.
     async fn issue_enrollment(
         &self,
@@ -40,7 +47,7 @@ pub trait EnrollmentStore: Send + Sync {
         enrollment_id: &str,
         user_id: &str,
         now: i64,
-    ) -> Result<(), DomainError>;
+    ) -> Result<crate::Fallout, DomainError>;
     /// Workers serving `space_id` (or any space), `offline_after_ms` after their last sign of life
     /// counted as offline.
     async fn list_workers(
@@ -48,11 +55,46 @@ pub trait EnrollmentStore: Send + Sync {
         space_id: Option<&str>,
         now: i64,
         offline_after_ms: i64,
+        viewer: WorkerViewer,
     ) -> Result<Vec<WorkerNode>, DomainError>;
     async fn get_worker(
         &self,
         worker_id: &str,
         now: i64,
         offline_after_ms: i64,
+        viewer: WorkerViewer,
     ) -> Result<WorkerNode, DomainError>;
+}
+
+/// Derived from authenticated identity and server configuration.
+#[derive(Clone)]
+pub struct WorkerViewer {
+    pub user_id: String,
+    pub admin: bool,
+}
+
+#[derive(schemars::JsonSchema, Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MaintenanceChange {
+    pub scope: PauseScope,
+    pub action: MaintenanceAction,
+    pub space_id: Option<String>,
+    pub run_id: Option<String>,
+}
+
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PauseScope {
+    Owner,
+    Admin,
+    Space,
+}
+
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaintenanceAction {
+    Pause,
+    Resume,
+    Cancel,
+    CancelAll,
 }

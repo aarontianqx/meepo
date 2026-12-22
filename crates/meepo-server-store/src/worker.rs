@@ -236,7 +236,7 @@ impl WorkerStore for SqliteStore {
                 "INSERT INTO workers (id, hostname, os, arch, tags, max_slots, version, last_seen_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
                  ON CONFLICT(id) DO UPDATE SET hostname = ?2, os = ?3, arch = ?4, tags = ?5, \
-                 max_slots = ?6, version = ?7, last_seen_at = ?8",
+                 max_slots = ?6, version = ?7, last_seen_at = ?8,idle_confirmed=0",
                 params![
                     info.worker_id,
                     info.hostname,
@@ -249,6 +249,9 @@ impl WorkerStore for SqliteStore {
                 ],
             )?;
             let space_ids = enrollment_space_ids(tx, &id)?;
+            if info.version != meepo_protocol::limits::BUILD_ID {
+                return Ok(WorkerGrant { space_ids });
+            }
             // The first worker to register for a space becomes its worker.
             for space_id in &space_ids {
                 tx.execute(
@@ -262,13 +265,18 @@ impl WorkerStore for SqliteStore {
         .await
     }
 
-    async fn token_is_valid(&self, token_hash: &str, worker_id: &str) -> Result<bool, DomainError> {
+    async fn token_is_valid(
+        &self,
+        token_hash: &str,
+        worker_id: &str,
+        now: i64,
+    ) -> Result<bool, DomainError> {
         let (token_hash, worker_id) = (token_hash.to_owned(), worker_id.to_owned());
         self.read(move |conn| {
             let found = conn
                 .query_row(
-                    "SELECT 1 FROM enrollments WHERE token_hash = ?1 AND worker_id = ?2 AND revoked_at IS NULL",
-                    params![token_hash, worker_id],
+                    "SELECT 1 FROM enrollments WHERE token_hash = ?1 AND worker_id = ?2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?3)",
+                    params![token_hash, worker_id,now],
                     |_| Ok(()),
                 )
                 .optional()?;
@@ -290,6 +298,7 @@ impl WorkerStore for SqliteStore {
         let (active, finished) = (active.to_vec(), recently_finished.to_vec());
         self.write(move |tx| {
             let mut outcome = Reconciled {
+                leases_ms: BTreeMap::new(),
                 retired_sessions: Vec::new(),
                 remaining_ms: BTreeMap::new(),
                 valid: vec![],
@@ -315,12 +324,14 @@ impl WorkerStore for SqliteStore {
                 match load_run(tx, &report.run_id) {
                     Ok(run)
                         if owns(&run, &worker_id, report.dispatch_epoch)
-                            && run.lease_expires_at > now =>
+                            && renew_on_reconcile(tx, &run, now)? =>
                     {
                         if let Some(ms) = remaining(tx, &run.id, now)? {
                             outcome.remaining_ms.insert(run.id.clone(), ms);
                         }
                         outcome.acked_through.insert(run.id.clone(), run.acked_seq);
+                        let expiry = load_run(tx, &run.id)?.lease_expires_at;
+                        outcome.leases_ms.insert(run.id.clone(), uint(expiry - now));
                         outcome.valid.push(run.id);
                     }
                     Ok(_) | Err(StoreError::Domain(DomainError::NotFound(_))) => {
@@ -363,24 +374,34 @@ impl WorkerStore for SqliteStore {
         run_ids: &[String],
         lease_ms: i64,
         now: i64,
-    ) -> Result<(), DomainError> {
+    ) -> Result<BTreeMap<String, u64>, DomainError> {
+        let recovery = self.recovery_ms;
         let worker_id = worker_id.to_owned();
         let run_ids = run_ids.to_vec();
         self.write(move |tx| {
             tx.execute(
-                "UPDATE workers SET active_slots = ?2, last_seen_at = ?3, cleanup_warnings=?4, extension_failures=?5 WHERE id = ?1",
-                params![worker_id, active_slots, now,health.0,serde_json::to_string(&health.1)?],
+                "UPDATE workers SET active_slots = ?2, last_seen_at = ?3, cleanup_warnings=?4, extension_failures=?5,
+                    idle_confirmed=(?6 AND NOT EXISTS (SELECT 1 FROM runs WHERE worker_id=?1 AND status IN ('dispatched','running'))) WHERE id = ?1",
+                params![
+                    worker_id, active_slots, now, health.0, serde_json::to_string(&health.1)?,
+                    run_ids.is_empty() && active_slots == 0,
+                ],
             )?;
+            let mut renewed = BTreeMap::new();
             for run_id in run_ids {
-                tx.execute(
+                let expiry = tx.query_row(
                     &format!(
-                        "UPDATE runs SET lease_expires_at = min(?3,coalesce(deadline_at,?3)) WHERE id = ?1 AND worker_id = ?2 AND lease_expires_at > ?4 \
-                         AND status IN {HELD}"
+                        "UPDATE runs SET lease_expires_at = min(?3,coalesce(deadline_at,?3)), recover_until=?5, lease_span_ms=?6 WHERE id = ?1 AND worker_id = ?2 AND lease_expires_at > ?4 \
+                         AND status IN {HELD} RETURNING lease_expires_at"
                     ),
-                    params![run_id, worker_id, now + lease_ms,now],
-                )?;
+                    params![run_id, worker_id, now + lease_ms, now, now + lease_ms + recovery, lease_ms],
+                    |row| row.get::<_,i64>(0)
+                ).optional()?;
+                if let Some(end) = expiry {
+                    renewed.insert(run_id, uint(end - now));
+                }
             }
-            Ok(())
+            Ok(renewed)
         })
         .await
     }
@@ -465,6 +486,12 @@ impl WorkerStore for SqliteStore {
             // moving the original deadline.
             let started = events.iter().any(|e| matches!(e.event, CanonicalEvent::RunStarted { .. }));
             Ok(meepo_protocol::events::AppendResult {
+                lease_ms: if started {
+                    let end = load_run(tx, &run_id)?.lease_expires_at;
+                    Some(uint(end.saturating_sub(now).max(0)))
+                } else {
+                    None
+                },
                 acked_through: plan.acked_through,
                 remaining_ms: if started { remaining(tx, &run_id, now)? } else { None },
             })
@@ -792,6 +819,7 @@ impl WorkerStore for SqliteStore {
         now: i64,
     ) -> Result<Vec<ClaimedRun>, DomainError> {
         let (turn_timeout, ticket_timeout) = self.timeouts;
+        let recovery = self.recovery_ms;
         let worker_id = worker_id.to_owned();
         let secrets = self.secrets.clone();
         self.write(move |tx| {
@@ -817,9 +845,7 @@ impl WorkerStore for SqliteStore {
                         CASE s.kind WHEN 'main' THEN sp.bound_worker_id ELSE s.bound_worker_id END \
                  FROM runs r JOIN sessions s ON s.id = r.session_id JOIN spaces sp ON sp.id = r.space_id \
                  WHERE r.status = 'queued' AND s.closed_at IS NULL \
-                   AND r.space_id IN (SELECT es.space_id FROM enrollment_spaces es \
-                       JOIN enrollments e ON e.id = es.enrollment_id \
-                       WHERE e.worker_id = ?1 AND e.revoked_at IS NULL \
+                   AND r.space_id IN (SELECT e.space_id FROM dispatch_spaces e WHERE e.worker_id = ?1 \
                          AND (e.expires_at IS NULL OR e.expires_at > ?2)) \
                    AND NOT EXISTS (SELECT 1 FROM runs h WHERE h.session_id = r.session_id AND h.status IN ('dispatched','running')) \
                    AND r.rowid = (SELECT MIN(q.rowid) FROM runs q WHERE q.session_id = r.session_id AND q.status = 'queued') \
@@ -902,8 +928,8 @@ impl WorkerStore for SqliteStore {
                     turn_timeout
                 };
                 tx.execute(
-                    "UPDATE runs SET timeout_seconds=?2 WHERE id=?1",
-                    params![claim.run.id, claim.timeout_seconds],
+                    "UPDATE runs SET timeout_seconds=?2, lease_span_ms=?3, recover_until=lease_expires_at+?4 WHERE id=?1",
+                    params![claim.run.id, claim.timeout_seconds, lease_ms, recovery],
                 )?;
             }
             Ok(claimed)
@@ -950,7 +976,10 @@ impl WorkerStore for SqliteStore {
     async fn expire_leases(&self, now: i64) -> Result<Vec<ExpiredRun>, DomainError> {
         self.write(move |tx| {
             let sql = format!(
-                "SELECT {RUN_COLUMNS} FROM runs WHERE status IN {HELD} AND lease_expires_at <= ?1"
+                "SELECT {RUN_COLUMNS} FROM runs WHERE status IN {HELD}
+                   AND ((status='dispatched' AND lease_expires_at<=?1) OR coalesce(recover_until,lease_expires_at)<=?1 OR deadline_at<=?1
+                       OR NOT EXISTS (SELECT 1 FROM enrollments e WHERE e.worker_id=runs.worker_id
+                           AND e.revoked_at IS NULL AND (e.expires_at IS NULL OR e.expires_at>?1)))"
             );
             let mut statement = tx.prepare(&sql)?;
             let expired = statement
@@ -987,7 +1016,11 @@ impl WorkerStore for SqliteStore {
 
 /// Takes back a dispatch the worker never started. A turn goes back to the queue; a ticket
 /// attempt is consumed, so the ticket's own policy decides whether it is tried again.
-fn release_unstarted(tx: &Connection, run: &Run, now: i64) -> Result<ExpiredOutcome, StoreError> {
+pub(crate) fn release_unstarted(
+    tx: &Connection,
+    run: &Run,
+    now: i64,
+) -> Result<ExpiredOutcome, StoreError> {
     if run.ticket_id.is_some() {
         fail_held_run(
             tx,
@@ -1020,9 +1053,7 @@ fn claim_tickets(
         "SELECT t.id, t.required_tags, sp.required_tags \
          FROM tickets t JOIN spaces sp ON sp.id = t.space_id \
          WHERE t.status = 'pending' \
-           AND t.space_id IN (SELECT es.space_id FROM enrollment_spaces es \
-               JOIN enrollments e ON e.id = es.enrollment_id \
-               WHERE e.worker_id = ?1 AND e.revoked_at IS NULL \
+           AND t.space_id IN (SELECT e.space_id FROM dispatch_spaces e WHERE e.worker_id = ?1 \
                  AND (e.expires_at IS NULL OR e.expires_at > ?2)) \
          ORDER BY t.pending_since, t.rowid",
     )?;
@@ -1100,13 +1131,28 @@ fn claim_tickets(
     Ok(())
 }
 
+// Only reconciliation may reclaim an expired lease. Until the next successful
+// heartbeat, repeated handshakes cannot push out the original recovery cutoff.
+fn renew_on_reconcile(tx: &Connection, run: &Run, now: i64) -> Result<bool, StoreError> {
+    Ok(tx.execute(
+        "UPDATE runs SET lease_expires_at=min(?2+lease_span_ms,coalesce(deadline_at,?2+lease_span_ms),
+             coalesce(recover_until,lease_expires_at))
+         WHERE id=?1 AND (deadline_at IS NULL OR deadline_at>?2)
+           AND (lease_expires_at>?2 OR (status='running' AND recover_until>?2))
+           AND EXISTS (SELECT 1 FROM enrollments e JOIN enrollment_spaces es ON es.enrollment_id=e.id
+              WHERE e.worker_id=runs.worker_id AND es.space_id=runs.space_id
+                AND e.revoked_at IS NULL AND (e.expires_at IS NULL OR e.expires_at>?2))",
+        params![run.id, now],
+    )? == 1)
+}
+
 fn owns(run: &Run, worker_id: &str, epoch: u32) -> bool {
     run.worker_id.as_deref() == Some(worker_id)
         && run.dispatch_epoch == epoch
         && run.status.is_held()
 }
 
-fn held_runs(conn: &Connection, worker_id: &str) -> Result<Vec<Run>, StoreError> {
+pub(crate) fn held_runs(conn: &Connection, worker_id: &str) -> Result<Vec<Run>, StoreError> {
     let sql = format!("SELECT {RUN_COLUMNS} FROM runs WHERE worker_id = ?1 AND status IN {HELD}");
     let mut statement = conn.prepare(&sql)?;
     let rows = statement.query_map([worker_id], run_from_row)?;

@@ -9,9 +9,9 @@ use meepo_protocol::handshake::{
     ConnectionLimits, HeartbeatParams, HelloParams, HelloResult, ReconcileParams, ReconcileResult,
 };
 use meepo_protocol::limits::{
-    EVENTS_BATCH_BYTES, EVENTS_BATCH_MAX, FRAME_BYTES, LEASE_HEARTBEATS, MARKER_BYTES, MARKERS_MAX,
-    MAX_UNACKED_BYTES, MAX_UNACKED_EVENTS, PROTOCOL_VERSION, SNAPSHOT_PAGE_DEFAULT,
-    SNAPSHOT_PAGE_MAX, SUMMARY_BYTES,
+    BUILD_ID, EVENTS_BATCH_BYTES, EVENTS_BATCH_MAX, FRAME_BYTES, LEASE_HEARTBEATS, MARKER_BYTES,
+    MARKERS_MAX, MAX_UNACKED_BYTES, MAX_UNACKED_EVENTS, SNAPSHOT_PAGE_DEFAULT, SNAPSHOT_PAGE_MAX,
+    SUMMARY_BYTES,
 };
 use meepo_protocol::prompt::{PrepareParams, PrepareResult, RecordParams};
 use meepo_protocol::snapshot::{
@@ -62,16 +62,20 @@ impl WorkerApi {
         i64::from(self.heartbeat_sec) * i64::from(LEASE_HEARTBEATS) * 1000
     }
 
-    /// Negotiates the version and authenticates the worker's token.
+    /// Checks the build and authenticates the worker's token.
     pub async fn hello(
         &self,
         token_hash: &str,
         params: HelloParams,
     ) -> Result<HelloResult, DomainError> {
-        if params.protocol.min > PROTOCOL_VERSION || params.protocol.max < PROTOCOL_VERSION {
-            return Err(DomainError::Validation(format!(
-                "this server speaks protocol {PROTOCOL_VERSION} only"
-            )));
+        if params.version.is_empty()
+            || params.version.len() > 96
+            || !params
+                .version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
+        {
+            return Err(DomainError::Validation("invalid worker build".into()));
         }
         let info = WorkerInfo {
             worker_id: params.worker_id,
@@ -86,8 +90,14 @@ impl WorkerApi {
             .store
             .authenticate_worker(token_hash, &info, self.clock.now_ms())
             .await?;
+        if info.version != BUILD_ID {
+            return Err(DomainError::Validation(format!(
+                "server build {BUILD_ID} differs from worker {}, deploy matching builds",
+                info.version
+            )));
+        }
         Ok(HelloResult {
-            protocol: PROTOCOL_VERSION,
+            version: BUILD_ID.into(),
             space_ids: grant.space_ids,
             heartbeat_sec: self.heartbeat_sec,
             limits: ConnectionLimits {
@@ -106,7 +116,9 @@ impl WorkerApi {
         token_hash: &str,
         worker_id: &str,
     ) -> Result<bool, DomainError> {
-        self.store.token_is_valid(token_hash, worker_id).await
+        self.store
+            .token_is_valid(token_hash, worker_id, self.clock.now_ms())
+            .await
     }
 
     pub async fn reconcile(
@@ -125,6 +137,7 @@ impl WorkerApi {
             )
             .await?;
         Ok(ReconcileResult {
+            leases_ms: outcome.leases_ms,
             retired_sessions: outcome.retired_sessions,
             remaining_ms: outcome.remaining_ms,
             valid: outcome.valid,
@@ -137,7 +150,7 @@ impl WorkerApi {
         &self,
         worker_id: &str,
         params: HeartbeatParams,
-    ) -> Result<(), DomainError> {
+    ) -> Result<std::collections::BTreeMap<String, u64>, DomainError> {
         // This health summary is shared with space managers. Neither machine-local
         // installation names nor arbitrary diagnostic text belong in that view.
         let failures = params

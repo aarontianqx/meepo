@@ -9,10 +9,10 @@ use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
 use meepo_protocol::dispatch::{DispatchResult, RejectReason, RunDispatchParams};
 use meepo_protocol::handshake::{
-    Capacity, Empty, HeartbeatParams, HelloParams, ProtocolRange, ReconcileParams, WorkerOs,
+    Capacity, Empty, HeartbeatParams, HelloParams, ReconcileParams, WorkerOs,
 };
 use meepo_protocol::jsonrpc::{Frame, RpcError, encode_failure, encode_success};
-use meepo_protocol::limits::{FRAME_BYTES, PROTOCOL_VERSION, SUBPROTOCOL, WORKER_CHANNEL_PATH};
+use meepo_protocol::limits::{BUILD_ID, FRAME_BYTES, SUBPROTOCOL, WORKER_CHANNEL_PATH};
 use meepo_protocol::method::{
     Heartbeat, Hello, Notification, Ready, Reconcile, Request, RunAbort, RunDispatch, SessionClose,
 };
@@ -45,6 +45,8 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 /// Why one connection ended abnormally.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectionError {
+    #[error("server build {0} differs from worker {BUILD_ID}, deploy matching builds")]
+    Mismatch(String),
     #[error("cannot connect: {0}")]
     Connect(#[from] tungstenite::Error),
     #[error("a request failed: {0}")]
@@ -149,6 +151,8 @@ impl Worker {
 
         closed.cancel();
         self.link.disconnect();
+        reader.abort();
+        writer.abort();
         let _ = reader.await;
         let _ = writer.await;
         outcome
@@ -176,6 +180,9 @@ impl Worker {
     /// The handshake, then heartbeats until the connection closes.
     async fn serve(&self, peer: &Arc<Peer>, delay: &mut Duration) -> Result<(), ConnectionError> {
         let hello = peer.request::<Hello>(&self.hello_params()).await?;
+        if hello.version != BUILD_ID {
+            return Err(ConnectionError::Mismatch(hello.version));
+        }
         let local_sessions = self.registry.local_sessions();
         let reconcile = ReconcileParams {
             local_sessions,
@@ -189,6 +196,7 @@ impl Worker {
             self.registry.close_session(&id);
         }
         self.registry.tighten(sent, verdict.remaining_ms);
+        self.registry.renew(sent, verdict.leases_ms);
         peer.request::<Ready>(&Empty {}).await?;
         self.link.connect(peer.clone());
         *delay = self.config.reconnect_initial;
@@ -206,20 +214,22 @@ impl Worker {
                 extension_failures: self.config.live.failures(),
                 active_run_ids: self.registry.run_ids(),
             };
-            match peer.request::<Heartbeat>(&params).await {
-                Ok(_) => {}
-                Err(CallError::Rpc(error)) => tracing::warn!(?error, "heartbeat refused"),
-                Err(error) => return Err(error.into()),
+            let sent = tokio::time::Instant::now();
+            let renewed = peer.request::<Heartbeat>(&params).await?;
+            if params
+                .active_run_ids
+                .iter()
+                .any(|id| !renewed.contains_key(id) && self.registry.is_executing(id))
+            {
+                // Only a new handshake can recover an expired lease or fence a lost abort.
+                return Ok(());
             }
+            self.registry.renew(sent, renewed);
         }
     }
 
     fn hello_params(&self) -> HelloParams {
         HelloParams {
-            protocol: ProtocolRange {
-                min: PROTOCOL_VERSION,
-                max: PROTOCOL_VERSION,
-            },
             worker_id: self.worker_id.clone(),
             hostname: self.config.hostname.clone(),
             os: if cfg!(target_os = "macos") {
@@ -232,7 +242,7 @@ impl Worker {
             capacity: Capacity {
                 max_slots: self.config.max_slots,
             },
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: BUILD_ID.to_owned(),
             features: vec![],
         }
     }

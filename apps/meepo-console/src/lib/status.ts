@@ -75,7 +75,7 @@ const REASONS: Record<string, string> = {
   output_limit: 'Model output limit reached',
   context_exhausted: 'Context window full',
   lease_lost: 'Worker connection lost mid-run; outcome unknown',
-  worker_lost: 'Worker connection lost before the run started',
+  worker_lost: 'Worker lost the task during reconnection',
   interrupted: 'Interrupted',
   cancelled: 'Cancelled by an operator',
   abandoned: 'Abandoned after review',

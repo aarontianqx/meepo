@@ -444,7 +444,17 @@ export const fixtures = {
       "extensionFailures": {},
       "status": "online",
       "lastHeartbeatAt": 1000000,
-      "version": "0.1.0"
+      "version": "dev-test",
+      "serverVersion": "dev-test",
+      "maintenance": {
+        "owner": true,
+        "admin": false,
+        "ownerPaused": false,
+        "adminPaused": false,
+        "pausedSpaces": [],
+        "idleConfirmed": false,
+        "tasks": []
+      }
     }
   ] satisfies Contract.WorkerNode[],
   enrollments: [

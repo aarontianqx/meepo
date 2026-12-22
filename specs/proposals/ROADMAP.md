@@ -8,6 +8,7 @@
 - D 已交付。[会话子 Agent](../features/subagents.md)支持共享目录、可写协作、两种只读角色、跨轮追问和重启恢复。[Ticket](../features/ticket-pipeline.md) 继续用于独立后台交付。可选的 Space 子模型池、独立授权与计费策略留待需求明确后讨论。
 - B 已交付。[跨会话只读检索](../features/session-retrieval.md)按空间成员身份授权跨群查询，支持本人私聊单次分享和后台授权。D2 跨会话投递继续暂缓，见[外部事件方案](20261206-capability-gaps.md)。
 - R 的 01 至 12.3 已实现。长期契约见[本地数据与上下文](../architecture/worker-data-plane.md)、[收发恢复](../architecture/server-control-plane.md)、[即时交互](../features/interactive-session.md)及[管理界面](../features/console.md)。部署回归见[验收清单](../testing/regression-catalog.md)。本轮私聊跨轮和重启后下载复用、群话题内追加、查询、停止和图片识别通过。长时间排队、重试截止与重启恢复使用模拟时钟和平台验证。
+- S 的开发阶段已交付。[Worker 升级与执行连续性](20261222-worker-upgrades.md)覆盖同构建校验、暂停与排空、影响查看、断线恢复和进程丢失提示。现行契约见[协议](../architecture/worker-protocol.md)和[维护权限](../architecture/control-plane-api.md)。发行版兼容声明和目标版本预检留到正式发布，进程丢失后由用户主动恢复留作长期方向。L、M 的负载与故障验证仍独立跟踪。
 
 ## 已确认，尚未交付
 

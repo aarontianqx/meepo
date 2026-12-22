@@ -1,3 +1,4 @@
+import { acceptsWork } from '../lib/workers';
 import type { SpaceView } from '../api/contract.generated';
 import type { ReactNode } from 'react';
 
@@ -69,7 +70,8 @@ function useSpaceBadges(spaceId: string | undefined): {
   return {
     review: list.filter((ticket) => ticket.status === 'manual_review').length,
     active: list.filter((ticket) => ACTIVE_TICKET.has(ticket.status)).length,
-    noWorker: workers.data !== undefined && !workers.data.some((w) => w.status !== 'offline'),
+    noWorker:
+      workers.data !== undefined && !workers.data.some((w) => acceptsWork(w, spaceId ?? '')),
   };
 }
 
@@ -128,8 +130,8 @@ export function Sidebar({
                 badge = (
                   <span
                     className='nav-dot'
-                    title='No worker online'
-                    aria-label='No worker online'
+                    title='No worker accepting tasks'
+                    aria-label='No worker accepting tasks'
                   />
                 );
               }

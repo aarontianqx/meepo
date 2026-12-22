@@ -1,3 +1,4 @@
+import { acceptsWork } from '../../lib/workers';
 import { RunDetails } from '../transcript/RunDetails';
 // One conversation: header, live transcript, run controls and the console note composer.
 
@@ -49,7 +50,7 @@ export function ConversationDetail({ session }: { session: SessionItem }): React
     workers.data &&
     !workers.data.some(
       (w) =>
-        w.status !== 'offline' &&
+        acceptsWork(w, space.id) &&
         (bound ? w.id === bound : space.requiredTags.every((t) => w.tags.includes(t)))
     );
   const { ref, atBottom, scrollToBottom } = useStickToBottom<HTMLDivElement>(

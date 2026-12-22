@@ -27,7 +27,10 @@ mod worker;
 pub use channel::{
     Channel, ChannelCredentials, ChannelInput, ChannelKind, ChannelPatch, ChannelStore,
 };
-pub use enrollment::{EnrollmentStore, IssueEnrollment};
+pub use enrollment::{
+    EnrollmentStore, IssueEnrollment, MaintenanceAction, MaintenanceChange, PauseScope,
+    WorkerViewer,
+};
 pub use im::{
     CardRecord, ChatMessage, DirectMessage, HistoryEntry, ImStore, InboxEntry, LiveRun, OpenWindow,
     Receipt, ShareCardUpdate, ShareConfirmation, TurnCursor, WindowStop, window_key,

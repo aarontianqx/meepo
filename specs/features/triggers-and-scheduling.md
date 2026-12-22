@@ -52,23 +52,24 @@ _Rationale: Unifying reminders, cron wakeups, interactive chat turns, and async 
 
 A session turn has a queued `Run` before dispatch. Each ticket attempt receives a new `Run` when claimed.
 
-| From                                | Event / Transition                                                 | To           | `terminalReason` & Notes                                  |
-| ----------------------------------- | ------------------------------------------------------------------ | ------------ | --------------------------------------------------------- |
-| `queued`                            | Claimed by its worker and sent as `run.dispatch`                   | `dispatched` | `leaseExpiresAt` armed (`now + 45s`)                      |
-| `queued`                            | Merged at dispatch finalization or a safe model boundary           | `merged`     | `mergedIntoRunId` points to surviving `Run`               |
-| `queued`                            | `if_idle` turn arrives while session is busy                       | `dropped`    | Reserved delivery mode                                    |
-| `dispatched`                        | Worker emits `run_started` (`TxAppend`)                            | `running`    | `startedAt` set                                           |
-| `dispatched`                        | Lease expires or reconciliation misses an unstarted session turn   | `queued`     | Same run, next claim raises the epoch                     |
-| `dispatched`                        | Lease expires or reconciliation misses an unstarted ticket attempt | `failed`     | `worker_lost`, attempt consumed, ticket retry rules apply |
-| `running`                           | Reconciliation finds that the worker lost the started run          | `failed`     | `worker_lost`                                             |
-| `running`                           | Worker emits `run_completed`                                       | `completed`  | `usage` and `resultSummary` persisted                     |
-| `running`                           | Worker emits `run_failed` (model/tool error, timeout)              | `failed`     | `error`, `timeout`, `aborted`, or `interrupted`           |
-| `running`                           | Execution deadline reached                                         | `failed`     | `timeout`, no automatic retry                             |
-| `running`                           | Heartbeat lease expires before deadline (`TxExpire`)               | `failed`     | `lease_lost`                                              |
-| `queued` / `dispatched` / `running` | Session reset or close                                             | `failed`     | `interrupted`                                             |
-| `dispatched` / `running`            | Rebind of a main session away from the holding worker              | `failed`     | `interrupted`. Still-queued inputs move with the session  |
-| `queued` / `dispatched` / `running` | Session run aborted via Console or authorized card Stop            | `failed`     | `aborted`                                                 |
-| `queued` / `dispatched` / `running` | Ticket cancelled (`POST /api/tickets/:id/cancel`)                  | `failed`     | `cancelled`                                               |
+| From                                | Event / Transition                                                 | To           | `terminalReason` & Notes                                     |
+| ----------------------------------- | ------------------------------------------------------------------ | ------------ | ------------------------------------------------------------ |
+| `queued`                            | Claimed by its worker and sent as `run.dispatch`                   | `dispatched` | `leaseExpiresAt` armed (`now + 45s`)                         |
+| `queued`                            | Merged at dispatch finalization or a safe model boundary           | `merged`     | `mergedIntoRunId` points to surviving `Run`                  |
+| `queued`                            | `if_idle` turn arrives while session is busy                       | `dropped`    | Reserved delivery mode                                       |
+| `dispatched`                        | Worker emits `run_started` (`TxAppend`)                            | `running`    | `startedAt` set                                              |
+| `dispatched`                        | Lease expires or reconciliation misses an unstarted session turn   | `queued`     | Same run, next claim raises the epoch                        |
+| `dispatched`                        | Lease expires or reconciliation misses an unstarted ticket attempt | `failed`     | `worker_lost`, attempt consumed, ticket retry rules apply    |
+| `running`                           | Reconciliation finds that the worker lost the started run          | `failed`     | `worker_lost`                                                |
+| `running`                           | Worker emits `run_completed`                                       | `completed`  | `usage` and `resultSummary` persisted                        |
+| `running`                           | Worker emits `run_failed` (model/tool error, timeout)              | `failed`     | `error`, `timeout`, `aborted`, or `interrupted`              |
+| `running`                           | Execution deadline reached                                         | `failed`     | `timeout`, no automatic retry                                |
+| `running`                           | Execution lease expires                                            | `running`    | Suspend new operations, reserve owner pending reconciliation |
+| `running`                           | Recovery expires before deadline or enrollment is lost             | `failed`     | `lease_lost`                                                 |
+| `queued` / `dispatched` / `running` | Session reset or close                                             | `failed`     | `interrupted`                                                |
+| `dispatched` / `running`            | Rebind of a main session away from the holding worker              | `failed`     | `interrupted`. Still-queued inputs move with the session     |
+| `queued` / `dispatched` / `running` | Session run aborted via Console or authorized card Stop            | `failed`     | `aborted`                                                    |
+| `queued` / `dispatched` / `running` | Ticket cancelled (`POST /api/tickets/:id/cancel`)                  | `failed`     | `cancelled`                                                  |
 
 `completed`, `failed`, `merged`, and `dropped` are terminal; late events on terminal runs are rejected.
 
