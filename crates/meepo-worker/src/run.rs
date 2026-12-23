@@ -411,7 +411,6 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
         &task_dir,
         delivery,
         run.snapshot.skills.as_deref(),
-        &catalog,
         run.contribution.as_deref(),
     );
     tokio::select! {

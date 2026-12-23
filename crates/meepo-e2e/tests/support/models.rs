@@ -49,6 +49,7 @@ pub struct ScriptedModels {
     pub seen: Mutex<Vec<Vec<Message>>>,
     /// The system prompt of each request, parallel to `seen`.
     pub systems: Mutex<Vec<String>>,
+    pub declarations: Mutex<Vec<Vec<meepo_agent::ToolSpec>>>,
 }
 
 impl ScriptedModels {
@@ -57,6 +58,7 @@ impl ScriptedModels {
             steps: Mutex::new(steps.into()),
             seen: Mutex::new(vec![]),
             systems: Mutex::new(vec![]),
+            declarations: Mutex::new(vec![]),
         })
     }
 }
@@ -81,6 +83,7 @@ struct Client(Arc<ScriptedModels>);
 impl ModelClient for Client {
     fn stream(&self, request: ModelRequest) -> mpsc::Receiver<ModelEvent> {
         self.0.systems.lock().unwrap().push(request.system);
+        self.0.declarations.lock().unwrap().push(request.tools);
         self.0.seen.lock().unwrap().push(request.messages);
         let step = self
             .0

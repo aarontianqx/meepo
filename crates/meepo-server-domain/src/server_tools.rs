@@ -110,7 +110,7 @@ pub(crate) fn retrieval_specs(scopes: &[&str]) -> Vec<ServerToolSpec> {
 fn retrieval_spec(name: &str, scopes: &[&str]) -> ServerToolSpec {
     let (desc, required, max) = match name {
         "session_search" => (
-            "Search for one literal substring. Try distinctive terms, then session_read for revisions.",
+            "Search recorded chat messages for a literal substring. Use distinctive terms, then session_read for revisions.",
             vec!["query"],
             10,
         ),
@@ -120,7 +120,7 @@ fn retrieval_spec(name: &str, scopes: &[&str]) -> ServerToolSpec {
             20,
         ),
         _ => (
-            "Browse sessions by latest visible message, useful for a digest without a keyword.",
+            "Browse past conversations for chat digests, ordered by latest visible message.",
             vec![],
             20,
         ),

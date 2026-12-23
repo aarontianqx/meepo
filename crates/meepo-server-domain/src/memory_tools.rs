@@ -91,13 +91,13 @@ impl ServerTool for MemoryTool {
         let (name, description, parameters, effect) = match self.op {
             Op::List => (
                 "memory_list",
-                "List current memory metadata, without entry content.",
+                "List metadata in the shared Space notebook when the task depends on saved knowledge.",
                 json!({"type": "object", "properties": {"prefix": prefix, "limit": limit}}),
                 ToolEffect::Read,
             ),
             Op::Search => (
                 "memory_search",
-                "Search current space memory by literal substring, including Chinese. Returns metadata and bounded snippets.",
+                "Look up saved knowledge in the shared Space notebook by literal substring, including Chinese. Returns metadata and bounded snippets.",
                 json!({"type": "object", "required": ["query"],
                        "properties": {"query": {"type": "string"}, "prefix": prefix, "limit": limit}}),
                 ToolEffect::Read,

@@ -84,14 +84,13 @@ impl Delivery {
 }
 
 /// The system prompt: the prepared identity, this host's working directory and delivery rule, its
-/// skill index, the tool catalog (`tools` must be in a stable order) and the dispatch's own
-/// contribution.
+/// skill index and the dispatch's own contribution. Tool descriptions travel with the
+/// request's structured declarations and the audit snapshot.
 pub fn render(
     prepared: &PrepareResult,
     work_dir: &Path,
     delivery: Delivery,
     skills: Option<&str>,
-    tools: &[ToolSpec],
     contribution: Option<&str>,
 ) -> String {
     let mut prompt = format!(
@@ -103,12 +102,6 @@ pub fn render(
     if let Some(skills) = skills {
         prompt.push_str("\n\n");
         prompt.push_str(skills);
-    }
-    if !tools.is_empty() {
-        prompt.push_str("\n\nAvailable tools:");
-        for tool in tools {
-            prompt.push_str(&format!("\n- {}: {}", tool.name, tool.description));
-        }
     }
     if let Some(contribution) = contribution {
         prompt.push_str("\n\n");
@@ -127,17 +120,8 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use meepo_protocol::prompt::MemoryMap;
-    use serde_json::json;
 
     use super::*;
-
-    fn tool(name: &str, description: &str) -> ToolSpec {
-        ToolSpec {
-            name: name.to_owned(),
-            description: description.to_owned(),
-            parameters: json!({}),
-        }
-    }
 
     fn prepared() -> PrepareResult {
         PrepareResult {
@@ -154,14 +138,13 @@ mod tests {
             Path::new("/work"),
             Delivery::Chat,
             Some("Available skills:\n- s: Does s"),
-            &[tool("a", "Does a"), tool("b", "Does b")],
             Some("EXTRA"),
         );
         let at = |needle: &str| prompt.find(needle).unwrap_or(usize::MAX);
         assert!(prompt.starts_with("BASE\n\nYour isolated working directory is /work.\n"));
         assert!(at("working directory") < at("Your reply is delivered"));
         assert!(at("Your reply is delivered") < at("Available skills:\n- s: Does s"));
-        assert!(at("Available skills") < at("Available tools:\n- a: Does a\n- b: Does b"));
+        assert!(at("Available skills") < at("EXTRA"));
         assert!(prompt.ends_with("\n\nEXTRA"));
     }
 
@@ -177,22 +160,14 @@ mod tests {
             Path::new("/w"),
             Delivery::Chat,
             None,
-            &[tool("a", "A")],
             Some("EXTRA"),
         );
         let at = |needle: &str| prompt.find(needle).unwrap_or(usize::MAX);
         assert!(at("EXTRA") < at("Memory Map (revision abc)"));
         assert!(prompt.ends_with("do not answer from this map alone.\nops/ (1): oncall"));
         assert!(
-            !render(
-                &prepared(),
-                Path::new("/w"),
-                Delivery::Chat,
-                None,
-                &[],
-                None
-            )
-            .contains("Memory Map")
+            !render(&prepared(), Path::new("/w"), Delivery::Chat, None, None)
+                .contains("Memory Map")
         );
     }
 
@@ -203,7 +178,6 @@ mod tests {
             Path::new("/w"),
             Delivery::TicketResult,
             None,
-            &[],
             None,
         );
         assert!(prompt.contains("recorded as the ticket's result"));
@@ -211,15 +185,8 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_catalog_and_no_contribution_add_nothing() {
-        let prompt = render(
-            &prepared(),
-            Path::new("/w"),
-            Delivery::Chat,
-            None,
-            &[],
-            None,
-        );
+    fn absent_skills_and_contribution_add_nothing() {
+        let prompt = render(&prepared(), Path::new("/w"), Delivery::Chat, None, None);
         assert!(!prompt.contains("Available tools"));
         assert!(!prompt.contains("Available skills"));
         assert!(prompt.ends_with("somewhere else."));

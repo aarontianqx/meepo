@@ -98,8 +98,9 @@ async fn a_session_calls_mcp_tools_and_the_server_never_sees_worker_variables() 
         "{}",
         results[1]
     );
-    let system = models.systems.lock().unwrap()[0].clone();
-    assert!(system.contains("- mcp__fixture__echo: Returns the `text` argument."));
+    assert!(models.declarations.lock().unwrap()[0].iter().any(|tool| {
+        tool.name == "mcp__fixture__echo" && tool.description == "Returns the `text` argument."
+    }));
     stop.cancel();
     worker.stop().await;
 }
@@ -159,7 +160,11 @@ async fn an_edited_file_reaches_both_warm_and_cold_sessions() {
 
     let run = stack.console.send(&space.session_id, "one").await;
     stack.console.wait_for_status(&run, "completed").await;
-    assert!(models.systems.lock().unwrap()[0].contains("mcp__first__echo"));
+    assert!(
+        models.declarations.lock().unwrap()[0]
+            .iter()
+            .any(|tool| tool.name == "mcp__first__echo")
+    );
 
     // A file that adds a server that cannot start changes nothing.
     std::fs::write(
@@ -173,6 +178,8 @@ async fn an_edited_file_reaches_both_warm_and_cold_sessions() {
     tokio::time::sleep(POLL * 8).await;
 
     std::fs::write(&path, config_with(&["first", "second"])).unwrap();
+    let has_second =
+        |tools: &[meepo_agent::ToolSpec]| tools.iter().any(|tool| tool.name == "mcp__second__echo");
     // The reload is complete once a ticket, which always takes the latest, lists the new server.
     eventually("the second server to be offered", || async {
         let ticket = stack
@@ -187,13 +194,7 @@ async fn an_edited_file_reaches_both_warm_and_cold_sessions() {
             stack.console.get(&format!("/api/tickets/{id}")).await["status"] == "completed"
         })
         .await;
-        models
-            .systems
-            .lock()
-            .unwrap()
-            .last()
-            .unwrap()
-            .contains("mcp__second__echo")
+        has_second(models.declarations.lock().unwrap().last().unwrap())
     })
     .await;
 
@@ -204,14 +205,17 @@ async fn an_edited_file_reaches_both_warm_and_cold_sessions() {
     let fresh = stack.console.send(&cold, "three").await;
     stack.console.wait_for_status(&fresh, "completed").await;
 
-    let systems = models.systems.lock().unwrap().clone();
-    let warm_system = &systems[systems.len() - 2];
-    let cold_system = &systems[systems.len() - 1];
-    assert!(
-        warm_system.contains("mcp__second__echo"),
-        "the warm session missed the new tools"
-    );
-    assert!(cold_system.contains("mcp__second__echo"));
+    {
+        let requests = models.declarations.lock().unwrap();
+        assert!(
+            has_second(&requests[requests.len() - 2]),
+            "the warm session missed the new tools"
+        );
+        assert!(
+            has_second(&requests[requests.len() - 1]),
+            "the cold session missed the new tools"
+        );
+    }
     stop.cancel();
     worker.stop().await;
 }

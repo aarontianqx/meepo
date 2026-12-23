@@ -68,9 +68,15 @@ async fn a_session_freezes_its_identity_and_new_sessions_follow_the_space() {
     assert!(systems[0].contains("Timezone: UTC."));
     assert!(systems[0].contains("Space description: (none)."));
     assert!(systems[0].contains("Your isolated working directory is "));
-    assert!(systems[0].contains("Available tools:\n- "));
-    assert!(systems[0].contains("\n- bash: "));
-    assert!(systems[0].contains("\n- memory_write: "));
+    let declarations = models.declarations.lock().unwrap().clone();
+    assert_eq!(declarations.len(), systems.len());
+    for (system, tools) in systems.iter().zip(&declarations) {
+        for name in ["bash", "memory_write"] {
+            let spec = tools.iter().find(|tool| tool.name == name).unwrap();
+            assert!(!spec.description.is_empty());
+            assert!(!system.contains(&spec.description));
+        }
+    }
     assert!(systems[2].contains("Timezone: Asia/Shanghai."));
     assert!(systems[2].contains("Space description: Release notes."));
     assert!(systems[2].contains("Space instructions:\nBe brief."));

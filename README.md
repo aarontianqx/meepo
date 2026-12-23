@@ -220,7 +220,11 @@ cargo test -p meepo-e2e                   # end-to-end and fault-injection tests
 pnpm check                                # lint, typecheck, tests and contract checks
 ```
 
-`scripts/smoke-real.mjs` drives a running server and a release worker through five turns (plain reply, file tools, shell timezone, image input, journal continuity) for every registered model. Real-deployment regression cases are listed in [`specs/testing/regression-catalog.md`](specs/testing/regression-catalog.md).
+Run `node scripts/smoke-real.mjs [model-id ...]` on a disposable server with real model entries. Set `MEEPO_ADMIN_TOKEN` in the environment. Use the default loopback server or set `MEEPO_HTTP_URL` to an HTTPS origin. Build the matching release Worker first with `cargo build --release -p meepo-worker`.
+
+The smoke test starts a Worker, creates a Space and checks replies, file tools, shell timezone, optional image input and conversation continuity. With no arguments it exercises every registered model. It consumes provider quota and leaves test data on the server and in the temporary Worker directory. See the [regression catalog](specs/testing/regression-catalog.md) for live deployment checks.
+
+## Operations
 
 - **Single control-plane instance**: Embedded SQLite and per-channel Feishu WebSocket connections assume a single `meepo-server` process. Back up SQLite with the SQLite backup API, or after stopping the server (copying WAL files safely).
 - **Upgrades**: SQLite schema migrations apply automatically on startup without wiping data; always back up the database before upgrading. Use matching development builds and drain active workers before upgrading.
@@ -231,19 +235,3 @@ Use a separate Feishu application for each active deployment. Simultaneous long 
 ## License
 
 MIT
-
-### Live evaluation
-
-Use a disposable deployment with a real model, a dedicated Space owned by the test identity, an enrolled Worker and no production data or unrelated extensions. These runs consume provider quota, create retained sessions and files, and may access the public web. Inject `MEEPO_ADMIN_TOKEN` from your secret store. Set `MEEPO_HTTP_URL` to an HTTPS origin or use the loopback default. Use the same endpoint, model settings and Worker configuration on each side of a comparison.
-
-```bash
-node scripts/smoke-real.mjs                       # Starts its own release Worker
-export MEEPO_EVAL_SPACE="your-evaluation-space-id"
-node scripts/eval-harness.mjs local               # Direct, delegated and untrusted file tasks
-node scripts/eval-harness.mjs web                # Worker reading and snapshot reuse
-MEEPO_EVAL_TRIALS=2 node scripts/eval-harness.mjs search
-```
-
-Bind a search implementation as `web_search` for `search`. Repeat with `toolDiscovery = true` to measure discovery. Run `restricted` with search enabled and `web.fetch = false`. Run `pressure` with reading enabled and a separate small-window entry (tested with 16,384 context and 3,000 output tokens). It fails if there are too few compactions. Restore the normal model and Worker settings after testing.
-
-Pass suite or case names to select checks. Read one JSON object per case on stdout and aggregate metrics on stderr. Set `MEEPO_EVAL_REPORT` to a new private file for detailed JSON. The runner closes its sessions and exits nonzero on failed assertions. Check the [regression catalog](specs/testing/regression-catalog.md) for IM and restart checks.

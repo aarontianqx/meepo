@@ -89,7 +89,13 @@ mod attempts {
         );
         let system = models.systems.lock().unwrap()[0].clone();
         assert!(system.contains("background ticket"));
-        assert!(!system.contains("schedule_create"));
+        let declarations = models.declarations.lock().unwrap()[0].clone();
+        assert!(declarations.iter().any(|tool| tool.name == "read"));
+        assert!(
+            !declarations
+                .iter()
+                .any(|tool| tool.name == "schedule_create")
+        );
         let first = models.seen.lock().unwrap()[0].clone();
         let meepo_agent::Message::User { parts } = &first[0] else {
             panic!("the attempt does not open with the objective");

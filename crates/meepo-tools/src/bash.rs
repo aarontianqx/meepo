@@ -42,7 +42,10 @@ impl Tool for BashTool {
         ToolSpec {
             name: "bash".to_owned(),
             description: format!(
-                "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last {MAX_LINES} lines or {}KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+                "Run a shell command in the working directory. Inspect files with read. \
+                 Use separate calls for independent commands: concatenated output can merge values \
+                 when a file lacks a final newline. Returns the last {MAX_LINES} lines or {} KiB \
+                 of combined stdout and stderr. Longer output is saved to a file. Timeout is in seconds.",
                 MAX_BYTES / 1024
             ),
             parameters: json!({
