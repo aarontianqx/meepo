@@ -224,7 +224,6 @@ mod agent {
         assert_eq!(stored["updatedBy"]["sessionId"], space.session_id);
         assert_eq!(stored["updatedBy"]["authorId"], "admin");
 
-        // The map is built at cold start: the first session saw none, a new one sees the entry.
         let fresh = stack.console.open_session(&space.id).await;
         let second = stack
             .console
@@ -232,10 +231,9 @@ mod agent {
             .await;
         stack.console.wait_for_status(&second, "completed").await;
         let systems = models.systems.lock().unwrap().clone();
-        assert!(!systems[0].contains("Memory Map"));
-        let last = systems.last().unwrap();
-        assert!(last.ends_with("ops/ (1): pager"), "{last}");
-        assert!(last.contains("Memory Map (revision "));
+        for system in &systems {
+            assert!(!system.contains("ops/") && !system.contains("Alice this week"));
+        }
         worker.stop().await;
     }
 }

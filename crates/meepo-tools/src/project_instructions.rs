@@ -40,21 +40,58 @@ impl Tool for WithInstructions {
 
     async fn call(&self, call_id: &str, args: Value, cancel: CancellationToken) -> ToolOutput {
         let touched = touched_paths(&self.name, &args, &self.workspace);
-        let mut output = self.inner.call(call_id, args, cancel).await;
         if touched.is_empty() {
-            return output;
+            return self.inner.call(call_id, args, cancel).await;
         }
-        // Looking is cheap file system work, but it is blocking work all the same.
+        let guard = matches!(self.name.as_str(), "write" | "edit");
+        let private = self.name == "read"
+            && touched.iter().any(|p| {
+                self.ledger.is_worker_file(p)
+                    || p.file_name()
+                        .is_some_and(|n| n == "AGENTS.md" || n == "SKILL.md")
+            });
         let ledger = self.ledger.clone();
         let task_dir = self.workspace.root().to_path_buf();
-        let room = PASS_THROUGH_BYTES.saturating_sub(output.text.len());
-        let blocks = tokio::task::spawn_blocking(move || ledger.collect(&task_dir, &touched, room))
+        let mut output = if guard {
+            let result = tokio::task::spawn_blocking(move || {
+                ledger.collect(&task_dir, &touched, PASS_THROUGH_BYTES - 256, true)
+            })
+            .await;
+            match result {
+                Ok((false, _)) => self.inner.call(call_id, args, cancel).await,
+                other => {
+                    let mut output=ToolOutput{text:"No change made. Check applicable AGENTS.md rules before retrying this operation.".into(),is_error:true,..Default::default()};
+                    if let Ok((_, blocks)) = other {
+                        append(&mut output, blocks);
+                    }
+                    output
+                }
+            }
+        } else {
+            let mut output = self.inner.call(call_id, args, cancel).await;
+            let room = PASS_THROUGH_BYTES.saturating_sub(output.text.len());
+            if let Ok((_, blocks)) = tokio::task::spawn_blocking(move || {
+                ledger.collect(&task_dir, &touched, room, false)
+            })
             .await
-            .unwrap_or_default();
-        for block in blocks {
-            output.text.push_str("\n\n");
-            output.text.push_str(&block);
+            {
+                append(&mut output, blocks);
+            }
+            output
+        };
+        if private {
+            output.public_bytes = Some(0);
         }
         output
+    }
+}
+
+fn append(output: &mut ToolOutput, blocks: Vec<String>) {
+    if !blocks.is_empty() {
+        output.public_bytes = Some(output.text.len());
+    }
+    for block in blocks {
+        output.text.push_str("\n\n");
+        output.text.push_str(&block);
     }
 }

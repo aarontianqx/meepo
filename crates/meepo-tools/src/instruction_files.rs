@@ -86,50 +86,9 @@ pub(crate) fn read_instruction(
     })
 }
 
-/// What a marker line says about the file it introduces.
-#[derive(Debug, PartialEq)]
-pub(crate) struct Marker {
-    pub file: PathBuf,
-    pub root: PathBuf,
-    pub digest: String,
-}
-
-/// The marker a line holds, or none when the line is not a marker.
-pub(crate) fn parse_marker(line: &str) -> Option<Marker> {
-    let line = line.strip_prefix(MARKER_PREFIX)?;
-    let (head, _) = line.rsplit_once(MARKER_DIVIDER)?;
-    let head = head.strip_suffix(')')?;
-    let (head, digest) = head.rsplit_once(", sha256:")?;
-    let (file, root) = head.rsplit_once(" (project ")?;
-    Some(Marker {
-        file: PathBuf::from(file),
-        root: PathBuf::from(root),
-        digest: digest.to_owned(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_rendered_marker_parses_back() {
-        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        std::fs::write(dir.path().join("AGENTS.md"), "be kind").unwrap_or_else(|e| panic!("{e}"));
-        let found = read_instruction(dir.path().join(INSTRUCTIONS_FILE), dir.path(), 16 * 1024)
-            .unwrap_or_else(|| panic!("no file"));
-        let first_line = found.block.lines().next().unwrap_or_default();
-        assert_eq!(
-            parse_marker(first_line),
-            Some(Marker {
-                file: found.file.clone(),
-                root: dir.path().to_path_buf(),
-                digest: found.digest.clone()
-            })
-        );
-        assert!(found.block.ends_with("\nbe kind"));
-        assert_eq!(found.digest.len(), 12);
-    }
 
     #[test]
     fn a_long_file_is_cut_with_a_pointer() {
@@ -141,12 +100,6 @@ mod tests {
         assert!(found.block.contains(&"x".repeat(1024)));
         assert!(!found.block.contains(&"x".repeat(1025)));
         assert!(found.block.contains("[truncated; read "));
-    }
-
-    #[test]
-    fn other_lines_are_not_markers() {
-        assert_eq!(parse_marker("[Project instructions: broken"), None);
-        assert_eq!(parse_marker("plain text"), None);
     }
 
     #[test]

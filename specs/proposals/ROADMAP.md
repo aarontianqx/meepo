@@ -4,8 +4,10 @@
 
 ## 当前状态
 
+- T 已交付。[提示与上下文](../features/prompt-and-context.md)覆盖稳定前缀、分层指令和压缩刷新。[Worker](../architecture/worker-data-plane.md)负责技能发现、显式调用与项目规则。[记忆](../features/memory.md)改为按需查询。
+
 - E 已交付。[联网搜索、网页阅读和 Harness 评测](20261222-web-evidence.md)覆盖摘要选择、按问题定位、跨轮续读、真实引用、工具发现、子任务开销和多次压缩。[自然任务复测](20261222-web-evidence.md#自然任务复测)后移除了系统提示中重复的工具说明，收窄了默认检索范围的提示。真实飞书群与私聊验收通过。交付意图含糊时的文件处理、浏览器渲染、PDF 与远程代读需另行评估。
-- C、I、J、K 已交付。每次模型请求前检查窗口、固定 Memory Map、按截止时间收尾并保留用量，详见[执行与上下文](../architecture/worker-data-plane.md)和[协议](../architecture/worker-protocol.md)。后续跨协议校准、故障注入和负载验证归入 L、M。
+- C、I、J、K 已交付。每次模型请求前检查窗口、按截止时间收尾并保留用量，详见[执行与上下文](../architecture/worker-data-plane.md)和[协议](../architecture/worker-protocol.md)。后续跨协议校准、故障注入和负载验证归入 L、M。
 - D 已交付。[会话子 Agent](../features/subagents.md)支持共享目录、可写协作、两种只读角色、跨轮追问和重启恢复。[Ticket](../features/ticket-pipeline.md) 继续用于独立后台交付。可选的 Space 子模型池、独立授权与计费策略留待需求明确后讨论。
 - B 已交付。[跨会话只读检索](../features/session-retrieval.md)按空间成员身份授权跨群查询，支持本人私聊单次分享和后台授权。D2 跨会话投递继续暂缓，见[外部事件方案](20261206-capability-gaps.md)。
 - R 的 01 至 12.3 已实现。长期契约见[本地数据与上下文](../architecture/worker-data-plane.md)、[收发恢复](../architecture/server-control-plane.md)、[即时交互](../features/interactive-session.md)及[管理界面](../features/console.md)。部署回归见[验收清单](../testing/regression-catalog.md)。本轮私聊跨轮和重启后下载复用、群话题内追加、查询、停止和图片识别通过。长时间排队、重试截止与重启恢复使用模拟时钟和平台验证。
@@ -83,7 +85,7 @@ L、M 的后续验收还需保留以下对照。
 
 ## 交付基线
 
-- [系统边界](../architecture/system-overview.md)、[Worker 协议](../architecture/worker-protocol.md)与[分层](../architecture/backend-layering.md)覆盖 Rust Server、Worker 和独立 Console。已完成旧后端切换，无双栈迁移任务。
+- [系统边界](../architecture/system-overview.md)、[Worker 协议](../architecture/worker-protocol.md)与[分层](../architecture/backend-layering.md)覆盖 Server、Worker 和独立 Console。
 - [交互会话](../features/interactive-session.md)覆盖群主流、机器人历史、合并转发与卡片、文件图片、主动发送和结构化提问。机器人历史不主动唤醒。提问的真实回归见 IM-15 至 IM-20。
 - [提示词与上下文](../features/prompt-and-context.md)及[Worker 数据面](../architecture/worker-data-plane.md)覆盖模型能力、项目指令、技能目录、本地 journal、压缩、MCP、Wasm 和联网。现有能力不能作为上表中长轮次、故障或性能验收通过的证据。
 - [Ticket](../features/ticket-pipeline.md) 已支持取消运行中的独立任务和投递回执。重试只信任明确的本地只读工具或显式幂等声明。Worker 就绪门控、模型能力配置和目录内容版本已落地，无需照搬早期清单。

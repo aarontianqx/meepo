@@ -27,7 +27,7 @@ Each kind of contract has **one authoritative home**. Other documents summarize 
 ### 2.2 Required Document Anatomy
 
 1. **Title & Scope Banner**: Every file in `specs/architecture/` and `specs/features/` must open with `# <Title>` followed immediately by `> **Scope**: <1–2 sentences defining what this document owns and pointing to adjacent contract owners>` (verified mechanically by `pnpm check`).
-2. **Present-Tense Contracts + Inline Rationale**: State rules as timeless invariants. Attach `*Rationale: ...*` wherever a constraint looks counter-intuitive at first glance (e.g., why `Memory Map` is a trailing suffix, why `thread` sessions do not follow space rebinds, why tool pills omit arguments).
+2. **Present-Tense Contracts + Inline Rationale**: State rules as timeless invariants. Attach `*Rationale: ...*` wherever a constraint looks counter-intuitive at first glance (e.g., why skill updates travel with fresh input, why `thread` sessions do not follow space rebinds, why tool pills omit arguments).
 3. **Isolated Stage Constraints**: Place temporary implementation caveats (single-process SQLite, header dev auth, unimplemented UI test suites) at the bottom under `## Current Implementation Notes` (or numbered equivalent) so readers never mistake temporary scope for architectural intent.
 
 ### 2.3 Change-to-Spec Routing Checklist
@@ -44,7 +44,7 @@ Any code change that alters an observable contract or invariant must update its 
 | System prompt text, freeze/refresh rules, turn XML/text wrappers, event rehydration    | `features/prompt-and-context.md`                                                                   |
 | Space/Channel/Window routing, roles, `/new`, space rebind, or IM card rendering        | `features/space-and-chat.md` / `features/interactive-session.md`                                   |
 | Ticket state machine, retry eligibility, receipts, or `Schedule` / `Run` behavior      | `features/ticket-pipeline.md` / `features/triggers-and-scheduling.md`                              |
-| Space memory constraints, Memory Map rendering, search ranking, or Console pages       | `features/memory.md` / `features/console.md`                                                       |
+| Space memory constraints, on-demand retrieval, search ranking, or Console pages        | `features/memory.md` / `features/console.md`                                                       |
 | An end-to-end behavior that only shows with a real server, worker, model or IM channel | `testing/regression-catalog.md` (add or retire a case; obey its admission rules)                   |
 | Adding, renaming, or removing an evergreen spec file                                   | Register in §4 Reading Map below (verified mechanically by `pnpm check`)                           |
 
@@ -104,7 +104,7 @@ Read these to understand domain workflows, user-facing behavior, and state machi
 3. [**Prompt and Context Assembly**](features/prompt-and-context.md) — Two-stage system prompt rendering, refresh timing, turn message framing, and cold-start event rehydration.
 4. [**Ticket Pipeline**](features/ticket-pipeline.md) — Asynchronous task state machine, conservative retry policy, idempotency keys, cancellation, and origin receipts.
 5. [**Triggers and Scheduling**](features/triggers-and-scheduling.md) — Unified `Schedule → Ticket | Turn | Run` execution model, cron/jitter/coalescing rules, and agent scheduling tools.
-6. [**Space Memory**](features/memory.md) — Entry constraints, tombstone-backed revisions, deterministic Memory Map injection, trigram search, and memory tools.
+6. [**Space Memory**](features/memory.md) — Entry constraints, tombstone-backed revisions, paginated retrieval, trigram search, and memory tools.
 7. [**Management Console**](features/console.md) — Administrative and observational UI capabilities, role matrix, live transcript viewing, mailbox injection, and manual review.
 8. [**Session Subagents**](features/subagents.md) — Delegation, profiles, execution limits and local recovery.
 

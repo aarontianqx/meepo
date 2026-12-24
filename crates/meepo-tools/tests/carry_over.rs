@@ -3,7 +3,6 @@
 
 mod support;
 
-use meepo_agent::{CarryOver, Message};
 use meepo_tools::InstructionLimits;
 use serde_json::json;
 use support::Fixture;
@@ -47,7 +46,7 @@ async fn the_active_project_is_announced_when_it_changes() {
     assert!(fx.ledger.active_project_note().unwrap().contains("/b\""));
 
     // A compaction may have dropped the announcement.
-    fx.ledger.carry_over(&[]);
+    fx.ledger.carry_over();
     assert!(fx.ledger.active_project_note().is_some());
 }
 
@@ -58,7 +57,7 @@ async fn carrying_over_lists_roots_first_and_the_most_recent_project_first() {
     touch(&fx, "a").await;
     touch(&fx, "b").await;
 
-    let carried = fx.ledger.carry_over(&[]).unwrap();
+    let carried = fx.ledger.carry_over().unwrap();
     assert!(carried.starts_with(
         "[Project instructions carried over]\nProjects worked in, most recent first: "
     ));
@@ -87,28 +86,24 @@ async fn files_are_re_read_from_disk() {
     two_projects(&fx);
     touch(&fx, "a").await;
     fx.write_file("a/AGENTS.md", "rules of a, revised\n");
-    let carried = fx.ledger.carry_over(&[]).unwrap();
+    let carried = fx.ledger.carry_over().unwrap();
     assert!(carried.contains("rules of a, revised"));
     assert!(!carried.contains("rules of a\n"));
     // A file that is gone is skipped silently.
     std::fs::remove_file(fx.root().join("a/sub/AGENTS.md")).unwrap();
     fx.write_file("a/AGENTS.md", "rules of a\n");
-    let carried = fx.ledger.carry_over(&[]).unwrap();
+    let carried = fx.ledger.carry_over().unwrap();
     assert!(!carried.contains("(sub)"));
 }
 
 #[tokio::test]
-async fn a_file_the_retained_tail_still_holds_is_not_repeated() {
+async fn a_rebuilt_file_is_not_repeated_on_the_next_touch() {
     let fx = Fixture::new();
     two_projects(&fx);
     let result = touch(&fx, "a").await;
-    let tail = [Message::ToolResult {
-        call: "c".into(),
-        parts: vec![meepo_agent::Part::Text { text: result }],
-        is_error: false,
-    }];
-    // Both of a's files are in the tail unchanged: nothing to carry.
-    assert_eq!(fx.ledger.carry_over(&tail), None);
+    let carried = fx.ledger.carry_over().unwrap();
+    assert!(carried.contains("Project instructions carried over"));
+    assert!(result.contains("Project instructions: "));
     // Nor are they sent again when touched.
     assert!(!touch(&fx, "a").await.contains("[Project instructions: "));
 }
@@ -126,7 +121,7 @@ async fn the_total_limit_stops_the_section() {
     }
     fx.call("read", json!({"path": "a/f.txt"})).await;
     fx.call("read", json!({"path": "b/f.txt"})).await;
-    let carried = fx.ledger.carry_over(&[]).unwrap();
+    let carried = fx.ledger.carry_over().unwrap();
     assert!(carried.contains("b"), "the most recent project comes first");
     assert_eq!(
         carried.matches("[Project instructions: ").count(),
@@ -146,10 +141,11 @@ async fn a_carried_section_is_recognized_when_the_conversation_is_restored() {
     let fx = Fixture::new();
     two_projects(&fx);
     touch(&fx, "a").await;
-    let carried = fx.ledger.carry_over(&[]).unwrap();
-    let note = Message::user_text(&format!("<system_note>summary\n\n{carried}</system_note>"));
-
-    fx.ledger.restore(&[note]);
+    let carried = fx.ledger.carry_over().unwrap();
+    assert!(carried.contains("Project instructions carried over"));
+    let saved = fx.ledger.snapshot();
+    fx.ledger.restore(Default::default());
+    fx.ledger.restore(saved);
     assert!(!touch(&fx, "a").await.contains("[Project instructions: "));
     assert!(fx.ledger.active_project_note().unwrap().contains("/a\""));
 }

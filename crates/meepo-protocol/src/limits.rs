@@ -36,10 +36,6 @@ pub const SNAPSHOT_PAGE_MAX: u32 = 500;
 /// Bytes of a transcript summary the server keeps.
 pub const SUMMARY_BYTES: usize = 32 * 1024;
 
-/// The most instruction markers a summary keeps, and the most bytes of one.
-pub const MARKERS_MAX: usize = 256;
-pub const MARKER_BYTES: usize = 2048;
-
 /// Seconds between worker heartbeats unless the server says otherwise.
 pub const HEARTBEAT_SECONDS: u32 = 15;
 

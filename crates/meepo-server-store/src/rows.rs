@@ -1,8 +1,8 @@
 //! Row mapping and the small queries shared by the port implementations.
 
 use meepo_core::{
-    DomainError, PromptPreset, Run, RunStatus, Session, SessionEvent, SessionKind, SessionStatus,
-    Space, SpaceModel, new_id,
+    DomainError, Run, RunStatus, Session, SessionEvent, SessionKind, SessionStatus, Space,
+    SpaceModel, new_id,
 };
 use meepo_protocol::events::CanonicalEvent;
 use meepo_server_domain::{StoredHistory, Turn, compose_prompt, render_context};
@@ -60,13 +60,12 @@ pub fn load_run(conn: &Connection, run_id: &str) -> Result<Run, StoreError> {
 }
 
 pub const SPACE_COLUMNS: &str = "id, name, model_id, thinking_level, description, instructions, \
-     timezone, prompt_preset, repo_url, default_branch, bound_worker_id, required_tags, \
+     timezone, bound_worker_id, required_tags, \
      created_at, updated_at";
 
 pub fn space_from_row(row: &Row) -> rusqlite::Result<Space> {
-    let preset: String = row.get(7)?;
     let (model_id, thinking_level): (Option<String>, Option<String>) = (row.get(2)?, row.get(3)?);
-    let tags: String = row.get(11)?;
+    let tags: String = row.get(8)?;
     Ok(Space {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -77,13 +76,10 @@ pub fn space_from_row(row: &Row) -> rusqlite::Result<Space> {
         description: row.get(4)?,
         instructions: row.get(5)?,
         timezone: row.get(6)?,
-        prompt_preset: PromptPreset::parse(&preset).unwrap_or(PromptPreset::General),
-        repo_url: row.get(8)?,
-        default_branch: row.get(9)?,
-        bound_worker_id: row.get(10)?,
+        bound_worker_id: row.get(7)?,
         required_tags: serde_json::from_str(&tags).unwrap_or_default(),
-        created_at: row.get(12)?,
-        updated_at: row.get(13)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
     })
 }
 
@@ -216,7 +212,10 @@ pub fn queue_turn(
     turn: &Turn,
     now: i64,
 ) -> Result<(SessionEvent, Run), StoreError> {
-    let timezone = load_space(conn, &session.space_id)?.timezone;
+    let timezone = match crate::worker::stored_identity(conn, &session.id)? {
+        Some(i) => i.timezone,
+        None => load_space(conn, &session.space_id)?.timezone,
+    };
     let context = take_pending_context(conn, &session.id, &timezone)?;
     enqueue(conn, session, turn, now, Some(context))
 }

@@ -22,7 +22,7 @@ use crate::model::{
     Effort, ModelClient, ModelError, ModelEvent, ModelRequest, Stop, ToolSpec, Usage,
 };
 use crate::tool::{Tool, ToolOutput};
-pub use compaction::{CarryOver, SummaryError, conversation_text, summarize_chunk};
+pub use compaction::{SummaryError, conversation_text, summarize_chunk};
 
 /// Answer recorded for a tool call whose result was lost to a crash.
 const UNKNOWN_OUTCOME: &str =
@@ -90,7 +90,6 @@ pub trait EventSink: Send {
     async fn take_input(&mut self) -> Vec<String> {
         vec![]
     }
-    fn input_recorded(&mut self) {}
     fn steer_recorded(&mut self) {}
     async fn emit(&mut self, event: AgentEvent);
 }
@@ -122,6 +121,7 @@ pub struct AgentSettings {
 
 /// One session's agent: its conversation, journal, tools and model.
 pub struct Agent {
+    context: Option<Arc<dyn crate::ContextProvider>>,
     model: Arc<dyn ModelClient>,
     tools: HashMap<String, Arc<dyn Tool>>,
     /// Sorted by name, so the request prefix is byte-stable and the provider cache stays warm.
@@ -140,10 +140,35 @@ pub struct Agent {
     stagnant: u8,
     last_step: Option<(String, u8)>,
     reported: Option<Reported>,
-    carry_over: Option<Arc<dyn CarryOver>>,
 }
 
 impl Agent {
+    pub fn set_context(&mut self, context: Arc<dyn crate::ContextProvider>) {
+        self.context = Some(context);
+        self.restore_context();
+    }
+    fn restore_context(&self) {
+        if let Some(context) = &self.context
+            && let Some(state) = self.messages.iter().rev().find_map(Message::state)
+        {
+            context.restore(state);
+        }
+    }
+
+    async fn refresh(&self, at: crate::Boundary, message: &mut Message) -> Option<String> {
+        let provider = self.context.as_ref()?;
+        let previous = self.messages.iter().rev().find_map(Message::state);
+        let update = provider.refresh(previous, at).await;
+        message.local(update.activation, None);
+        if at == crate::Boundary::Compact
+            || previous != Some(&update.state)
+            || !update.reminder.is_empty()
+        {
+            message.local(update.reminder, Some(update.state));
+        }
+        Some(update.system)
+    }
+
     /// Resumes the conversation recorded at `journal_path` (or starts an empty one) and returns a
     /// sender for steering messages. A tool call left without a result by a crash is answered
     /// with an explicit unknown-outcome result.
@@ -187,6 +212,7 @@ impl Agent {
         let mut tool_specs: Vec<ToolSpec> = tools.values().map(|tool| tool.spec()).collect();
         tool_specs.sort_by(|a, b| a.name.cmp(&b.name));
         let mut agent = Agent {
+            context: None,
             model,
             tools,
             tool_specs,
@@ -203,7 +229,6 @@ impl Agent {
             pinned: Vec::new(),
             stagnant: 0,
             last_step: None,
-            carry_over: None,
         };
         agent.answer_unresolved_tool_calls()?;
         Ok((agent, steer_tx))
@@ -211,11 +236,6 @@ impl Agent {
 
     pub fn set_discovery(&mut self, discovery: Option<Arc<crate::Discovery>>) {
         self.discovery = discovery;
-    }
-
-    /// Lets `hook` add to the note that replaces compacted history.
-    pub fn set_carry_over(&mut self, hook: Arc<dyn CarryOver>) {
-        self.carry_over = Some(hook);
     }
 
     /// Tokens spent by the turns this value has run.
@@ -266,10 +286,16 @@ impl Agent {
         self.stagnant = 0;
         self.last_step = None;
         self.final_answer = None;
+        let mut message = message;
+        if let Some(system) = self.refresh(crate::Boundary::Turn, &mut message).await {
+            self.settings.system = system;
+        }
+        if cancel.is_cancelled() {
+            return Outcome::Cancelled;
+        }
         if let Err(error) = self.pin(message) {
             return journal_failure(error);
         }
-        sink.input_recorded();
         let mut replan = false;
         let mut pending = Vec::new();
         loop {
@@ -392,7 +418,7 @@ impl Agent {
     fn request_of(&self, messages: Vec<Message>) -> ModelRequest {
         ModelRequest {
             system: self.settings.system.clone(),
-            messages,
+            messages: messages.into_iter().map(Message::for_model).collect(),
             tools: self.tool_specs.clone(),
             effort: self.settings.effort,
             max_output: Some(self.settings.max_output),
@@ -475,15 +501,33 @@ impl Agent {
             self.last_step = Some((key, count));
             count == 3
         };
-        for ((id, _, _), output) in calls.into_iter().zip(outputs) {
+        let count = calls.len();
+        for (i, ((id, _, _), mut output)) in calls.into_iter().zip(outputs).enumerate() {
             if !output.images.is_empty() {
                 pictures.push((id.clone(), output.images));
             }
-            let message = Message::ToolResult {
+            let local = output
+                .public_bytes
+                .map(|n| output.text.split_off(output.text.floor_char_boundary(n)));
+            if local.is_some() && output.text.is_empty() {
+                output.text = if output.is_error {
+                    "Local resource unavailable."
+                } else {
+                    "Local content loaded."
+                }
+                .into();
+            }
+            let mut message = Message::ToolResult {
                 call: id,
                 parts: vec![Part::Text { text: output.text }],
                 is_error: output.is_error,
             };
+            if let Some(local) = local {
+                message.local(local, None);
+            }
+            if i + 1 == count {
+                self.refresh(crate::Boundary::Step, &mut message).await;
+            }
             self.record(message.clone())?;
             sink.emit(AgentEvent::ToolResult {
                 message,

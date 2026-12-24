@@ -28,14 +28,6 @@ const SUMMARY_TOOL_RESULT_CHARS: usize = 2_000;
 /// How much of the recent conversation a failed summary leaves behind as a plain excerpt.
 const EXCERPT_BYTES: usize = 16_000;
 
-/// Something that adds to the note replacing compacted history, because the dropped messages held
-/// text the conversation must not lose (project instructions appended to tool results).
-pub trait CarryOver: Send + Sync {
-    /// Text to merge into the note, given the messages that stay verbatim; none for nothing.
-    /// Called on a blocking thread, so it may read files.
-    fn carry_over(&self, retained: &[Message]) -> Option<String>;
-}
-
 /// Swallows events: the summary request streams like a turn but nobody watches it.
 pub(super) struct Silent;
 
@@ -91,8 +83,11 @@ impl Agent {
     }
 
     fn fixed(&self) -> u64 {
+        self.fixed_for(&self.settings.system)
+    }
+    fn fixed_for(&self, system: &str) -> u64 {
         use crate::message::weighted_bytes;
-        let bytes = weighted_bytes(&self.settings.system)
+        let bytes = weighted_bytes(system)
             + self
                 .tool_specs
                 .iter()
@@ -292,14 +287,18 @@ impl Agent {
             body.push_str("\n[Earlier material may be incomplete.]");
         }
         let kept = self.messages.len() - cut;
-        if let Some(carried) = self.carried(&self.messages[cut..]).await? {
-            body.push_str("\n\n");
-            body.push_str(&carried);
-        }
-        let note = Message::user_text(&format!("<system_note>{body}</system_note>"));
+        let mut note = Message::user_text(&format!("<system_note>{body}</system_note>"));
+        let system = self.refresh(crate::Boundary::Compact, &mut note).await;
         let mut prefix = vec![note.clone()];
-        prefix.extend(pins);
-        let after = self.fixed() + count(&prefix) + count(&self.messages[cut..]);
+        prefix.extend(pins.into_iter().map(Message::retire_updates));
+        let tail: Vec<_> = self.messages[cut..]
+            .iter()
+            .cloned()
+            .map(Message::retire_updates)
+            .collect();
+        let after = self.fixed_for(system.as_deref().unwrap_or(&self.settings.system))
+            + count(&prefix)
+            + count(&tail);
         if after >= w - w / 20 {
             return Err(exhausted(after, w));
         }
@@ -310,7 +309,7 @@ impl Agent {
             return Err(Outcome::Cancelled);
         }
         self.journal
-            .append_compaction(prefix.clone(), &self.messages[cut..], degraded)
+            .append_compaction(prefix.clone(), &tail, degraded)
             .map_err(super::journal_failure)?;
         self.pinned = (1..prefix.len())
             .chain(
@@ -320,8 +319,12 @@ impl Agent {
                     .map(|i| prefix.len() + i - cut),
             )
             .collect();
-        prefix.extend(self.messages.drain(cut..));
+        prefix.extend(tail);
+        if let Some(system) = system {
+            self.settings.system = system;
+        }
         self.messages = prefix;
+        self.restore_context();
         self.reported = None;
         sink.emit(AgentEvent::Compacted {
             note,
@@ -332,16 +335,6 @@ impl Agent {
         })
         .await;
         Ok(())
-    }
-
-    async fn carried(&self, retained: &[Message]) -> Result<Option<String>, Outcome> {
-        let Some(hook) = self.carry_over.clone() else {
-            return Ok(None);
-        };
-        let retained = retained.to_vec();
-        tokio::task::spawn_blocking(move || hook.carry_over(&retained))
-            .await
-            .map_err(|_| Outcome::Failed("project instructions unavailable".into()))
     }
 }
 

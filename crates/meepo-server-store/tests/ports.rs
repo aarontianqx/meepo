@@ -4,7 +4,7 @@
 
 use std::num::NonZeroUsize;
 
-use meepo_core::{DomainError, PromptPreset, Run, RunStatus};
+use meepo_core::{DomainError, Run, RunStatus};
 use meepo_protocol::dispatch::{ModelKind, RejectReason};
 use meepo_protocol::events::{CanonicalEvent, SequencedEvent};
 use meepo_protocol::handshake::ReconcileRun;
@@ -888,14 +888,11 @@ mod prompt {
         let update = SpaceUpdate {
             description: Some("Notes".to_owned()),
             timezone: Some("Asia/Shanghai".to_owned()),
-            prompt_preset: Some(PromptPreset::Coding),
             ..SpaceUpdate::default()
         };
         let space = f.store.update_space(&f.space_id, update, 1).await.unwrap();
         assert_eq!(space.description.as_deref(), Some("Notes"));
         assert_eq!(space.timezone, "Asia/Shanghai");
-        assert_eq!(space.prompt_preset, PromptPreset::Coding);
-        assert_eq!(space.default_branch, "main");
 
         let cleared = SpaceUpdate {
             description: Some(String::new()),
@@ -907,23 +904,16 @@ mod prompt {
     }
 
     #[tokio::test]
-    async fn an_unknown_timezone_or_blank_branch_is_refused() {
+    async fn an_unknown_timezone_is_refused() {
         let f = fixture(true).await;
-        for update in [
-            SpaceUpdate {
-                timezone: Some("Mars/Olympus".to_owned()),
-                ..SpaceUpdate::default()
-            },
-            SpaceUpdate {
-                default_branch: Some("  ".to_owned()),
-                ..SpaceUpdate::default()
-            },
-        ] {
-            assert!(matches!(
-                f.store.update_space(&f.space_id, update, 1).await,
-                Err(DomainError::Validation(_))
-            ));
-        }
+        let update = SpaceUpdate {
+            timezone: Some("Mars/Olympus".to_owned()),
+            ..SpaceUpdate::default()
+        };
+        assert!(matches!(
+            f.store.update_space(&f.space_id, update, 1).await,
+            Err(DomainError::Validation(_))
+        ));
     }
 
     #[tokio::test]
@@ -953,20 +943,6 @@ mod prompt {
             PromptOrigin::Session { identity: Some(ref frozen), .. } if *frozen == identity("one")
         ));
         assert_eq!(source.space.id, f.space_id);
-    }
-
-    #[tokio::test]
-    async fn the_latest_snapshot_is_kept_for_a_known_run_only() {
-        let f = fixture(true).await;
-        let run = post(&f, "hi", 1).await;
-        f.store
-            .save_prompt_snapshot(&run.id, &json!({"systemPrompt": "s"}))
-            .await
-            .unwrap();
-        assert!(matches!(
-            f.store.save_prompt_snapshot("missing", &json!({})).await,
-            Err(DomainError::NotFound(_))
-        ));
     }
 }
 

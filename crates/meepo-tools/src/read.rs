@@ -110,6 +110,7 @@ impl ReadTool {
             )
         };
         Ok(ToolOutput {
+            public_bytes: None,
             text: format!(
                 "Read image file [{mime}]\n[Image original: {shown_path}, {}x{}{resized}]",
                 attachment.original.0, attachment.original.1

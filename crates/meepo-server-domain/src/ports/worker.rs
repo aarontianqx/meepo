@@ -29,7 +29,6 @@ pub struct TranscriptPage {
 pub struct StoredCompaction {
     pub covers_through_seq: u64,
     pub summary: String,
-    pub instruction_markers: Vec<String>,
 }
 
 /// A summary a worker made.
@@ -38,7 +37,6 @@ pub struct NewCompaction {
     pub covers_through_seq: u64,
     pub summary: String,
     pub degraded: bool,
-    pub instruction_markers: Vec<String>,
 }
 
 /// Whose prompt is being rendered.
@@ -59,6 +57,7 @@ pub enum PromptOrigin {
 /// What `prompt.prepare` renders from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PromptSource {
+    pub skill: Option<String>,
     pub space: Space,
     /// The administrators' instructions for every space, when set.
     pub global_instructions: Option<String>,
@@ -269,11 +268,6 @@ pub trait WorkerStore: Send + Sync {
         run_id: &str,
         identity: FrozenIdentity,
     ) -> Result<FrozenIdentity, DomainError>;
-
-    /// Keeps the prompt a worker rendered for the run: on the session (replacing an earlier one),
-    /// or on the attempt of a ticket.
-    async fn save_prompt_snapshot(&self, run_id: &str, snapshot: &Value)
-    -> Result<(), DomainError>;
 
     /// The transcript entries a turn's worker rebuilds its context from, oldest first: those of
     /// the run's session that precede the run's own input and were not handed to it inside its

@@ -16,8 +16,8 @@ use meepo_protocol::handshake::{Empty, HelloParams, ReadyResult};
 use meepo_protocol::jsonrpc::{Frame, RpcError, encode_failure, encode_success};
 use meepo_protocol::limits::{FRAME_BYTES, SUBPROTOCOL, WORKER_CHANNEL_PATH};
 use meepo_protocol::method::{
-    Delta, EventsAppend, Heartbeat, Hello, Notification, PromptPrepare, PromptRecord, Ready,
-    Reconcile, Request, SessionCompaction, SessionSnapshot, ToolCall,
+    Delta, EventsAppend, Heartbeat, Hello, Notification, PromptPrepare, Ready, Reconcile, Request,
+    SessionCompaction, SessionSnapshot, ToolCall,
 };
 use meepo_server_domain::{LiveDelta, LiveKind, hash_token};
 use serde::Serialize;
@@ -316,12 +316,6 @@ async fn handle_authenticated(
         ),
         SessionCompaction::METHOD => {
             api.record_compaction(worker_id, decode(params)?)
-                .await
-                .map_err(|e| to_rpc(&e))?;
-            encode(&Empty {})
-        }
-        PromptRecord::METHOD => {
-            api.record_prompt(worker_id, decode(params)?)
                 .await
                 .map_err(|e| to_rpc(&e))?;
             encode(&Empty {})

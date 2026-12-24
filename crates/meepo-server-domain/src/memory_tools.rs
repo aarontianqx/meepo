@@ -44,6 +44,7 @@ struct MemoryTool {
 struct ListArgs {
     prefix: Option<String>,
     limit: Option<u64>,
+    cursor: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +52,7 @@ struct SearchArgs {
     query: String,
     prefix: Option<String>,
     limit: Option<u64>,
+    cursor: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -87,26 +89,26 @@ impl ServerTool for MemoryTool {
     fn spec(&self) -> ServerToolSpec {
         let path = json!({"type": "string", "description": "Memory path, for example project/payment-retries"});
         let prefix = json!({"type": "string"});
-        let limit = json!({"type": "number"});
+        let limit = json!({"type":"integer","minimum":1,"maximum":50});
         let (name, description, parameters, effect) = match self.op {
             Op::List => (
                 "memory_list",
-                "List metadata in the shared Space notebook when the task depends on saved knowledge.",
-                json!({"type": "object", "properties": {"prefix": prefix, "limit": limit}}),
+                "List metadata in the shared Space notebook when the task depends on saved knowledge. Pass nextCursor as cursor to continue.",
+                json!({"type": "object", "properties": {"prefix": prefix, "cursor":{"type":"integer","minimum":0},"limit": limit}}),
                 ToolEffect::Read,
             ),
             Op::Search => (
                 "memory_search",
-                "Look up saved knowledge in the shared Space notebook by literal substring, including Chinese. Returns metadata and bounded snippets.",
+                "Look up saved knowledge in the shared Space notebook by literal substring, including Chinese. Returns metadata and bounded snippets. Pass nextCursor as cursor to continue.",
                 json!({"type": "object", "required": ["query"],
-                       "properties": {"query": {"type": "string"}, "prefix": prefix, "limit": limit}}),
+                       "properties": {"query": {"type": "string"}, "prefix": prefix, "cursor":{"type":"integer","minimum":0},"limit": limit}}),
                 ToolEffect::Read,
             ),
             Op::Read => (
                 "memory_read",
                 "Read current memory and revision. Optional UTF-8 byte offset/limit or tail; maximum 32 KB.",
                 json!({"type": "object", "required": ["path"], "properties": {
-                    "path": path, "offset": {"type": "number"}, "limit": limit, "tail": {"type": "number"}}}),
+                    "path": path, "offset": {"type": "number"}, "cursor":{"type":"integer","minimum":0},"limit": limit, "tail": {"type": "number"}}}),
                 ToolEffect::Read,
             ),
             Op::Write => (
@@ -150,20 +152,21 @@ impl ServerTool for MemoryTool {
         match self.op {
             Op::List => {
                 let a: ListArgs = args(input)?;
-                json_of(
-                    &self
-                        .memory
-                        .list(space, a.prefix.as_deref(), a.limit)
+                page(
+                    self.memory
+                        .list(space, a.prefix.as_deref(), Some(500))
                         .await?,
+                    a.cursor,
+                    a.limit,
                 )
             }
             Op::Search => {
                 let a: SearchArgs = args(input)?;
                 let hits = self
                     .memory
-                    .search(space, &a.query, a.prefix.as_deref(), a.limit)
+                    .ranked(space, &a.query, a.prefix.as_deref())
                     .await?;
-                json_of(&hits)
+                page(hits, a.cursor, a.limit)
             }
             Op::Read => {
                 let a: ReadArgs = args(input)?;
@@ -190,5 +193,63 @@ impl ServerTool for MemoryTool {
                 Ok(json!({"deleted": true, "revision": revision}))
             }
         }
+    }
+}
+
+fn page<T: serde::Serialize>(
+    rows: Vec<T>,
+    cursor: Option<usize>,
+    limit: Option<u64>,
+) -> Result<Value, DomainError> {
+    let limit = limit.unwrap_or(10);
+    if !(1..=50).contains(&limit) {
+        return Err(DomainError::Validation(
+            "limit must be between 1 and 50".into(),
+        ));
+    }
+    let start = cursor.unwrap_or_default().min(rows.len());
+    let mut bytes = 128;
+    let mut items = Vec::new();
+    for row in rows.iter().skip(start).take(limit as usize) {
+        let item = json_of(row)?;
+        bytes += item.to_string().len() + 1;
+        if bytes > 16384 {
+            if items.is_empty() {
+                return Err(DomainError::Validation(
+                    "Memory metadata exceeds the page budget".into(),
+                ));
+            }
+            break;
+        }
+        items.push(item);
+    }
+    let end = start + items.len();
+    let next = (end < rows.len()).then_some(end);
+    Ok(json!({"items":items,"nextCursor":next,"truncated":next.is_some()}))
+}
+
+#[cfg(test)]
+mod paging {
+    use super::*;
+    #[test]
+    fn every_entry_is_reachable_within_both_limits() {
+        let rows: Vec<_> = (0..500)
+            .map(|n| json!({"index":n,"description":"界".repeat(150)}))
+            .collect();
+        let mut cursor = None;
+        let mut seen = Vec::new();
+        loop {
+            let result = page(rows.clone(), cursor, Some(50)).unwrap();
+            assert!(result.to_string().len() <= 16384);
+            seen.extend_from_slice(result["items"].as_array().unwrap());
+            cursor = result["nextCursor"].as_u64().map(|i| i as usize);
+            assert_eq!(cursor.is_some(), result["truncated"]);
+            if cursor.is_none() {
+                break;
+            }
+            assert_eq!(cursor, Some(seen.len()));
+        }
+        assert_eq!(seen, rows);
+        assert!(page(rows, None, Some(51)).is_err());
     }
 }

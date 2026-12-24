@@ -14,7 +14,7 @@ import { nonEmpty } from '../../lib/format';
 import { browserTimezone, timezoneOptions } from '../../lib/timezone';
 import { Avatar, Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
-import { Field, Input, Segmented, Select, TagInput, Textarea } from '../../ui/Form';
+import { Field, Input, Select, TagInput, Textarea } from '../../ui/Form';
 import { Icon } from '../../ui/Icon';
 import { EmptyState, ErrorState, ListSkeleton, Page, PageHeader } from '../../ui/Misc';
 import { Modal } from '../../ui/Modal';
@@ -98,7 +98,7 @@ function SpaceCard({ space }: { space: SpaceView }): React.JSX.Element {
         <div style={{ minWidth: 0, flex: 1 }}>
           <h3 className='truncate'>{space.name}</h3>
           <div className='faint' style={{ fontSize: 12 }}>
-            {space.promptPreset === 'coding' ? 'Coding' : 'General'} · {space.timezone}
+            {space.timezone}
           </div>
         </div>
         <Icon name='arrowRight' size={16} />
@@ -135,7 +135,6 @@ function CreateSpaceModal({ onClose }: { onClose: () => void }): React.JSX.Eleme
   const { run, pending } = useAction();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [preset, setPreset] = useState<'general' | 'coding'>('general');
   const [timezone, setTimezone] = useState(browserTimezone());
   const [tags, setTags] = useState<string[]>([]);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -144,7 +143,6 @@ function CreateSpaceModal({ onClose }: { onClose: () => void }): React.JSX.Eleme
     const input: NewSpace = {
       name: name.trim(),
       description: nonEmpty(description),
-      promptPreset: preset,
       timezone,
       requiredTags: tags.length > 0 ? tags : undefined,
     };
@@ -191,23 +189,6 @@ function CreateSpaceModal({ onClose }: { onClose: () => void }): React.JSX.Eleme
       >
         <Textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} />
       </Field>
-      <div className='field'>
-        <span className='field-label'>What will the agent do here?</span>
-        <Segmented
-          label='Prompt preset'
-          value={preset}
-          onChange={setPreset}
-          options={[
-            { value: 'general', label: 'General assistant' },
-            { value: 'coding', label: 'Software development' },
-          ]}
-        />
-        <span className='field-hint'>
-          {preset === 'general'
-            ? 'Chat, research, writing and operations tasks in isolated working folders.'
-            : 'Adds git worktree conventions to the agent prompt. The agent finds and clones repositories itself, using the worker machine’s own git access.'}
-        </span>
-      </div>
       <button
         type='button'
         className='disclosure'

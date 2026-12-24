@@ -64,11 +64,7 @@ export function SpaceSwitcher({
             {current?.name ?? 'Choose a space'}
           </span>
           <span className='space-switch-sub truncate' style={{ display: 'block' }}>
-            {current
-              ? current.promptPreset === 'coding'
-                ? 'Coding space'
-                : 'General space'
-              : `${list.length} available`}
+            {current?.timezone ?? `${list.length} available`}
           </span>
         </span>
         <Icon name='chevronsUpDown' size={14} />

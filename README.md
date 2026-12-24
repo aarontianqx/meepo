@@ -94,7 +94,10 @@ A worker reads its configuration from the environment and from `~/.meepo/worker.
 serverUrl = "ws://127.0.0.1:8080"
 enrollmentToken = "<issued-token>"
 dataDir = "/home/you/.meepo/worker"
-skillsDir = "~/.agents/skills"
+# Optional, first match wins. Omit to use ~/.agents/skills.
+# skillDirs = ["~/team/skills", "~/.agents/skills"]
+# instructionsFile = "~/.agents/AGENTS.md"  # "" disables local instructions
+# trustedProjectRoots = ["~/projects"]      # optional project skill discovery
 maxSlots = 4
 tags = ["linux", "dev"]
 sessionTtlMs = 3600000
@@ -119,7 +122,9 @@ timeoutSeconds = 60
 | `MEEPO_SERVER_URL` (required)                                                        | `serverUrl`                                                                   | -                          |
 | `MEEPO_WORKER_TOKEN` (required)                                                      | `enrollmentToken`                                                             | -                          |
 | `MEEPO_WORKER_DIR`                                                                   | `dataDir`                                                                     | `meepo-worker-data`        |
-| `MEEPO_SKILLS_DIR`                                                                   | `skillsDir` (a leading `~` is expanded)                                       | `<dataDir>/skills`         |
+| `MEEPO_SKILL_DIRS`                                                                   | `skillDirs` (ordered array, leading `~` expanded)                             | `~/.agents/skills`         |
+| `MEEPO_INSTRUCTIONS_FILE`                                                            | `instructionsFile` (empty string disables)                                    | `~/.agents/AGENTS.md`      |
+| —                                                                                    | `trustedProjectRoots` (array of directories)                                  | `[]`                       |
 | `MEEPO_MAX_SLOTS` (`1-128`)                                                          | `maxSlots`                                                                    | `4`                        |
 | `MEEPO_MAX_SUBAGENTS` (0–1024)                                                       | `maxSubagents`                                                                | 10 (0 disables delegation) |
 | `MEEPO_MAX_MODEL_REQUESTS` (1–1024)                                                  | `maxModelRequests`                                                            | `maxSlots`                 |
@@ -131,8 +136,10 @@ timeoutSeconds = 60
 
 `MEEPO_MODEL=echo` swaps the model for a model-free echo, for smoke tests.
 
-- **Hot reload** applies changed tools to the next Run. Warm sessions retain their skill index and thinking defaults. Restart for identity, connection and directory changes.
-- **Local environment and retention**: Cold starts read skill frontmatter from the skills directory (default `<dataDir>/skills`, so personal `~/.agents` skills are not shared with chats unless you point it there). Task directories live at `<dataDir>/sessions/<sessionId>` and `<dataDir>/tickets/<ticketId>/attempt-N`. Workers retain these directories, child data, downloaded originals and model-exact journals (including reasoning) indefinitely, even after close, reset, rebind or failure. Protect the entire data directory, monitor free space and include it in backups. Rebinding restores conversation context from the server transcript. Files stay on the original machine. Returning to a worker can move a conflicting environment under `<dataDir>/archives/`. Oversized tool outputs stay in `<taskDir>/.tool-output/` with bounded previews.
+- **Reload**. Tool changes and server instruction edits apply to the next Run. A warm session keeps its reasoning default. Restart the Worker after changing its identity, connection or configured source paths.
+- **Skills**: By default the worker discovers skills under the running account's `~/.agents/skills`. The model sees visible names and short descriptions. Use `/skill <name> [args]` to request one directly. Set `skillDirs` to replace the default, or `[]` to disable Worker skill discovery. The first directory defining a skill name wins. The environment override uses the platform's search path separator (`:` on Unix, `;` on Windows). An empty override disables discovery. Restart the worker after changing directories. Unknown top-level configuration keys are rejected.
+- **Sharing a Worker**. Review the account’s instructions and skills first. The model receives local instructions and loaded skill content. Set `instructionsFile = ""` and `skillDirs = []` for an account that should supply neither. Only enable project skills under directories you trust. These settings control discovery and leave ordinary filesystem access unchanged.
+- **Local environment and retention**: Task directories live at `<dataDir>/sessions/<sessionId>` and `<dataDir>/tickets/<ticketId>/attempt-N`. Workers retain these directories, child data, downloaded originals and model-exact journals (including reasoning) indefinitely, even after close, reset, rebind or failure. Protect the entire data directory, monitor free space and include it in backups. Rebinding restores conversation context from the server transcript. Files stay on the original machine. Returning to a worker can move a conflicting environment under `<dataDir>/archives/`. Oversized tool outputs stay in `<taskDir>/.tool-output/` with bounded previews.
 - **Worker extensions** default to `required = false` per MCP server or component. Set `required = true` in its installation table to block startup when it cannot load. Optional failures retry automatically. Check machine logs for local details and the Workers page for partial availability.
 
 Restart the Worker after changing these concurrency or delegation settings. General subagents can run shell commands with the Worker's permissions in the parent directory. Use a dedicated account or container for untrusted workloads. See [session subagents](specs/features/subagents.md).

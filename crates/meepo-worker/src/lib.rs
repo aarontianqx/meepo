@@ -32,6 +32,7 @@ pub use config::{ConfigError, WorkerConfig};
 pub use live::{LiveConfig, Settings};
 pub use meepo_tools::InstructionLimits;
 pub use models::{EchoModels, ModelProvider, ProviderModels};
+pub use prompt::Sources;
 pub use reload::{POLL, settings_of, watch as watch_config};
 pub use supervisor::{ConnectionError, Worker};
 pub use worker_file::{FileError, WorkerFile};

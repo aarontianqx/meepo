@@ -135,13 +135,7 @@ pub async fn start_with_clock(
     }
     let host =
         extensions::Host::new(config.extensions_config, store.clone(), clock.clone()).await?;
-    let mut worker_api = WorkerApi::new(
-        store.clone(),
-        clock.clone(),
-        tools,
-        memory.clone(),
-        config.heartbeat_sec,
-    );
+    let mut worker_api = WorkerApi::new(store.clone(), clock.clone(), tools, config.heartbeat_sec);
     worker_api.extensions = Some(host.clone());
     let worker_api = Arc::new(worker_api);
     let mut admins = config.admin_user_ids;

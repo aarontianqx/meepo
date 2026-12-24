@@ -84,6 +84,7 @@ impl Worker {
             ),
             data_dir: config.data_dir.clone(),
             instruction_limits: config.instruction_limits,
+            sources: config.sources.clone(),
         };
         let registry = Registry::new(env, config.max_slots);
         Ok(Worker {

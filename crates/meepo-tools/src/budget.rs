@@ -50,6 +50,7 @@ impl Tool for Budgeted {
         }
         let saved = save(&self.task_dir, &output);
         ToolOutput {
+            public_bytes: None,
             text: preview(&output.text, saved),
             is_error: output.is_error,
             images: output.images,

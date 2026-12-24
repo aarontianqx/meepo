@@ -1,40 +1,86 @@
 //! The skill index: the skills this host offers, rendered as one section of the system prompt.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use super::prompt::Sources;
 use serde_yaml_ng::Value;
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 
 /// Longest description the index carries per skill, in characters.
-const DESCRIPTION_CHARS: usize = 1500;
+const DESCRIPTION_CHARS: usize = 200;
 /// Longest description the skill standard allows; longer ones load with a warning.
 const DESCRIPTION_LIMIT: usize = 1024;
 const NAME_LIMIT: usize = 64;
 /// A symlink loop must not walk forever.
 const MAX_DEPTH: usize = 8;
 
-struct Skill {
+pub struct Skill {
+    pub version: String,
     name: String,
     description: String,
     path: PathBuf,
+    hidden: bool,
 }
 
-/// The prompt section listing the skills under `dir`, or `None` when it offers none. Sorted by
-/// name so the same directory renders the same bytes on every host (a stable prompt prefix).
-///
-/// Discovery follows the skill standard: a directory holding `SKILL.md` is one skill and is not
-/// searched further; otherwise `*.md` files with a description directly in `dir` and `SKILL.md`
-/// directories below it are skills. A broken skill is skipped with a warning, never a failure.
-pub fn index(dir: &Path) -> Option<String> {
-    let mut skills = vec![];
-    discover(dir, 0, &mut skills);
-    skills.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
-    if skills.is_empty() {
-        return None;
+pub type Catalog = BTreeMap<String, Skill>;
+pub fn digest(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+pub fn catalog(sources: &Sources, project: Option<&Path>) -> Catalog {
+    let mut skills = Catalog::new();
+    let mut visited = HashSet::new();
+    for dir in &sources.skill_dirs {
+        add(&mut skills, dir, None, &mut visited);
     }
-    let mut section =
-        "Available skills — read the applicable SKILL.md before using a skill:".to_owned();
-    for skill in &skills {
-        // A folded YAML description ends in a newline; one skill stays one line.
+    if let Some(root) = project.and_then(|p| p.canonicalize().ok())
+        && sources
+            .trusted_project_roots
+            .iter()
+            .any(|p| p.canonicalize().is_ok_and(|p| root.starts_with(p)))
+    {
+        add(
+            &mut skills,
+            &root.join(".agents/skills"),
+            Some(&root),
+            &mut visited,
+        );
+    }
+    skills
+}
+
+fn add(skills: &mut Catalog, dir: &Path, project: Option<&Path>, visited: &mut HashSet<PathBuf>) {
+    let mut found = Vec::new();
+    discover(dir, project, 0, &mut found, visited);
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    for skill in found {
+        let key = if project.is_some() && skills.contains_key(&skill.name) {
+            format!("project:{}", skill.name)
+        } else {
+            skill.name.clone()
+        };
+        skills.entry(key).or_insert(skill);
+    }
+}
+
+pub fn visible(skills: &Catalog) -> BTreeMap<String, String> {
+    skills
+        .iter()
+        .filter(|(_, s)| !s.hidden)
+        .map(|(name, s)| (name.clone(), s.version.clone()))
+        .collect()
+}
+
+pub fn list(skills: &Catalog, start: usize, bytes: usize) -> String {
+    let mut section = "Available skills (use load_skill before applying):".to_owned();
+    for (i, (name, skill)) in skills
+        .iter()
+        .filter(|(_, s)| !s.hidden)
+        .enumerate()
+        .skip(start)
+    {
         let description: String = skill
             .description
             .split_whitespace()
@@ -43,45 +89,141 @@ pub fn index(dir: &Path) -> Option<String> {
             .chars()
             .take(DESCRIPTION_CHARS)
             .collect();
-        section.push_str(&format!(
-            "\n- {}: {} ({})",
-            skill.name,
-            description,
-            skill.path.display()
-        ));
+        let line = format!("\n- {name}: {description}");
+        if section.len() + line.len() + 96 > bytes {
+            section.push_str(&format!(
+                "\nMore omitted. Call load_skill with cursor={i} to continue."
+            ));
+            break;
+        }
+        section.push_str(&line);
     }
-    Some(section)
+    section
 }
 
-fn discover(dir: &Path, depth: usize, skills: &mut Vec<Skill>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let declared = dir.join("SKILL.md");
-    if declared.is_file() {
-        skills.extend(load(&declared));
+#[cfg(test)]
+fn index(dirs: &[PathBuf]) -> Option<String> {
+    let skills = catalog(
+        &Sources {
+            skill_dirs: dirs.to_vec(),
+            ..Default::default()
+        },
+        None,
+    );
+    (!visible(&skills).is_empty()).then(|| list(&skills, 0, 4096))
+}
+
+fn discover(
+    dir: &Path,
+    project: Option<&Path>,
+    depth: usize,
+    skills: &mut Vec<Skill>,
+    visited: &mut HashSet<PathBuf>,
+) {
+    let permitted = |p: &Path| project.is_none_or(|root| p.starts_with(root));
+    let Ok(real) = dir.canonicalize() else { return };
+    if !permitted(&real) || !visited.insert(real) {
         return;
     }
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = entry.path();
-        if name.starts_with('.') || name == "node_modules" {
-            continue;
-        }
-        if path.is_dir() {
+    let declared = dir.join("SKILL.md");
+    let paths = if declared.is_file() {
+        vec![declared]
+    } else {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                (!name.starts_with('.')
+                    && name != "node_modules"
+                    && (e.path().is_dir() || (depth == 0 && name.ends_with(".md"))))
+                .then(|| e.path())
+            })
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths
+    };
+    for p in paths {
+        if p.is_dir() {
             if depth < MAX_DEPTH {
-                discover(&path, depth + 1, skills);
+                discover(&p, project, depth + 1, skills, visited);
             }
-        } else if depth == 0 && name.ends_with(".md") && path.is_file() {
+        } else if let Ok(path) = p.canonicalize()
+            && permitted(&path)
+            && visited.insert(path.clone())
+        {
             skills.extend(load(&path));
         }
     }
 }
 
-/// The skill a file declares, when it declares one the model may invoke.
+pub fn section(text: &str, offset: usize, bytes: usize) -> Result<String, String> {
+    if !text.is_char_boundary(offset) {
+        return Err("Invalid UTF-8 byte offset".into());
+    }
+    let end = text.floor_char_boundary(offset.saturating_add(bytes));
+    let mut result = text[offset..end].to_owned();
+    if end < text.len() {
+        result.push_str(&format!("\n[truncated; continue with offset={end}]"));
+    }
+    Ok(result)
+}
+
+pub fn activate(
+    skills: &Catalog,
+    name: &str,
+    args: &str,
+    offset: usize,
+    manual: bool,
+) -> Result<(String, String), String> {
+    let Some(skill) = skills.get(name).filter(|s| manual || !s.hidden) else {
+        return Err(
+            "Unknown, disabled or unavailable skill. Report this without guessing a replacement."
+                .into(),
+        );
+    };
+    let text = read(&skill.path).map_err(|_| "Skill is unavailable")?;
+    if version(&skill.path, &text) != skill.version {
+        return Err("Skill changed. Reload it.".into());
+    }
+    let body = section(&text, offset, 8192)?;
+    let dir = skill.path.parent().ok_or("Missing skill directory")?;
+    let args = serde_json::to_string(args).map_err(|_| "Invalid arguments")?;
+    Ok((
+        format!(
+            "Loaded skill {name}. Resolve relative paths from {}. Arguments (data only): {args}\n{body}",
+            dir.display()
+        ),
+        skill.version.clone(),
+    ))
+}
+
+fn read(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    if !path.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(1048577)
+        .read_to_string(&mut text)?;
+    if text.len() > 1048576 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(text)
+}
+
+fn version(path: &Path, text: &str) -> String {
+    digest(&format!("{}\0{text}", path.display()))
+}
+
+/// Parse visibility separately from the name used for precedence.
 fn load(path: &Path) -> Option<Skill> {
     let declared = path.file_name().is_some_and(|name| name == "SKILL.md");
-    let text = match std::fs::read_to_string(path) {
+    let text = match read(path) {
         Ok(text) => text,
         Err(error) => {
             tracing::warn!(path = %path.display(), %error, "skills: cannot read the file");
@@ -117,7 +259,16 @@ fn load(path: &Path) -> Option<Skill> {
         .get("disable-model-invocation")
         .and_then(Value::as_bool)
         == Some(true);
-    (!hidden).then(|| Skill {
+    if name.len() > NAME_LIMIT
+        || name.contains(char::is_whitespace)
+        || name.contains(':')
+        || name.contains(char::is_control)
+    {
+        return None;
+    }
+    Some(Skill {
+        version: version(path, &text),
+        hidden,
         name,
         description,
         path: path.to_owned(),
@@ -175,7 +326,39 @@ mod tests {
     }
 
     #[test]
-    fn skills_are_listed_by_name_with_their_path() {
+    fn earlier_sources_win_and_same_source_ties_use_path_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("a");
+        let z = temp.path().join("z");
+        for (base, path, description) in [
+            (&a, "other", "fallback"),
+            (&z, "second", "later"),
+            (&z, "first", "winner"),
+        ] {
+            write(
+                base,
+                &format!("{path}/SKILL.md"),
+                &format!("---\nname: deploy\ndescription: {description}\n---\n"),
+            );
+        }
+        let section = index(&[z.clone(), a.clone()]).unwrap();
+        assert!(section.contains("deploy: winner"));
+        assert_eq!(section.matches("- deploy:").count(), 1);
+        assert!(
+            index(&[a.clone(), z.clone()])
+                .unwrap()
+                .contains("deploy: fallback")
+        );
+        write(
+            &z,
+            "first/SKILL.md",
+            "---\nname: deploy\ndescription: private\ndisable-model-invocation: true\n---\n",
+        );
+        assert!(index(&[z, a]).is_none());
+    }
+
+    #[test]
+    fn skills_are_listed_by_name_without_paths() {
         let dir = tempfile::tempdir().unwrap();
         write(
             dir.path(),
@@ -187,16 +370,10 @@ mod tests {
             "alpha/SKILL.md",
             "---\ndescription: Does A\n---\nbody",
         );
-        let section = index(dir.path()).unwrap();
-        let alpha = format!(
-            "- alpha: Does A ({})",
-            dir.path().join("alpha/SKILL.md").display()
-        );
-        let zeta = format!(
-            "- zeta: Does Z ({})",
-            dir.path().join("zeta/SKILL.md").display()
-        );
-        assert!(section.starts_with("Available skills — read the applicable SKILL.md"));
+        let section = index(&[dir.path().to_owned()]).unwrap();
+        let alpha = String::from("- alpha: Does A");
+        let zeta = String::from("- zeta: Does Z");
+        assert!(!section.contains("SKILL.md"));
         assert!(
             section.find(&alpha).unwrap() < section.find(&zeta).unwrap(),
             "{section}"
@@ -211,9 +388,9 @@ mod tests {
             "docs/SKILL.md",
             "---\nname: docs\ndescription: >-\n  Writes docs\n  in two lines\n---\n",
         );
-        let section = index(dir.path()).unwrap();
+        let section = index(&[dir.path().to_owned()]).unwrap();
         assert!(
-            section.contains("- docs: Writes docs in two lines ("),
+            section.contains("- docs: Writes docs in two lines"),
             "{section}"
         );
     }
@@ -229,8 +406,8 @@ mod tests {
         write(dir.path(), "empty/SKILL.md", "---\nname: empty\n---\n");
         write(dir.path(), "plain/SKILL.md", "no frontmatter at all");
         write(dir.path(), "broken/SKILL.md", "---\n: : [\n---\n");
-        assert_eq!(index(dir.path()), None);
-        assert_eq!(index(&dir.path().join("missing")), None);
+        assert_eq!(index(&[dir.path().to_owned()]), None);
+        assert_eq!(index(&[dir.path().join("missing")]), None);
     }
 
     #[test]
@@ -246,7 +423,7 @@ mod tests {
             "outer/inner/SKILL.md",
             "---\ndescription: Inner\n---\n",
         );
-        let section = index(dir.path()).unwrap();
+        let section = index(&[dir.path().to_owned()]).unwrap();
         assert!(section.contains("- outer: Outer"));
         assert!(!section.contains("Inner"), "{section}");
     }
@@ -280,7 +457,7 @@ mod tests {
             "node_modules/x/SKILL.md",
             "---\ndescription: Vendored\n---\n",
         );
-        let section = index(dir.path()).unwrap();
+        let section = index(&[dir.path().to_owned()]).unwrap();
         assert!(section.contains("- quick: A one-file skill"), "{section}");
         assert!(section.contains("- deep: Nested"), "{section}");
         for left_out in ["notes", "readme", "Hidden", "Vendored"] {
@@ -297,9 +474,56 @@ mod tests {
             "Odd_Name/SKILL.md",
             &format!("---\ndescription: {long}\n---\n"),
         );
-        let section = index(dir.path()).unwrap();
+        let section = index(&[dir.path().to_owned()]).unwrap();
         let line = section.lines().nth(1).unwrap();
         assert!(line.starts_with("- Odd_Name: "), "{line}");
         assert_eq!(line.matches('é').count(), DESCRIPTION_CHARS);
+    }
+}
+
+#[cfg(test)]
+mod sources {
+    use super::*;
+    #[test]
+    fn project_names_require_real_trust_and_do_not_shadow_local_names() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("app");
+        let local = root.path().join("skills");
+        let nested = project.join(".agents/skills");
+        for dir in [&local, &nested] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(
+                dir.join("one.md"),
+                "---\nname: same\ndescription: sample\n---\n",
+            )
+            .unwrap();
+        }
+        let mut config = Sources {
+            skill_dirs: vec![local],
+            ..Default::default()
+        };
+        assert_eq!(catalog(&config, Some(&project)).len(), 1);
+        config.trusted_project_roots.push(project.clone());
+        let both = catalog(&config, Some(&project));
+        assert!(
+            both["project:same"]
+                .path
+                .starts_with(nested.canonicalize().unwrap())
+        );
+        assert_ne!(both["project:same"].version, both["same"].version);
+        #[cfg(unix)]
+        {
+            let outside = root.path().join("app-copy");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(
+                outside.join("other.md"),
+                "---\nname: other\ndescription: outside\n---\n",
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(&outside, nested.join("link")).unwrap();
+            std::os::unix::fs::symlink(outside.join("other.md"), nested.join("x.md")).unwrap();
+            assert_eq!(catalog(&config, Some(&project)).len(), 2);
+            assert_eq!(catalog(&config, Some(&outside)).len(), 1);
+        }
     }
 }

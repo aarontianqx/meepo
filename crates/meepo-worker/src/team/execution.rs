@@ -270,18 +270,26 @@ impl Team {
             }
         };
         let system = format!(
-            "{}\nYou are a delegated {} agent. Shared working directory: {}. {} Follow the parent's instructions. Verify files again on follow-up. Report concise findings, evidence, tests and uncertainty to the parent only. Never assume an interrupted action succeeded.",
-            ctx.base,
+            "You are a delegated {} agent. Shared working directory: {}. {} Follow the parent's instructions. Verify files again on follow-up. Report concise findings, evidence, tests and uncertainty to the parent only. Never assume an interrupted action succeeded.",
             profile.name(),
             ctx.dir.display(),
             role
         );
+        let mut prepared = ctx.prepared.clone();
+        prepared.skill = None;
+        tools.insert(
+            "read_instructions".into(),
+            Arc::new(crate::prompt::Instructions(prepared.clone())),
+        );
+        let runtime =
+            crate::prompt::Runtime::new(prepared, ctx.sources.clone(), ledger.clone(), system);
+        tools.insert("load_skill".into(), runtime.clone());
         let (mut agent, steer) = match Agent::resume(
             ctx.model.clone(),
             tools,
             &self.journal(id),
             u64::from(ctx.window),
-            ctx.tuning.settings(system),
+            ctx.tuning.settings(String::new()),
         ) {
             Ok(pair) => pair,
             Err(_) => {
@@ -291,8 +299,7 @@ impl Team {
                 );
             }
         };
-        ledger.restore(agent.messages());
-        agent.set_carry_over(ledger);
+        agent.set_context(runtime);
         while let Ok(msg) = backlog.try_recv() {
             let _ = steer.send(msg);
         }

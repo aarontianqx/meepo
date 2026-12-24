@@ -16,13 +16,11 @@ use meepo_protocol::jsonrpc::{
     Frame, RequestId, RpcError, encode_failure, encode_notification, encode_request, encode_success,
 };
 use meepo_protocol::method::{
-    Delta, EventsAppend, Heartbeat, Hello, Notification, PromptPrepare, PromptRecord, Request,
-    SessionCompaction, SessionSnapshot, TakeInput,
+    Delta, EventsAppend, Heartbeat, Hello, Notification, PromptPrepare, Request, SessionCompaction,
+    SessionSnapshot, TakeInput,
 };
 use meepo_protocol::notice::TakeInputParams;
-use meepo_protocol::prompt::{
-    MemoryMap, PrepareParams, PrepareResult, PromptSnapshot, RecordParams, ToolSummary,
-};
+use meepo_protocol::prompt::{PrepareParams, PrepareResult};
 use meepo_protocol::reasoning::ReasoningEffort;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -155,7 +153,6 @@ mod framing {
         assert_eq!(EventsAppend::METHOD, "events.append");
         assert_eq!(Delta::METHOD, "run.delta");
         assert_eq!(PromptPrepare::METHOD, "prompt.prepare");
-        assert_eq!(PromptRecord::METHOD, "prompt.record");
         assert_eq!(TakeInput::METHOD, "run.takeInput");
         assert_eq!(SessionSnapshot::METHOD, "session.snapshot");
         assert_eq!(SessionCompaction::METHOD, "session.compaction");
@@ -190,32 +187,11 @@ mod golden {
             &PrepareResult {
                 base: "You are Meepo.".into(),
                 timezone: "Asia/Shanghai".into(),
-                memory_map: None,
+                skill: None,
+                global: None,
+                instructions: None,
             },
             json!({"base": "You are Meepo.", "timezone": "Asia/Shanghai"}),
-        );
-        let snapshot = PromptSnapshot {
-            current_memory_version: None,
-            base: "b".into(),
-            memory_map: Some(MemoryMap {
-                text: "- a".into(),
-                version: "abc".into(),
-            }),
-            system_prompt: "s".into(),
-            tools: vec![ToolSummary {
-                name: "read".into(),
-                description: "Reads".into(),
-            }],
-        };
-        assert_wire(
-            &RecordParams {
-                run_id: "r".into(),
-                dispatch_epoch: 1,
-                snapshot,
-            },
-            json!({"runId": "r", "dispatchEpoch": 1, "snapshot": {
-                "base": "b", "memoryMap": {"text": "- a", "version": "abc"},
-                "systemPrompt": "s", "tools": [{"name": "read", "description": "Reads"}]}}),
         );
     }
 
@@ -297,7 +273,6 @@ mod golden {
             },
             delivery: DeliveryMode::Wait,
             current_time: 1_700_000_000_000,
-            system_prompt_contribution: None,
             model: ModelConfig {
                 kind: ModelKind::OpenaiResp,
                 base_url: "https://example.invalid".to_owned(),
@@ -422,8 +397,6 @@ mod secrets_and_contract {
             "ToolCallResult",
             "PrepareParams",
             "PrepareResult",
-            "PromptSnapshot",
-            "RecordParams",
             "RunAbortParams",
             "TakeInputParams",
             "SessionCloseParams",

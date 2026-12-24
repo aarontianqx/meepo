@@ -1,41 +1,13 @@
-//! Each run owns a stable catalog. Only session skills and reasoning defaults survive a reload.
+//! Each run owns a stable catalog. Only session reasoning defaults survive a reload.
 
 use std::collections::HashMap;
 use std::ops::Deref;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use meepo_extensions::{Config, Error, Export};
 use meepo_mcp::McpConfig;
 use meepo_protocol::reasoning::ReasoningEffort;
-
-use crate::skills;
-use meepo_protocol::prompt::MemoryMap;
-
-#[derive(Default)]
-pub struct Directory {
-    snapshot: Option<Option<MemoryMap>>,
-    seen: Option<String>,
-}
-
-impl Directory {
-    pub fn prepare(&mut self, map: &mut Option<MemoryMap>) -> (Option<String>, bool) {
-        let current = map.as_ref().map(|m| m.version.clone());
-        let frozen = self.snapshot.get_or_insert_with(|| map.clone());
-        let pinned = frozen.as_ref().map(|m| &m.version);
-        let remind = current.as_ref() != pinned && self.seen != current;
-        if current.as_ref() == pinned {
-            self.seen = current.clone();
-        }
-        map.clone_from(frozen);
-        (current, remind)
-    }
-
-    pub fn delivered(&mut self, version: Option<String>) {
-        self.seen = version;
-    }
-}
 
 /// What a reload replaces.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -95,12 +67,9 @@ pub struct Snapshot {
     pub failures: std::collections::BTreeMap<String, String>,
 }
 
-/// What a run sees of the live configuration: a snapshot and the skill index of its start.
+/// What a run sees of the live configuration: a snapshot of its tools and settings.
 pub struct Lease {
-    pub directory: Arc<Mutex<Directory>>,
     snapshot: Arc<Snapshot>,
-    /// The prompt section listing the host's skills; none when it has no skills directory.
-    pub skills: Option<String>,
 }
 
 impl Deref for Lease {
@@ -112,9 +81,7 @@ impl Deref for Lease {
 }
 
 struct Pin {
-    directory: Arc<Mutex<Directory>>,
     thinking_level: Option<ReasoningEffort>,
-    skills: Option<String>,
     last_used: Instant,
 }
 
@@ -123,7 +90,6 @@ pub struct LiveConfig {
     current: Mutex<Arc<Snapshot>>,
     pins: Mutex<HashMap<String, Pin>>,
     session_ttl: Duration,
-    skills_dir: Option<PathBuf>,
 }
 
 impl LiveConfig {
@@ -157,17 +123,10 @@ impl LiveConfig {
             current: Mutex::new(Arc::new(snapshot)),
             pins: Mutex::new(HashMap::new()),
             session_ttl,
-            skills_dir: None,
         }
     }
 
-    /// Offers the skills under `dir` to the runs that lease from now on.
-    pub fn with_skills_dir(mut self, dir: PathBuf) -> LiveConfig {
-        self.skills_dir = Some(dir);
-        self
-    }
-
-    /// Refresh tools at the run boundary while retaining a warm session's skills and effort.
+    /// Refresh tools at the run boundary while retaining a warm session's effort.
     pub fn lease(&self, session_id: Option<&str>) -> Arc<Lease> {
         let now = Instant::now();
         if let Some(session_id) = session_id {
@@ -179,28 +138,22 @@ impl LiveConfig {
                 let mut settings = current.settings.clone();
                 settings.thinking_level = pin.thinking_level;
                 return Arc::new(Lease {
-                    directory: pin.directory.clone(),
                     snapshot: Arc::new(Snapshot {
                         settings,
                         generation: current.generation.clone(),
                         failures: current.failures.clone(),
                     }),
-                    skills: pin.skills.clone(),
                 });
             }
         }
         let lease = Arc::new(Lease {
-            directory: Arc::default(),
             snapshot: lock(&self.current).clone(),
-            skills: self.skills_dir.as_deref().and_then(skills::index),
         });
         if let Some(session_id) = session_id {
             lock(&self.pins).insert(
                 session_id.to_owned(),
                 Pin {
-                    directory: lease.directory.clone(),
                     thinking_level: lease.settings.thinking_level,
-                    skills: lease.skills.clone(),
                     last_used: now,
                 },
             );
@@ -287,20 +240,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_session_keeps_its_skill_index_while_tickets_and_new_sessions_read_the_directory_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let live =
-            LiveConfig::empty(Duration::from_secs(60)).with_skills_dir(dir.path().to_owned());
-        assert_eq!(live.lease(Some("s1")).skills, None);
-        let skill = dir.path().join("deploy");
-        std::fs::create_dir_all(&skill).unwrap();
-        std::fs::write(skill.join("SKILL.md"), "---\ndescription: Ships\n---\n").unwrap();
-        assert_eq!(live.lease(Some("s1")).skills, None);
-        assert!(live.lease(Some("s2")).skills.is_some());
-        assert!(live.lease(None).skills.is_some());
-    }
-
     #[tokio::test]
     async fn a_closed_session_starts_cold_on_its_next_turn() {
         let live = LiveConfig::empty(Duration::from_secs(60));
@@ -344,29 +283,5 @@ mod tests {
         broken.mcp.get_mut("gone").unwrap().required = true;
         assert!(live.apply(broken).await.is_err());
         assert_eq!(live.settings(), high());
-    }
-}
-
-#[test]
-fn frozen_directory_reminds_once_per_delivered_change_including_deletion() {
-    let map = |version: &str| {
-        Some(MemoryMap {
-            text: version.into(),
-            version: version.into(),
-        })
-    };
-    for first in [None, map("a")] {
-        let mut pin = Directory::default();
-        let (v, remind) = pin.prepare(&mut first.clone());
-        assert!(!remind);
-        pin.delivered(v);
-        let mut change = map("b");
-        let (v, remind) = pin.prepare(&mut change);
-        assert!(remind);
-        assert_eq!(change, first);
-        assert!(pin.prepare(&mut map("b")).1);
-        pin.delivered(v);
-        assert!(!pin.prepare(&mut map("b")).1);
-        assert_eq!(pin.prepare(&mut None).1, first.is_some());
     }
 }

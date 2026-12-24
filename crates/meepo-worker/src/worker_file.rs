@@ -7,16 +7,19 @@ use meepo_protocol::reasoning::ReasoningEffort;
 use serde::Deserialize;
 
 /// The contents of a worker configuration file. Every key is optional; the environment wins
-/// over the file and the defaults fill the rest. Keys this worker has no use for are ignored.
+/// over the file. Reject misspelled keys so a broken override cannot expose personal skills.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkerFile {
     #[serde(default)]
     pub web: Web,
     pub server_url: Option<String>,
     pub enrollment_token: Option<String>,
     pub data_dir: Option<PathBuf>,
-    pub skills_dir: Option<PathBuf>,
+    pub skill_dirs: Option<Vec<PathBuf>>,
+    pub instructions_file: Option<PathBuf>,
+    #[serde(default)]
+    pub trusted_project_roots: Vec<PathBuf>,
     pub max_slots: Option<u32>,
     pub max_subagents: Option<u32>,
     #[serde(default)]
@@ -113,7 +116,7 @@ mod tests {
 serverUrl = "ws://host:8080"
 maxSlots = 2
 tags = ["linux"]
-sessionsDir = "/ignored/by/this/worker"
+skillDirs = ["/custom", "/shared"]
 
 [modelDefaults]
 thinkingLevel = "high"
@@ -139,6 +142,11 @@ Authorization = "Bearer x"
         assert_eq!(file.mcp.len(), 2);
         assert_eq!(file.mcp["local"].timeout_seconds, Some(5));
         assert_eq!(file.mcp["remote"].headers["Authorization"], "Bearer x");
+    }
+
+    #[test]
+    fn an_unknown_directory_key_cannot_silently_enable_default_skills() {
+        assert!(WorkerFile::parse("skillDir = []", false).is_err());
     }
 
     #[test]

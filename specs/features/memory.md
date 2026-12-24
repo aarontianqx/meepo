@@ -1,19 +1,19 @@
 # Feature: Space Memory
 
-> **Scope**: Specifies Meepo's curated, space-scoped long-term knowledge store — entry constraints, tombstone-backed optimistic concurrency, deterministic Memory Map prompt injection, trigram substring retrieval, agent tool contracts, and HTTP/RPC parity.
+> **Scope**: Specifies Meepo's curated, space-scoped long-term knowledge store — entry constraints, tombstone-backed optimistic concurrency, paginated on-demand retrieval, trigram substring retrieval, agent tool contracts, and HTTP/RPC parity.
 
 ## 1. Purpose and Entry Model
 
-Space Memory is a shared, curated notebook scoped to a single `Space` — storing durable team conventions, architecture notes, runbooks, and environment facts across sessions and tickets. Rather than stuffing full memory documents into every prompt or running opaque background auto-summarizers, Meepo exposes explicit CRUD/search tools to both the agent and Console members, injecting only a compact directory index (`Memory Map`) at cold start.
+Space Memory is a shared, curated notebook scoped to a single `Space` — storing durable team conventions, architecture notes, runbooks, and environment facts across sessions and tickets. Agents discover entries through scoped tools. Standing requirements belong in instructions.
 
 Each `MemoryEntry` is uniquely identified by `(spaceId, path)`:
 
 - **`path`**: `1–5` slash-separated lowercase POSIX segments, each matching `[a-z0-9][a-z0-9_-]{0,63}` (e.g., `payments/retry-policy`).
 - **`description`**: Single line (`1–200` chars, no CR/LF) summarizing scope and applicability boundaries.
-- **`keywords`**: `0–10` non-empty strings (`1–32` chars each) surfaced in the directory map and weighted in search.
+- **`keywords`**: `0–10` non-empty strings (`1–32` chars each) used in search.
 - **`content`**: UTF-8 Markdown body (`≤ 64 KiB` / `65,536` bytes).
 - **`revision`**: Strictly monotonic positive integer per `(spaceId, path)`.
-- **`pinned`**: `boolean` prioritizing the entry in directory map ordering and search ranking.
+- **`pinned`**: `boolean` prioritizing the entry in browse ordering and search ranking.
 - **`updatedAt`** & **`updatedBy`**: `{ kind: 'console', userId }` for Console edits, or `{ kind: 'agent', sessionId, authorId? }` for tool writes (`sessionId` carries `ticket:<ticketId>` on ticket runs; `authorId` is derived from the first user message of the executing run and omitted when absent — never trusted from tool parameters).
 
 Space capacity is capped at **500 active (non-deleted) entries** (`too_many_entries` on overflow).
@@ -30,17 +30,11 @@ _Rationale: Preserving monotonic revisions across delete-and-recreate prevents a
 
 **No multi-version history**: Only the latest body is stored in `MemoryEntry`. Auditability comes from `updatedBy` metadata and session/ticket canonical event logs (which record every `memory_write` / `memory_delete` tool call).
 
-## 2. Deterministic Memory Map (Prompt Suffix)
+## 2. On-demand retrieval
 
-During `prompt.prepare` the server omits the map if there are no active entries. Otherwise it supplies a directory summary without entry bodies. The [prompt refresh rules](prompt-and-context.md#2-three-tier-refresh-timing) govern when the snapshot changes. The worker pins even an empty directory until cold start, expiry, reset or rebind. On a different observed version (including deletion), add one `<memory-update>` hint to the next user input. Mark it delivered only after recording the input. Live lookup remains authoritative.
+A normal Turn does not enumerate memory. For questions that depend on shared knowledge, search with `memory_search`, browse a prefix with `memory_list` and check the source with `memory_read`. Pinning affects ordering only.
 
-1. Read up to `500` active entries ordered deterministically by `pinned DESC, path ASC`.
-2. Group entries by their first path segment (`dir = path.split('/')[0]`) in first-encounter order, counting entries per `dir` and collecting unique `keywords` in first-encounter order.
-3. Format one line per directory: `<dir>/ (<count>): <kw1>, <kw2>, ...` (up to `5` keywords).
-4. Stop adding lines once reaching **50 directories** or **`950` characters** of directory lines (keeping the block within ~`1,000` chars), appending `… and <N> more directories` when truncated.
-5. Join the lines with a single newline. The version is the first six bytes of the SHA-256 digest of the UTF-8 text, rendered as twelve lowercase hexadecimal digits. The worker prepends the version heading and a reminder to check the live tools.
-
-_Rationale: Appending a deterministic, directory-only map at the tail of the prompt gives the agent immediate awareness of what topics exist in the space while keeping warm-turn prompt prefixes stable and preventing answers based on stale inline text._
+List and search tools accept `cursor?` (zero-based result offset, default 0) and `limit?` (1–50, default 10). They return `{items, truncated, nextCursor}` with at most 16 KiB of compact JSON. Continue with the same query and the returned cursor until it is null. Results reflect current data, so restart browsing if concurrent updates change ordering. HTTP clients retain the array responses in section 4.
 
 ## 3. Retrieval Contract (`memory_search`)
 
@@ -55,7 +49,7 @@ _Rationale: Appending a deterministic, directory-only map at the tail of the pro
 
 ## 4. Agent Tools and HTTP API Parity
 
-All five tools are available identically in interactive sessions and tickets, backed by the same `MemoryService` domain rules as the Console HTTP endpoints:
+Interactive Sessions and Tickets share the same data and ranking rules as the Console. The table shows HTTP limits and return shapes. For agent list and search calls apply section 2 pagination.
 
 | Agent Tool      | HTTP Equivalent                                       | Parameters & Limits                                                                                                               | Output                                                                                     |
 | --------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |

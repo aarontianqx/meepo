@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Real-provider smoke test for a running Rust meepo-server. It drives the models registered in
+// Real-provider smoke test for a running meepo-server. It drives the models registered in
 // the server's registry (PUT /api/providers, PUT /api/models; keys live encrypted in the server,
 // never in this script or its environment) through five turns each: plain reply, file tools,
 // shell timezone, image input (when the model accepts images), journal continuity.
@@ -104,6 +104,8 @@ function startWorker(enrollment) {
       MEEPO_SERVER_URL: base.origin.replace(/^http/, 'ws'),
       MEEPO_WORKER_TOKEN: enrollment,
       MEEPO_WORKER_DIR: dataDir,
+      MEEPO_SKILL_DIRS: '',
+      MEEPO_INSTRUCTIONS_FILE: '',
       RUST_LOG: process.env.RUST_LOG ?? 'meepo_worker=info',
     },
     stdio: ['ignore', 'inherit', 'inherit'],

@@ -181,7 +181,6 @@ mod history_only_entries {
             covers_through_seq: covers,
             summary: format!("through {covers}"),
             degraded,
-            instruction_markers: vec![format!("marker at {covers}")],
         };
 
         // It must end inside the history before the run's own input.
@@ -205,7 +204,6 @@ mod history_only_entries {
             (kept.covers_through_seq, kept.summary.as_str()),
             (seqs[0], format!("through {}", seqs[0]).as_str())
         );
-        assert_eq!(kept.instruction_markers, [format!("marker at {}", seqs[0])]);
         let rest: Vec<u64> = after.events.iter().map(|event| event.seq).collect();
         assert_eq!(rest, [seqs[1]]);
         // A page that continues does not repeat the summary.

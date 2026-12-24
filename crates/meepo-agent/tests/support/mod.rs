@@ -69,6 +69,7 @@ impl Tool for Echo {
 
     async fn call(&self, _call_id: &str, args: Value, _cancel: CancellationToken) -> ToolOutput {
         ToolOutput {
+            public_bytes: None,
             text: format!("echo:{}", args["v"]),
             is_error: false,
             images: vec![],

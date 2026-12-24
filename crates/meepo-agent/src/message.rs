@@ -19,6 +19,13 @@ pub struct Opaque {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Part {
+    /// Worker-only journal payload. Only text goes to the model. State is an
+    /// opaque delivery checkpoint, never interpreted from model or user text.
+    Local {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<Value>,
+    },
     Text {
         text: String,
     },
@@ -72,6 +79,51 @@ pub enum Message {
 }
 
 impl Message {
+    pub(crate) fn state(&self) -> Option<&Value> {
+        let (Self::User { parts } | Self::ToolResult { parts, .. }) = self else {
+            return None;
+        };
+        parts.iter().rev().find_map(|p| match p {
+            Part::Local { state, .. } => state.as_ref(),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn local(&mut self, text: String, state: Option<Value>) {
+        if (!text.is_empty() || state.is_some())
+            && let Self::User { parts } | Self::ToolResult { parts, .. } = self
+        {
+            parts.push(Part::Local { text, state });
+        }
+    }
+
+    pub(crate) fn retire_updates(mut self) -> Self {
+        if let Self::User { parts } | Self::ToolResult { parts, .. } = &mut self {
+            parts.retain(|p| !matches!(p, Part::Local { .. }));
+        }
+        self
+    }
+
+    pub(crate) fn for_model(mut self) -> Self {
+        if let Self::User { parts } | Self::ToolResult { parts, .. } = &mut self {
+            let mut extra = String::new();
+            parts.retain(|p| match p {
+                Part::Local { text, .. } => {
+                    if !text.is_empty() {
+                        extra.push_str("\n\n");
+                        extra.push_str(text);
+                    }
+                    false
+                }
+                _ => true,
+            });
+            if let Some(Part::Text { text }) = parts.first_mut() {
+                text.push_str(&extra);
+            }
+        }
+        self
+    }
+
     /// A user message holding one text part.
     pub fn user_text(text: &str) -> Message {
         Message::User {
@@ -135,7 +187,7 @@ impl Message {
         let bytes: usize = parts
             .iter()
             .map(|part| match part {
-                Part::Text { text } => weighted_bytes(text),
+                Part::Text { text } | Part::Local { text, .. } => weighted_bytes(text),
                 Part::ToolCall { args, .. } => weighted_bytes(&args.to_string()),
                 Part::Reasoning { text, .. } => text.as_deref().map_or(0, weighted_bytes),
                 Part::Image { .. } => 0,

@@ -8,13 +8,11 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Arc;
 
-use meepo_agent::{CarryOver, Effort, Journal, Message, ModelClient, Usage, conversation_text};
-use meepo_protocol::limits::{MARKER_BYTES, MARKERS_MAX, SNAPSHOT_PAGE_MAX};
+use meepo_agent::{Effort, Journal, Message, ModelClient, Usage, conversation_text};
+use meepo_protocol::limits::SNAPSHOT_PAGE_MAX;
 use meepo_protocol::method::{SessionCompaction, SessionSnapshot};
 use meepo_protocol::snapshot::{CompactionParams, SnapshotEntry, SnapshotParams};
-use meepo_tools::{InstructionLedger, marker_lines};
 use tokio_util::sync::CancellationToken;
 
 use crate::cold_summary::{Cancelled, Summarizer, Summary as Summarized};
@@ -59,8 +57,6 @@ pub struct Restore<'a> {
     pub context_window: u32,
     pub model: &'a dyn ModelClient,
     pub effort: Option<Effort>,
-    /// Told which projects the conversation worked in, so a summary can carry their instructions.
-    pub ledger: &'a Arc<InstructionLedger>,
     pub cancel: &'a CancellationToken,
 }
 
@@ -81,10 +77,14 @@ pub async fn restore(cold: &Restore<'_>, path: &Path) -> Result<Restored, String
     }
     let held = cold.load().await?;
     let mut messages = rebuild(&held.entries(), cold.timezone);
-    cold.ledger.restore_after(&held.dropped_markers, &messages);
     if let Some(summary) = &held.summary {
-        let carried = carried_over(cold.ledger, &messages).await;
-        messages.insert(0, summary_note(&summary.text, carried.as_deref()));
+        messages.insert(
+            0,
+            Message::user_text(&format!(
+                "<system_note>[Summary of earlier events]\n{}</system_note>",
+                summary.text
+            )),
+        );
     }
     let count = messages.len();
     Journal::seed(path, messages, held.summary.is_some_and(|s| s.degraded))
@@ -95,28 +95,6 @@ pub async fn restore(cold: &Restore<'_>, path: &Path) -> Result<Restored, String
     })
 }
 
-/// The note that stands for the beginning of the conversation. The instructions of the projects
-/// it worked in ride inside it, because the tool results that carried them are summarized away.
-fn summary_note(summary: &str, carried: Option<&str>) -> Message {
-    let carried = carried
-        .map(|text| format!("\n\n{text}"))
-        .unwrap_or_default();
-    Message::user_text(&format!(
-        "<system_note>[Summary of earlier events]\n{summary}{carried}</system_note>"
-    ))
-}
-
-/// The project instructions to merge into the summary, given the messages that stay verbatim.
-async fn carried_over(ledger: &Arc<InstructionLedger>, retained: &[Message]) -> Option<String> {
-    let (ledger, retained) = (ledger.clone(), retained.to_vec());
-    tokio::task::spawn_blocking(move || ledger.carry_over(&retained))
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "carrying project instructions over failed");
-            None
-        })
-}
-
 /// What has been read and not yet summarized, behind the summary of everything before it.
 #[derive(Default)]
 struct Held {
@@ -124,8 +102,6 @@ struct Held {
     /// Each entry with the size it counts for.
     buffer: Vec<(SnapshotEntry, usize)>,
     bytes: usize,
-    /// The instruction markers of the entries a summary replaced, oldest first.
-    dropped_markers: Vec<String>,
     spent: Usage,
 }
 
@@ -164,7 +140,6 @@ impl Restore<'_> {
                     text: kept.summary,
                     degraded: false,
                 });
-                held.dropped_markers = kept.instruction_markers;
             }
             for entry in page.entries {
                 after_seq = entry.seq;
@@ -207,7 +182,6 @@ impl Restore<'_> {
         let covers = prefix[prefix.len() - 1].seq;
         let replaced = rebuild(prefix, self.timezone);
         let conversation = conversation_text(&replaced);
-        held.dropped_markers.extend(marker_lines(&replaced));
         let summarizer = Summarizer {
             channel: Some((self.channel, self.started)),
             model: self.model,
@@ -225,7 +199,7 @@ impl Restore<'_> {
             .await
             .map_err(|Cancelled| "cancelled".to_owned())?;
         held.spent += made.spent;
-        self.keep(covers, &made, &held.dropped_markers).await;
+        self.keep(covers, &made).await;
         held.bytes -= held.buffer[..cut]
             .iter()
             .map(|(_, bytes)| bytes)
@@ -240,14 +214,13 @@ impl Restore<'_> {
 
     /// Hands the summary to the server for the next worker. Failing to is no failure of this
     /// rebuild: the next one summarizes again.
-    async fn keep(&self, covers_through_seq: u64, made: &Summarized, markers: &[String]) {
+    async fn keep(&self, covers_through_seq: u64, made: &Summarized) {
         let params = CompactionParams {
             run_id: self.run_id.to_owned(),
             dispatch_epoch: self.epoch,
             covers_through_seq,
             summary: made.text.clone(),
             degraded: made.degraded,
-            instruction_markers: bounded_markers(markers),
         };
         if let Err(error) = self
             .link
@@ -257,20 +230,6 @@ impl Restore<'_> {
             tracing::warn!(run = %self.run_id, error = %error.message, "summary of the transcript not kept");
         }
     }
-}
-
-/// The markers the server accepts: the newest of each distinct line, within its limits.
-fn bounded_markers(markers: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut kept: Vec<String> = markers
-        .iter()
-        .rev()
-        .filter(|line| line.len() <= MARKER_BYTES && seen.insert(line.as_str()))
-        .take(MARKERS_MAX)
-        .cloned()
-        .collect();
-    kept.reverse();
-    kept
 }
 
 /// How many of the oldest entries a summary may replace: all but the newest `KEEP_ENTRIES`, moved
@@ -347,19 +306,6 @@ mod tests {
         (1..=count as u64)
             .map(|seq| entry(seq, "assistant_text", "r", None))
             .collect()
-    }
-
-    #[test]
-    fn markers_sent_to_the_server_stay_within_its_limits() {
-        let mut lines: Vec<String> = (0..MARKERS_MAX + 10).map(|n| format!("m{n}")).collect();
-        lines.push("m0".to_owned());
-        lines.push("x".repeat(MARKER_BYTES + 1));
-        let kept = bounded_markers(&lines);
-        assert_eq!(kept.len(), MARKERS_MAX);
-        // The newest survive, each once, in their original order.
-        assert_eq!(kept.last().map(String::as_str), Some("m0"));
-        assert_eq!(kept.iter().filter(|line| *line == "m0").count(), 1);
-        assert!(kept.iter().all(|line| line.len() <= MARKER_BYTES));
     }
 
     #[test]

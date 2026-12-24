@@ -4,7 +4,7 @@ mod publication;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::PoisonError;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use meepo_agent::{Agent, ModelClient, Outcome, Tool, Usage as ModelUsage};
@@ -29,6 +29,7 @@ use crate::turn_input::{frame, ticket_prompt};
 
 /// What a run needs from the worker.
 pub struct RunEnv {
+    pub sources: prompt::Sources,
     pub subagent_tools: Vec<String>,
     pub child_pool: Option<meepo_agent::Pool>,
     pub model_pool: meepo_agent::Pool,
@@ -94,7 +95,6 @@ pub struct AcceptedRun {
     /// The MCP tools and default thinking level this run was started with.
     snapshot: Arc<Lease>,
     extensions: Vec<meepo_extensions::Export>,
-    contribution: Option<String>,
     server_tools: Vec<ServerToolSpec>,
 }
 
@@ -103,7 +103,6 @@ pub fn accept(
     env: &RunEnv,
     dispatch: RunDispatchParams,
 ) -> Result<AcceptedRun, (RejectReason, String)> {
-    let contribution = dispatch.system_prompt_contribution.clone();
     let (session_id, ticket_id, task) = match dispatch.target {
         DispatchTarget::Turn {
             session_id,
@@ -211,7 +210,6 @@ pub fn accept(
         tuning,
         snapshot,
         extensions,
-        contribution,
         server_tools: dispatch.server_tools,
     })
 }
@@ -297,19 +295,13 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     let (path, task_dir) = (place.journal, place.task_dir);
     let ledger = InstructionLedger::new(env.instruction_limits);
     let started = std::time::Instant::now();
-    let mut prepared = tokio::select! {
+    let prepared = tokio::select! {
         () = handle.cancel.cancelled() => return failed("cancelled".to_owned(), "cancelled"),
         reply = prompt::prepare(&env.link, &handle.run_id, handle.epoch) => match reply {
             Ok(prepared) => prepared,
             Err(error) => return failed(error, "prompt"),
         },
     };
-    let (current_version, remind) = run
-        .snapshot
-        .directory
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .prepare(&mut prepared.memory_map);
     let migrated = matches!(
         run.task,
         Task::Session {
@@ -329,7 +321,6 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             context_window: run.context_window,
             model: run.model.as_ref(),
             effort: run.tuning.effort,
-            ledger: &ledger,
             cancel: &handle.cancel,
         };
         match tokio::select! {
@@ -364,7 +355,8 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             image_input: run.image_input,
             timezone: prepared.timezone.clone(),
             limits: env.instruction_limits,
-            base: prepared.base.clone(),
+            prepared: prepared.clone(),
+            sources: env.sources.clone(),
             inherited: tools
                 .iter()
                 .filter(|(name, _)| {
@@ -400,48 +392,41 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     } else {
         None
     };
-    let mut catalog: Vec<_> = tools.values().map(|tool| tool.spec()).collect();
-    catalog.sort_by(|a, b| a.name.cmp(&b.name));
     let delivery = match run.task {
         Task::Session { .. } => Delivery::Chat,
         Task::Ticket { .. } => Delivery::TicketResult,
     };
-    let system = prompt::render(
-        &prepared,
-        &task_dir,
-        delivery,
-        run.snapshot.skills.as_deref(),
-        run.contribution.as_deref(),
+    let runtime = prompt::Runtime::new(
+        prepared.clone(),
+        env.sources.clone(),
+        ledger.clone(),
+        format!(
+            "Initial working directory: {}. {}",
+            task_dir.display(),
+            delivery.rule(),
+        ),
     );
-    tokio::select! {
-        ()=handle.cancel.cancelled()=>return failed("cancelled".into(),"cancelled"),
-        ()=prompt::record(
-        &env.link,
-        &handle.run_id,
-        handle.epoch,
-        &prepared,
-        current_version.clone(),
-        &system,
-        &catalog,
-    )=>{}
-    }
+    tools.insert("load_skill".into(), runtime.clone());
+    tools.insert(
+        "read_instructions".into(),
+        Arc::new(prompt::Instructions(prepared.clone())),
+    );
     let resumed = Agent::resume(
         run.model.clone(),
         tools,
         &path,
         u64::from(run.context_window),
-        run.tuning.settings(system),
+        run.tuning.settings(String::new()),
     );
     let (mut agent, _) = match resumed {
         Ok(agent) => agent,
         Err(error) => return failed(error.to_string(), "journal"),
     };
     agent.set_discovery(discovery);
+    agent.set_context(runtime.clone());
 
-    // What the conversation already holds decides which project instructions are sent again.
-    ledger.restore(agent.messages());
-    agent.set_carry_over(ledger.clone());
     let sink = ChannelSink {
+        stats: runtime.stats.clone(),
         interactive: matches!(
             run.task,
             Task::Session {
@@ -451,8 +436,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
         ),
         pending: None,
         started,
-        directory: run.snapshot.directory.clone(),
-        version: current_version,
+
         channel: handle.channel.clone(),
         cancel: handle.cancel.clone(),
     };
@@ -475,7 +459,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
                 run.model.gate(),
             )=>result };
             images = attached.images;
-            migrated.then_some("<workspace-change>This session moved to a fresh workspace. Prior files and child agents did not migrate. Verify local state before continuing.</workspace-change>")
+            migrated.then_some("<workspace-change>This session moved to a fresh workspace. Prior files, local instructions, skills and child agents did not migrate. Verify local state before continuing.</workspace-change>")
                 .into_iter().chain([prompt.as_str()])
                 .chain(attached.notes.iter().map(String::as_str))
                 .chain(more_queued.then_some("[More messages are queued for a later turn.]"))
@@ -492,13 +476,6 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             context_summary.as_deref(),
             &idempotency_key(ticket_id, *attempt),
         ),
-    };
-    let text = if remind {
-        format!(
-            "<memory-update>The shared memory directory changed. Search memory for current entries when relevant.</memory-update>\n{text}"
-        )
-    } else {
-        text
     };
     let input = frame(
         &text,

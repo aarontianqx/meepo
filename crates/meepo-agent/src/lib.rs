@@ -5,6 +5,8 @@
 //! WebSockets or the control plane. The worker maps its events onto protocol events.
 
 mod agent;
+mod context;
+pub use context::{Boundary, ContextProvider, ContextUpdate};
 mod fair;
 pub use fair::{Permit, Pool};
 mod discovery;
@@ -15,8 +17,8 @@ mod model;
 mod tool;
 
 pub use agent::{
-    Agent, AgentEvent, AgentSettings, CarryOver, EventSink, Outcome, SummaryError,
-    conversation_text, summarize_chunk,
+    Agent, AgentEvent, AgentSettings, EventSink, Outcome, SummaryError, conversation_text,
+    summarize_chunk,
 };
 pub use journal::{Journal, JournalError};
 pub use message::{Image, Message, Opaque, Part};

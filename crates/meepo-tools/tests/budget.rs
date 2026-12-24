@@ -27,6 +27,7 @@ impl Tool for Fixed {
 
     async fn call(&self, _: &str, _: Value, _: CancellationToken) -> ToolOutput {
         ToolOutput {
+            public_bytes: None,
             text: self.text.clone(),
             is_error: self.is_error,
             images: vec![],

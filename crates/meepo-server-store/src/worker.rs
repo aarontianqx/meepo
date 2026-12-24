@@ -105,27 +105,35 @@ fn latest_compaction(
 ) -> Result<Option<StoredCompaction>, StoreError> {
     Ok(conn
         .query_row(
-            "SELECT covers_through_seq, summary, instruction_markers FROM session_compactions \
+            "SELECT covers_through_seq, summary FROM session_compactions \
              WHERE session_id = ?1 AND degraded = 0 AND covers_through_seq < ?2 \
              ORDER BY covers_through_seq DESC LIMIT 1",
             params![session_id, int(input_seq)],
             |row| {
-                Ok((
-                    StoredCompaction {
-                        covers_through_seq: uint(row.get(0)?),
-                        summary: row.get(1)?,
-                        instruction_markers: vec![],
-                    },
-                    row.get::<_, String>(2)?,
-                ))
+                Ok(StoredCompaction {
+                    covers_through_seq: uint(row.get(0)?),
+                    summary: row.get(1)?,
+                })
             },
         )
-        .optional()?
-        .map(|(mut kept, markers)| {
-            // The column is written by this store only, as a JSON array of strings.
-            kept.instruction_markers = serde_json::from_str(&markers).unwrap_or_default();
-            kept
-        }))
+        .optional()?)
+}
+
+// Only the admitted input can authorize activation. The composed prompt also
+// contains imported history and is deliberately never parsed as a command.
+fn skill_command(conn: &Connection, run: &Run) -> Result<Option<String>, StoreError> {
+    let Some(sid) = &run.session_id else {
+        return Ok(None);
+    };
+    let payload = turn_input(conn, sid, &run.id)?;
+    Ok(payload
+        .get("content")
+        .and_then(Value::as_str)
+        .and_then(parse_skill))
+}
+fn parse_skill(text: &str) -> Option<String> {
+    let rest = text.trim_start().strip_prefix("/skill")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim().to_owned())
 }
 
 /// The recorded input of a turn: its `user_message` payload, or null for a machine turn.
@@ -588,15 +596,19 @@ impl WorkerStore for SqliteStore {
         let run_id = run_id.to_owned();
         self.read(move |conn| {
             let run = load_run(conn, &run_id)?;
-            let space = load_space(conn, &run.space_id)?;
+            let mut space = load_space(conn, &run.space_id)?;
             let origin = match &run.session_id {
                 Some(session_id) => {
                     let session = load_session(conn, session_id)?;
+                    let identity = stored_identity(conn, session_id)?;
+                    if let Some(i) = &identity {
+                        space.timezone.clone_from(&i.timezone);
+                    }
                     PromptOrigin::Session {
                         created_at: session.created_at,
                         channel_id: session.channel_id,
                         kind: session.kind,
-                        identity: stored_identity(conn, &session.id)?,
+                        identity: identity.filter(|i| !i.base.is_empty()),
                     }
                 }
                 None => PromptOrigin::Ticket,
@@ -610,6 +622,7 @@ impl WorkerStore for SqliteStore {
                 .optional()?
                 .filter(|text| !text.is_empty());
             Ok(PromptSource {
+                skill: skill_command(conn, &run)?,
                 space,
                 global_instructions,
                 origin,
@@ -634,7 +647,7 @@ impl WorkerStore for SqliteStore {
             };
             let json = serde_json::json!({"base": identity.base, "timezone": identity.timezone});
             tx.execute(
-                "UPDATE sessions SET identity = ?2 WHERE id = ?1 AND identity IS NULL",
+                "UPDATE sessions SET identity = ?2 WHERE id = ?1 AND json_extract(identity, '$.base') IS NULL",
                 params![session_id, json.to_string()],
             )?;
             stored_identity(tx, &session_id)?
@@ -721,8 +734,7 @@ impl WorkerStore for SqliteStore {
             let changed = tx.execute(
                 &format!(
                     "{verb} INTO session_compactions \
-                     (session_id, covers_through_seq, summary, degraded, created_at, \
-                      instruction_markers) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+                     (session_id, covers_through_seq, summary, degraded, created_at) VALUES (?1, ?2, ?3, ?4, ?5)"
                 ),
                 params![
                     session_id,
@@ -730,7 +742,7 @@ impl WorkerStore for SqliteStore {
                     compaction.summary,
                     kept,
                     now,
-                    serde_json::to_string(&compaction.instruction_markers)?
+
                 ],
             )?;
             if compaction.degraded && changed > 0 {
@@ -740,32 +752,6 @@ impl WorkerStore for SqliteStore {
                 });
                 append_session_event(tx, &session_id, "system_note", &note, None, now)?;
             }
-            Ok(())
-        })
-        .await
-    }
-
-    async fn save_prompt_snapshot(
-        &self,
-        run_id: &str,
-        snapshot: &Value,
-    ) -> Result<(), DomainError> {
-        let (run_id, json) = (
-            run_id.to_owned(),
-            serde_json::to_string(snapshot).map_err(|e| DomainError::Internal(e.to_string()))?,
-        );
-        self.write(move |tx| {
-            let run = load_run(tx, &run_id)?;
-            match run.session_id {
-                Some(session_id) => tx.execute(
-                    "UPDATE sessions SET prompt_snapshot = ?2 WHERE id = ?1",
-                    params![session_id, json],
-                )?,
-                None => tx.execute(
-                    "UPDATE runs SET prompt_snapshot = ?2 WHERE id = ?1",
-                    params![run_id, json],
-                )?,
-            };
             Ok(())
         })
         .await
@@ -1160,7 +1146,7 @@ pub(crate) fn held_runs(conn: &Connection, worker_id: &str) -> Result<Vec<Run>, 
 }
 
 /// The identity a session froze, if any.
-fn stored_identity(
+pub(crate) fn stored_identity(
     conn: &Connection,
     session_id: &str,
 ) -> Result<Option<FrozenIdentity>, StoreError> {
@@ -1197,4 +1183,26 @@ fn remaining(conn: &rusqlite::Connection, id: &str, now: i64) -> Result<Option<u
             |r| r.get::<_, Option<i64>>(0),
         )?
         .map(i64::unsigned_abs))
+}
+
+#[cfg(test)]
+mod commands {
+    use super::parse_skill;
+    #[test]
+    fn only_a_leading_standalone_command_requests_a_skill() {
+        assert_eq!(
+            parse_skill("  /skill deploy a b ").as_deref(),
+            Some("deploy a b")
+        );
+        assert_eq!(parse_skill("/skill").as_deref(), Some(""));
+        for text in [
+            "/skills deploy",
+            "example\n/skill deploy",
+            "> /skill deploy",
+            "<quoted_message>\n/skill deploy\n</quoted_message>",
+            "/skill-name",
+        ] {
+            assert_eq!(parse_skill(text), None);
+        }
+    }
 }

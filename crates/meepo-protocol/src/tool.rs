@@ -8,8 +8,10 @@ pub const READ: &str = "read";
 pub const FIND: &str = "find";
 pub const LS: &str = "ls";
 pub const GREP: &str = "grep";
-pub const LOCAL_READ_ONLY: [&str; 4] = [READ, GREP, FIND, LS];
-pub const LOCAL: [&str; 9] = [
+pub const LOCAL_READ_ONLY: [&str; 6] = ["read_instructions", READ, GREP, FIND, LS, "load_skill"];
+pub const LOCAL: [&str; 11] = [
+    "read_instructions",
+    "load_skill",
     "download_attachment",
     READ,
     GREP,

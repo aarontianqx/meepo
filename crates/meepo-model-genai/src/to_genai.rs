@@ -76,7 +76,7 @@ fn assistant_part(
     match part {
         Part::Text { text } => vec![ContentPart::Text(text)],
         // Models do not produce images; only user messages carry them.
-        Part::Image { .. } => vec![],
+        Part::Image { .. } | Part::Local { .. } => vec![],
         Part::Reasoning { .. } if !same_origin => vec![],
         Part::Reasoning { text, opaque } => {
             let mut parts = vec![];
@@ -149,7 +149,7 @@ fn user_content(parts: Vec<Part>) -> MessageContent {
         .filter_map(|part| match part {
             Part::Text { text } => Some(ContentPart::Text(text)),
             Part::Image { mime, data } => Some(ContentPart::from_binary_base64(mime, data, None)),
-            Part::ToolCall { .. } | Part::Reasoning { .. } => None,
+            Part::Local { .. } | Part::ToolCall { .. } | Part::Reasoning { .. } => None,
         })
         .collect();
     MessageContent::from_parts(parts)

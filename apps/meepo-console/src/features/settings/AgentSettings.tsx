@@ -13,18 +13,6 @@ import { Field, Segmented, Select, Textarea } from '../../ui/Form';
 import { Callout, ErrorState, ListSkeleton } from '../../ui/Misc';
 import { useAction } from '../../ui/useAction';
 
-const PRESETS = [
-  { value: 'general', label: 'General assistant' },
-  { value: 'coding', label: 'Software development' },
-] as const;
-
-const PRESET_HINT = {
-  general:
-    'A flexible assistant for chat, research and everyday tasks. Works in a scratch directory for every conversation.',
-  coding:
-    'For software work: the agent uses an isolated git worktree before changing repository code. It finds and clones repositories itself, using the worker machine’s own git access.',
-} as const;
-
 function replaceSpace(updated: SpaceView): void {
   setQueryData<SpaceView[]>(keys.spaces, (cur) =>
     (cur ?? []).map((s) => (s.id === updated.id ? updated : s))
@@ -35,7 +23,6 @@ export function AgentSettings(): React.JSX.Element {
   return (
     <>
       <ModelCard />
-      <PresetCard />
       <InstructionsCard />
     </>
   );
@@ -175,50 +162,6 @@ function ModelCard(): React.JSX.Element {
   );
 }
 
-function PresetCard(): React.JSX.Element {
-  const space = useSpace();
-  const { run, pending } = useAction();
-  const current = space.promptPreset ?? 'general';
-  const [preset, setPreset] = useState<'general' | 'coding'>(current);
-
-  const save = async (): Promise<void> => {
-    const updated = await run(() => api.updateSpace(space.id, { promptPreset: preset }), {
-      success: 'Preset saved',
-    });
-    if (updated) replaceSpace(updated);
-  };
-
-  return (
-    <section className='card card-pad stack'>
-      <div>
-        <h3 className='card-title'>Behavior</h3>
-        <p className='muted'>The kind of work the agent is set up for.</p>
-      </div>
-      <Segmented
-        label='Prompt preset'
-        value={preset}
-        onChange={setPreset}
-        options={PRESETS.map((p) => ({ value: p.value, label: p.label }))}
-      />
-      <p className='muted'>{PRESET_HINT[preset]}</p>
-      <Callout>
-        Conversations that already exist keep the preset they started with. New ones use the setting
-        above.
-      </Callout>
-      <div className='row'>
-        <Button
-          variant='primary'
-          loading={pending}
-          disabled={preset === current}
-          onClick={() => void save()}
-        >
-          Save behavior
-        </Button>
-      </div>
-    </section>
-  );
-}
-
 function InstructionsCard(): React.JSX.Element {
   const space = useSpace();
   const { run, pending } = useAction();
@@ -248,16 +191,14 @@ function InstructionsCard(): React.JSX.Element {
         <h3 className='card-title'>Instructions</h3>
         <p className='muted'>
           How the agent should work in this space: background, conventions, what to avoid. Read
-          after the platform-wide instructions.
+          after the platform-wide instructions. Changes apply on the next turn, including in
+          existing conversations.
         </p>
       </div>
       <Field label='Space instructions' optional>
         <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={8} />
       </Field>
-      <Callout>
-        A conversation keeps the instructions it started with. Edits apply to new conversations,
-        including the first message after <code>/new</code>.
-      </Callout>
+      <Callout>Changes apply on the next turn, including in existing conversations.</Callout>
       <div className='row'>
         <Button type='submit' variant='primary' loading={pending} disabled={!dirty}>
           Save instructions

@@ -10,7 +10,7 @@ use crate::handshake::{
     HeartbeatParams, HelloParams, HelloResult, ReadyResult, ReconcileParams, ReconcileResult,
 };
 use crate::notice::{RunAbortParams, SessionCloseParams, TakeInputParams};
-use crate::prompt::{PrepareParams, PrepareResult, RecordParams};
+use crate::prompt::{PrepareParams, PrepareResult};
 use crate::snapshot::{SnapshotParams, SnapshotResult};
 use crate::tool::{ToolCallParams, ToolCallResult};
 
@@ -70,12 +70,6 @@ request!(
     "prompt.prepare",
     PrepareParams,
     PrepareResult
-);
-request!(
-    PromptRecord,
-    "prompt.record",
-    RecordParams,
-    crate::handshake::Empty
 );
 request!(
     SessionCompaction,

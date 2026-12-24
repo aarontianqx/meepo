@@ -9,6 +9,8 @@ use crate::model::ToolSpec;
 /// What a tool hands back to the model.
 #[derive(Default)]
 pub struct ToolOutput {
+    /// Byte boundary before local-only material in text.
+    pub public_bytes: Option<usize>,
     pub text: String,
     pub is_error: bool,
     /// Pictures the model should see with the result. Providers take images only in user

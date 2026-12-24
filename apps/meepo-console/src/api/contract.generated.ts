@@ -29,10 +29,6 @@ export type ReasoningEffort = 'low' | 'high' | 'max';
  */
 export type ModelKind = 'openai' | 'openai_resp' | 'anthropic' | 'gemini';
 /**
- * Extra rules a space adds to its sessions' prompts.
- */
-export type PromptPreset = 'general' | 'coding';
-/**
  * Where a run is in its life.
  */
 export type RunStatus =
@@ -207,7 +203,15 @@ export interface Measurement {
   estimated: number | null;
   input: number;
   output: number;
+  prompt?: PromptStats | null;
   window: number | null;
+}
+export interface PromptStats {
+  reason: string;
+  skillCount: number;
+  systemBytes: number;
+  truncated: boolean;
+  workerBytes: number;
 }
 export interface DeleteMemoryResponse {
   deleted: boolean;
@@ -432,12 +436,9 @@ export interface ModelOption {
  * The settings of a new space; `None` takes the default.
  */
 export interface NewSpace {
-  defaultBranch?: string | null;
   description?: string | null;
   instructions?: string | null;
   name: string;
-  promptPreset?: PromptPreset | null;
-  repoUrl?: string | null;
   requiredTags?: string[] | null;
   timezone?: string | null;
 }
@@ -728,15 +729,12 @@ export interface SpaceOverview {
 }
 /**
  * Changes to a space's settings; `None` leaves a setting as it is. An empty `description`,
- * `instructions` or `repo_url` clears it.
+ * or `instructions` clears it.
  */
 export interface SpaceUpdate {
-  defaultBranch?: string | null;
   description?: string | null;
   instructions?: string | null;
   name?: string | null;
-  promptPreset?: PromptPreset | null;
-  repoUrl?: string | null;
   requiredTags?: string[] | null;
   timezone?: string | null;
 }
@@ -765,14 +763,13 @@ export interface SpaceView {
    */
   boundWorkerId?: string | null;
   createdAt: number;
-  defaultBranch: string;
   /**
    * A summary shown to the agent in its identity prompt.
    */
   description?: string | null;
   id: string;
   /**
-   * How the agent should work in this space, frozen into each session's identity prompt.
+   * How the agent should work in this space, refreshed on each run.
    */
   instructions?: string | null;
   /**
@@ -780,11 +777,6 @@ export interface SpaceView {
    */
   model?: SpaceModel | null;
   name: string;
-  promptPreset: PromptPreset;
-  /**
-   * A repository hint for the prompt; never cloned automatically.
-   */
-  repoUrl: string;
   /**
    * Capability tags a worker must carry to take this space's work.
    */

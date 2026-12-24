@@ -1,14 +1,11 @@
-//! Space memory rules: entry validation, windowed reads, ranked search and the Memory Map.
+//! Space memory rules: entry validation, windowed reads and ranked search.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use meepo_core::{
     Clock, DomainError, MemoryActor, MemoryEntry, MemoryMetadata, MemorySearchHit, Refusal,
 };
-use meepo_protocol::prompt::MemoryMap;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::ports::{MemoryStore, MemoryWrite};
 
@@ -23,8 +20,6 @@ const WINDOW_MAX_BYTES: u64 = 32_768;
 const SNIPPETS_MAX: usize = 3;
 const SNIPPET_CHARS: usize = 200;
 const SNIPPET_LEAD_CHARS: usize = 60;
-const MAP_DIRECTORIES_MAX: usize = 50;
-const MAP_CHARS_MAX: usize = 950;
 
 /// What a caller sends to create or change an entry; `path` comes from the URL or the tool.
 #[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -86,6 +81,18 @@ impl MemoryService {
         prefix: Option<&str>,
         limit: Option<u64>,
     ) -> Result<Vec<MemorySearchHit>, DomainError> {
+        let limit = bounded(limit, 20, 100)? as usize;
+        let mut hits = self.ranked(space_id, query, prefix).await?;
+        hits.truncate(limit);
+        Ok(hits)
+    }
+
+    pub(crate) async fn ranked(
+        &self,
+        space_id: &str,
+        query: &str,
+        prefix: Option<&str>,
+    ) -> Result<Vec<MemorySearchHit>, DomainError> {
         let query = query.trim();
         if query.is_empty() || query.chars().count() > QUERY_MAX_CHARS {
             return Err(DomainError::Validation(
@@ -93,7 +100,6 @@ impl MemoryService {
             ));
         }
         let prefix = check_prefix(prefix)?;
-        let limit = bounded(limit, 20, 100)? as usize;
         let found = self.store.find_memory(space_id, query, prefix).await?;
         let mut hits: Vec<MemorySearchHit> = found.into_iter().map(|e| rank(e, query)).collect();
         hits.sort_by(|a, b| {
@@ -103,7 +109,6 @@ impl MemoryService {
                 .then_with(|| score(&b.matched_fields).cmp(&score(&a.matched_fields)))
                 .then_with(|| a.meta.path.cmp(&b.meta.path))
         });
-        hits.truncate(limit);
         Ok(hits)
     }
 
@@ -191,16 +196,6 @@ impl MemoryService {
         self.store
             .delete_memory(space_id, path, expected_revision)
             .await
-    }
-
-    /// The directory shown at the end of a cold-started session's prompt; `None` while the
-    /// space has no entries. Deterministic, so an unchanged space renders the same bytes.
-    pub async fn map(&self, space_id: &str) -> Result<Option<MemoryMap>, DomainError> {
-        let entries = self
-            .store
-            .list_memory(space_id, "", MEMORY_MAX_ENTRIES as u32)
-            .await?;
-        Ok(render_map(&entries))
     }
 }
 
@@ -377,53 +372,6 @@ fn rank(entry: MemoryEntry, query: &str) -> MemorySearchHit {
     }
 }
 
-fn render_map(entries: &[MemoryMetadata]) -> Option<MemoryMap> {
-    if entries.is_empty() {
-        return None;
-    }
-    // First-encounter order of directories, with their counts and unique keywords.
-    let mut order: Vec<&str> = Vec::new();
-    let mut dirs: BTreeMap<&str, (usize, Vec<&str>)> = BTreeMap::new();
-    for entry in entries {
-        let dir = entry.path.split('/').next().unwrap_or(&entry.path);
-        let item = dirs.entry(dir).or_insert_with(|| {
-            order.push(dir);
-            (0, Vec::new())
-        });
-        item.0 += 1;
-        for keyword in &entry.keywords {
-            if !item.1.contains(&keyword.as_str()) {
-                item.1.push(keyword);
-            }
-        }
-    }
-    let mut lines: Vec<String> = Vec::new();
-    let mut used = 0;
-    for dir in &order {
-        let (count, keywords) = &dirs[dir];
-        let shown: Vec<&str> = keywords.iter().take(5).copied().collect();
-        let line = format!("{dir}/ ({count}): {}", shown.join(", "));
-        let length = line.chars().count();
-        if lines.len() >= MAP_DIRECTORIES_MAX || used + length > MAP_CHARS_MAX {
-            break;
-        }
-        used += length + 1;
-        lines.push(line);
-    }
-    if lines.len() < order.len() {
-        lines.push(format!(
-            "… and {} more directories",
-            order.len() - lines.len()
-        ));
-    }
-    let text = lines.join("\n");
-    // A digest, not a clock: an unchanged map renders identically on every cold start, so the
-    // provider's prompt cache survives a resumed conversation.
-    let digest = Sha256::digest(text.as_bytes());
-    let version = digest[..6].iter().map(|b| format!("{b:02x}")).collect();
-    Some(MemoryMap { text, version })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,29 +420,6 @@ mod tests {
         let narrow = cut_window(entry("重试"), 0, 1);
         assert_eq!(narrow.entry.content, "重");
         assert_eq!(narrow.next_offset, 3);
-    }
-
-    #[test]
-    fn the_map_groups_by_directory_in_first_seen_order() {
-        let entries = [
-            meta("pay/retry", &["retry", "queue"]),
-            meta("ops/runbook", &["oncall"]),
-            meta("pay/limits", &["retry", "caps"]),
-        ];
-        let map = render_map(&entries).map(|m| m.text);
-        assert_eq!(
-            map.as_deref(),
-            Some("pay/ (2): retry, queue, caps\nops/ (1): oncall")
-        );
-        assert!(render_map(&[]).is_none());
-    }
-
-    #[test]
-    fn the_map_is_cut_at_the_directory_limit() {
-        let entries: Vec<MemoryMetadata> = (0..60).map(|i| meta(&format!("d{i}/x"), &[])).collect();
-        let text = render_map(&entries).map(|m| m.text).unwrap_or_default();
-        assert!(text.ends_with("… and 10 more directories"));
-        assert_eq!(text.lines().count(), 51);
     }
 
     #[test]

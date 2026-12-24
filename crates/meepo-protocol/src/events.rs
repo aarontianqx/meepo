@@ -26,7 +26,18 @@ pub enum Activity {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct PromptStats {
+    pub system_bytes: u64,
+    pub worker_bytes: u64,
+    pub skill_count: u64,
+    pub truncated: bool,
+    pub reason: String,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct Measurement {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<PromptStats>,
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,

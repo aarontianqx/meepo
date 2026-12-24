@@ -3,7 +3,6 @@
 
 mod support;
 
-use meepo_agent::{Message, Part};
 use serde_json::json;
 use support::Fixture;
 
@@ -75,19 +74,16 @@ async fn a_changed_file_is_sent_again() {
 async fn the_ledger_is_rebuilt_from_the_conversation() {
     let fx = Fixture::new();
     project(&fx);
-    let first = fx.call("read", json!({"path": "proj/sub/file.txt"})).await;
+    fx.call("read", json!({"path": "proj/sub/file.txt"})).await;
 
     // A cold start with an empty conversation sends everything again.
-    fx.ledger.restore(&[]);
+    let saved = fx.ledger.snapshot();
+    fx.ledger.restore(Default::default());
     let cold = fx.call("read", json!({"path": "proj/sub/file.txt"})).await;
     assert_eq!(marker_count(&cold.text), 2);
 
     // A conversation that still holds the result keeps it quiet.
-    fx.ledger.restore(&[Message::ToolResult {
-        call: "c".into(),
-        parts: vec![Part::Text { text: first.text }],
-        is_error: false,
-    }]);
+    fx.ledger.restore(saved);
     let warm = fx.call("read", json!({"path": "proj/sub/file.txt"})).await;
     assert_eq!(marker_count(&warm.text), 0);
 }
@@ -105,7 +101,7 @@ async fn every_path_taking_tool_discovers_instructions() {
         let fx = Fixture::new();
         project(&fx);
         let out = fx.call(tool, args.clone()).await;
-        assert!(!out.is_error, "{tool} {args}: {}", out.text);
+        assert_eq!(out.is_error, tool == "write", "{tool} {args}: {}", out.text);
         assert_eq!(marker_count(&out.text), 2, "{tool} {args}: {}", out.text);
     }
 }
@@ -120,7 +116,7 @@ async fn edit_discovers_instructions_too() {
             json!({"path": "proj/sub/file.txt", "edits": [{"oldText": "content", "newText": "changed"}]}),
         )
         .await;
-    assert!(!out.is_error, "{}", out.text);
+    assert!(out.is_error && out.text.contains("No change made"));
     assert_eq!(marker_count(&out.text), 2);
 }
 
@@ -199,4 +195,41 @@ async fn long_files_are_cut_and_big_results_leave_the_file_for_later() {
     assert!(small.text.ends_with("AGENTS.md for the rest]"));
     assert!(small.text.contains("\n[truncated; read "));
     assert!(small.text.len() < 17 * 1024 + 512);
+}
+
+#[tokio::test]
+async fn parallel_writes_wait_for_delivery_and_recheck_edits() {
+    let fx = Fixture::new();
+    project(&fx);
+    let a = json!({"path":"proj/sub/new.txt","content":"A"});
+    let b = json!({"path":"proj/sub/b.txt","content":"B"});
+    let (first, second) = tokio::join!(fx.call("write", a.clone()), fx.call("write", b));
+    assert!(first.is_error && second.is_error);
+    assert!(!fx.root().join("proj/sub/new.txt").exists());
+    assert!(!fx.root().join("proj/sub/b.txt").exists());
+    assert_eq!(marker_count(&first.text) + marker_count(&second.text), 2);
+    let baseline = fx.ledger.observe(&Default::default(), &mut vec![]);
+    assert!(!fx.call("write", a).await.is_error);
+    fx.write_file("proj/sub/AGENTS.md", "New rules");
+    let mut notes = vec![];
+    fx.ledger.observe(&baseline, &mut notes);
+    assert_eq!(notes.len(), 1);
+    let result = fx
+        .call(
+            "edit",
+            json!({"path":"proj/sub/file.txt","edits":[{"oldText":"content","newText":"changed"}]}),
+        )
+        .await;
+    assert!(result.is_error && result.text.contains("New rules"));
+    assert_eq!(fx.read_file("proj/sub/file.txt"), "content\n");
+}
+
+#[tokio::test]
+async fn shell_commands_without_paths_still_touch_their_working_directory() {
+    let fx = Fixture::new();
+    fx.write_file("AGENTS.md", "working directory rules");
+    let result = fx.call("bash", json!({"command":"pwd"})).await;
+    assert!(!result.is_error);
+    assert!(result.text.contains("working directory rules"));
+    assert!(!result.text[..result.public_bytes.unwrap()].contains("working directory rules"));
 }

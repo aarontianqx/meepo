@@ -1,7 +1,7 @@
 //! Spaces: creation, settings, rebinding, deletion and usage.
 
 use async_trait::async_trait;
-use meepo_core::{DomainError, PromptPreset, Space};
+use meepo_core::{DomainError, Space};
 use serde::{Deserialize, Serialize};
 
 /// The settings of a new space; `None` takes the default.
@@ -11,15 +11,12 @@ pub struct NewSpace {
     pub name: String,
     pub description: Option<String>,
     pub instructions: Option<String>,
-    pub repo_url: Option<String>,
-    pub default_branch: Option<String>,
     pub required_tags: Option<Vec<String>>,
     pub timezone: Option<String>,
-    pub prompt_preset: Option<PromptPreset>,
 }
 
 /// Changes to a space's settings; `None` leaves a setting as it is. An empty `description`,
-/// `instructions` or `repo_url` clears it.
+/// or `instructions` clears it.
 #[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SpaceUpdate {
@@ -27,9 +24,6 @@ pub struct SpaceUpdate {
     pub description: Option<String>,
     pub instructions: Option<String>,
     pub timezone: Option<String>,
-    pub prompt_preset: Option<PromptPreset>,
-    pub repo_url: Option<String>,
-    pub default_branch: Option<String>,
     pub required_tags: Option<Vec<String>>,
 }
 

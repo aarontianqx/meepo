@@ -93,6 +93,7 @@ pub(super) fn finish(
         fail_held_run(db, &run, code, message, now)?;
         return Ok(None);
     }
+    let explicit = skill_command(db, &run)?.is_some();
     let mut queued = pending(db)?;
     let mut added = 0;
     *more_queued = false;
@@ -103,6 +104,10 @@ pub(super) fn finish(
             break;
         }
         let next = load_run(db, id)?;
+        if explicit || skill_command(db, &next)?.is_some() {
+            *more_queued = true;
+            break;
+        }
         let info = turn_brief(db, id, &next.session_id)?;
         let count = merged_source_ids.len();
         let prefix = if count == 1 {
@@ -176,6 +181,7 @@ pub(super) fn take(
         return Ok(result);
     }
     let mut left = MESSAGE_TEXT_BYTES;
+    let explicit = skill_command(db, &run)?.is_some();
     let mut queued = pending(db)?;
     for candidate in queued.query_map([&run.session_id], |row| row.get::<_, String>(0))? {
         let id = candidate?;
@@ -183,6 +189,9 @@ pub(super) fn take(
             break;
         }
         let next = load_run(db, &id)?;
+        if explicit || skill_command(db, &next)?.is_some() {
+            break;
+        }
         let encoded = serde_json::to_vec(&next.prompt)?.len() + 1;
         if encoded > left
             || !turn_brief(db, &id, &next.session_id)?

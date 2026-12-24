@@ -21,8 +21,8 @@ pub struct WorkerConfig {
     pub token: String,
     /// Holds the worker id and the session journals.
     pub data_dir: PathBuf,
-    /// Scanned for skills when a session or ticket starts cold; never the personal `~/.agents`.
-    pub skills_dir: PathBuf,
+    /// Local instructions and ordered skill sources resolved at startup.
+    pub sources: crate::prompt::Sources,
     /// Name shown in the Console's worker list.
     pub hostname: String,
     pub max_slots: u32,
@@ -59,13 +59,20 @@ pub enum ConfigError {
 }
 
 impl WorkerConfig {
-    /// Defaults for everything but the server, the token and the data directory.
-    pub fn new(server_url: String, token: String, data_dir: PathBuf) -> WorkerConfig {
-        let skills_dir = data_dir.join("skills");
+    /// Explicit filesystem sources let embedded workers run without consulting the host home.
+    pub fn new(
+        server_url: String,
+        token: String,
+        data_dir: PathBuf,
+        skill_dirs: Vec<PathBuf>,
+    ) -> WorkerConfig {
         WorkerConfig {
             server_url,
             token,
-            skills_dir: skills_dir.clone(),
+            sources: crate::prompt::Sources {
+                skill_dirs,
+                ..Default::default()
+            },
             data_dir,
             hostname: "unknown-host".to_owned(),
             max_slots: 4,
@@ -77,7 +84,7 @@ impl WorkerConfig {
             reconnect_max: Duration::from_secs(10),
             instruction_limits: InstructionLimits::default(),
             session_ttl: SESSION_TTL,
-            live: Arc::new(LiveConfig::empty(SESSION_TTL).with_skills_dir(skills_dir)),
+            live: Arc::new(LiveConfig::empty(SESSION_TTL)),
             thinking_pin: None,
             config_path: None,
         }
@@ -96,8 +103,7 @@ impl WorkerConfig {
         let mut config = WorkerConfig::resolve(env, &file)?;
         config.live = Arc::new(
             LiveConfig::connect(settings_of(&file, config.thinking_pin), config.session_ttl)
-                .await?
-                .with_skills_dir(config.skills_dir.clone()),
+                .await?,
         );
         config.config_path = path;
         Ok(config)
@@ -120,13 +126,34 @@ impl WorkerConfig {
             .map(PathBuf::from)
             .or_else(|| file.data_dir.clone())
             .unwrap_or_else(|| PathBuf::from("meepo-worker-data"));
-        let mut config = WorkerConfig::new(server_url, token, data_dir);
-        if let Some(dir) = env("MEEPO_SKILLS_DIR")
+        let mut config = WorkerConfig::new(server_url, token, data_dir, skill_dirs(env, file)?);
+        let home = env("HOME").filter(|s| !s.is_empty()).map(PathBuf::from);
+        let expand = |path: PathBuf| -> Result<PathBuf, ConfigError> {
+            if path.as_os_str().is_empty() {
+                return Err(invalid("trustedProjectRoots", "empty path"));
+            }
+            match path.strip_prefix("~") {
+                Ok(rest) => Ok(home
+                    .as_ref()
+                    .ok_or(ConfigError::Missing("HOME"))?
+                    .join(rest)),
+                Err(_) => Ok(path),
+            }
+        };
+        config.sources.instructions_file = match env("MEEPO_INSTRUCTIONS_FILE")
             .map(PathBuf::from)
-            .or_else(|| file.skills_dir.clone())
+            .or_else(|| file.instructions_file.clone())
         {
-            config.skills_dir = expand_home(dir, env("HOME"));
-        }
+            Some(p) if p.as_os_str().is_empty() => None,
+            Some(p) => Some(expand(p)?),
+            None => home.as_ref().map(|h| h.join(".agents/AGENTS.md")),
+        };
+        config.sources.trusted_project_roots = file
+            .trusted_project_roots
+            .iter()
+            .cloned()
+            .map(expand)
+            .collect::<Result<_, _>>()?;
         if let Some(slots) = number(env, "MEEPO_MAX_SLOTS")?.or(file.max_slots) {
             if !(1..=128).contains(&slots) {
                 return Err(invalid("MEEPO_MAX_SLOTS", "must be 1 to 128"));
@@ -173,12 +200,40 @@ impl WorkerConfig {
     }
 }
 
-/// A leading `~` stands for the home directory, as in a shell.
-fn expand_home(path: PathBuf, home: Option<String>) -> PathBuf {
-    match (path.strip_prefix("~"), home) {
-        (Ok(rest), Some(home)) => PathBuf::from(home).join(rest),
-        _ => path,
+/// An explicit list replaces the default, even when it is empty.
+fn skill_dirs(
+    env: &dyn Fn(&str) -> Option<String>,
+    file: &WorkerFile,
+) -> Result<Vec<PathBuf>, ConfigError> {
+    if env("MEEPO_SKILLS_DIR").is_some() {
+        return Err(invalid(
+            "MEEPO_SKILLS_DIR",
+            "use MEEPO_SKILL_DIRS for the search path",
+        ));
     }
+    let home = env("HOME").filter(|s| !s.is_empty()).map(PathBuf::from);
+    let dirs = match env("MEEPO_SKILL_DIRS") {
+        Some(paths) if paths.is_empty() => Vec::new(),
+        Some(paths) => std::env::split_paths(&paths).collect(),
+        None => match &file.skill_dirs {
+            Some(dirs) => dirs.clone(),
+            None => return Ok(home.into_iter().map(|h| h.join(".agents/skills")).collect()),
+        },
+    };
+    dirs.into_iter()
+        .map(|path| {
+            if path.as_os_str().is_empty() {
+                return Err(invalid("skillDirs", "empty path in skill search list"));
+            }
+            match path.strip_prefix("~") {
+                Ok(rest) => Ok(home
+                    .as_ref()
+                    .ok_or(ConfigError::Missing("HOME for skillDirs"))?
+                    .join(rest)),
+                Err(_) => Ok(path),
+            }
+        })
+        .collect()
 }
 
 fn instruction_limits(
@@ -232,27 +287,42 @@ mod tests {
     }
 
     #[test]
-    fn skills_come_from_the_data_directory_unless_configured_and_a_tilde_is_the_home() {
-        let base = [("MEEPO_SERVER_URL", "ws://x"), ("MEEPO_WORKER_TOKEN", "t")];
-        let with = |extra: &[(&'static str, &'static str)]| {
-            let pairs: Vec<_> = base.iter().chain(extra).copied().collect();
-            WorkerConfig::resolve(&env(&pairs), &WorkerFile::default()).unwrap()
-        };
+    fn skills_default_to_the_account_and_configured_lists_replace_all_lower_sources() {
+        let home = env(&[("HOME", "/home/me")]);
         assert_eq!(
-            with(&[("MEEPO_WORKER_DIR", "/data")]).skills_dir,
-            PathBuf::from("/data/skills")
+            skill_dirs(&home, &WorkerFile::default()).unwrap(),
+            [PathBuf::from("/home/me/.agents/skills")]
         );
-        let home = [
-            ("HOME", "/home/me"),
-            ("MEEPO_SKILLS_DIR", "~/.agents/skills"),
-        ];
+        let configured = file(r#"skillDirs = ["~/first", "/opt/second"]"#);
         assert_eq!(
-            with(&home).skills_dir,
-            PathBuf::from("/home/me/.agents/skills")
+            skill_dirs(&home, &configured).unwrap(),
+            [
+                PathBuf::from("/home/me/first"),
+                PathBuf::from("/opt/second")
+            ]
         );
-        let from_file = file("skillsDir = \"/opt/skills\"\n");
-        let config = WorkerConfig::resolve(&env(&base), &from_file).unwrap();
-        assert_eq!(config.skills_dir, PathBuf::from("/opt/skills"));
+        assert!(
+            skill_dirs(&home, &file("skillDirs = []"))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            skill_dirs(&env(&[]), &WorkerFile::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(skill_dirs(&env(&[]), &configured).is_err());
+        assert!(skill_dirs(&home, &file(r#"skillDirs = [""]"#)).is_err());
+        let override_env = env(&[("MEEPO_SKILL_DIRS", "/custom")]);
+        assert_eq!(
+            skill_dirs(&override_env, &configured).unwrap(),
+            [PathBuf::from("/custom")]
+        );
+        assert!(
+            skill_dirs(&env(&[("MEEPO_SKILL_DIRS", "")]), &configured)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

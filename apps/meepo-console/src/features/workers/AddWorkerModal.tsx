@@ -319,8 +319,8 @@ function Step2({
       ) : (
         <>
           <p className='muted'>
-            On the worker machine, run this command from the Meepo checkout with Rust installed. The
-            server address must be reachable from that machine.
+            Run this command from the Meepo checkout on the worker machine. Make sure it can reach
+            the server.
           </p>
           <CopyBox text={workerCommand(window.location, token.token)} multiline />
           <Callout tone='warn' title='Copy the token now'>

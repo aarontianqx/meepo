@@ -7,7 +7,7 @@
 Meepo separates **tenant domain boundaries** from **IM bot applications** and **conversation windows**:
 
 ```text
-[Space: payment-team]  (memory, model ref, prompt preset, boundWorkerId, requiredTags)
+[Space: payment-team]  (memory, model ref, instructions, boundWorkerId, requiredTags)
   ├── Channel: payment-feishu-bot  (type='feishu', appId, appSecret, allowedOpenIds, boundChatIds)
   │     ├── Window: p2p chat with Alice          ──► Main Session
   │     ├── Window: group chat "payment-devs"    ──► Group Main Session + Thread Sessions
@@ -15,7 +15,7 @@ Meepo separates **tenant domain boundaries** from **IM bot applications** and **
   └── Channel: (future Slack / Telegram bot)     ──► Windows sharing the same Space memory & workers
 ```
 
-- **Space**: A user-defined business or personal boundary (a private assistant, a project team, or a support domain). Context, curated memory, transcripts, tickets, and schedules are strictly isolated per Space and never cross space boundaries. Meepo defines no separate "Assistant Persona" database entity — bot persona and domain conventions live in the Space's description, prompt preset, and curated Memory entries.
+- **Space**: A user-defined business or personal boundary (a private assistant, a project team, or a support domain). Context, curated memory, transcripts, tickets, and schedules are strictly isolated per Space and never cross space boundaries. Meepo defines no separate "Assistant Persona" database entity — bot persona and domain conventions live in the Space's description, instructions, and curated Memory entries.
 - **Channel**: One IM bot application (`{ id, type, name, appId, appSecret, spaceId, allowedOpenIds, boundChatIds }`) registered in the global `ChannelRegistry` and assigned to **exactly one Space**: every window of the Channel (all of its bound groups and all of its private chats) routes to that Space, so sending two groups of the same bot to different Spaces requires two bot applications. A Space may own multiple Channels (for example, multiple bots or future IM providers), each maintaining its own independent event connection and deduplication namespace (`channelId`). Outbound `im_send` calls may address any `chat_id` listed in `boundChatIds` of the session's channel.
 - **Window**: A conversation endpoint under a Channel (`windowId = {channelId}:{chatId}:{subId}`) — a private 1:1 chat, a group's main message stream, or a group thread. Every window routed through a Space's channels shares that Space's memory index, model selection, and enrolled worker pool, while receiving source-window metadata (`chatLabel`) so the agent can adapt tone and context appropriately.
 
@@ -48,14 +48,12 @@ Meepo maintains no user account table; authorization maps authenticated `userId`
 
 ## 4. Configuration Reference
 
-| Setting                                      | Default / Scope  | Behavioral Effect                                                                                                                                                                                                                         |
-| -------------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Space.timezone`                             | `'UTC'`          | Default IANA timezone for `cron` schedules created in this space, and the timezone new sessions show times in (frozen per session at creation).                                                                                           |
-| `Space.instructions`                         | unset            | Free text appended to the frozen session identity after the global instructions; edits apply to sessions created afterwards.                                                                                                              |
-| `Space.promptPreset`                         | `'general'`      | `'coding'` appends isolated `git worktree` rules to new sessions/tickets; frozen once a session's identity is recorded.                                                                                                                   |
-| `Space.model` (`modelId?`, `thinkingLevel?`) | Server default   | Optionally selects a `ModelRegistry` entry (default: the registry default) and an optional `'low' \| 'high' \| 'max'` effort override.                                                                                                    |
-| `Space.repoUrl` / `defaultBranch`            | `''` / `'main'`  | Optional API-only repository hint included in prompt identity; never triggers automatic cloning. The console does not expose it: a space is not tied to one repository, and the agent finds the repositories it needs on the worker host. |
-| `Space.boundWorkerId`                        | First registered | Hosts all `main` sessions of the space; never changes implicitly when offline.                                                                                                                                                            |
-| `Space.requiredTags`                         | `[]`             | Tag filter required on workers for thread placement and ticket dispatch (combined with `ticket.requiredTags`).                                                                                                                            |
-| `Channel.allowedOpenIds`                     | `[]` (open)      | Restricts `p2p` private-chat access to listed `open_id`s when non-empty.                                                                                                                                                                  |
-| `Channel.boundChatIds`                       | `[]` (none)      | Authoritative allowlist of group `chat_id`s routed through this channel.                                                                                                                                                                  |
+| Setting                                      | Default / Scope  | Behavioral Effect                                                                                                                               |
+| -------------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Space.timezone`                             | `'UTC'`          | Default IANA timezone for `cron` schedules created in this space, and the timezone new sessions show times in (frozen per session at creation). |
+| `Space.instructions`                         | unset            | Applied after the Global instructions. Edits reach the next Run in existing and new Sessions.                                                   |
+| `Space.model` (`modelId?`, `thinkingLevel?`) | Server default   | Optionally selects a `ModelRegistry` entry (default: the registry default) and an optional `'low' \| 'high' \| 'max'` effort override.          |
+| `Space.boundWorkerId`                        | First registered | Hosts all `main` sessions of the space; never changes implicitly when offline.                                                                  |
+| `Space.requiredTags`                         | `[]`             | Tag filter required on workers for thread placement and ticket dispatch (combined with `ticket.requiredTags`).                                  |
+| `Channel.allowedOpenIds`                     | `[]` (open)      | Restricts `p2p` private-chat access to listed `open_id`s when non-empty.                                                                        |
+| `Channel.boundChatIds`                       | `[]` (none)      | Authoritative allowlist of group `chat_id`s routed through this channel.                                                                        |

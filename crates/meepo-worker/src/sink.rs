@@ -2,12 +2,10 @@
 
 use std::sync::Arc;
 
-use crate::live::Directory;
 use async_trait::async_trait;
 use meepo_agent::Usage;
 use meepo_agent::{AgentEvent, EventSink, Message, Part};
 use meepo_protocol::events::{Activity, CanonicalEvent, Measurement};
-use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 pub fn metric(activity: Activity, usage: Usage, elapsed_ms: u64) -> CanonicalEvent {
@@ -32,10 +30,9 @@ use crate::run_channel::RunChannel;
 
 /// Makes each announced message durable on the server before the loop goes on.
 pub struct ChannelSink {
+    pub stats: Arc<std::sync::Mutex<Option<meepo_protocol::events::PromptStats>>>,
     pub interactive: bool,
     pub pending: Option<CanonicalEvent>,
-    pub directory: Arc<Mutex<Directory>>,
-    pub version: Option<String>,
     pub started: Instant,
     pub channel: Arc<RunChannel>,
     /// Cancelled when the server stops accepting this run's events.
@@ -54,13 +51,6 @@ impl EventSink for ChannelSink {
         }
     }
 
-    fn input_recorded(&mut self) {
-        self.directory
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .delivered(self.version.take());
-    }
-
     async fn emit(&mut self, event: AgentEvent) {
         match event {
             AgentEvent::TextDelta(text) => {
@@ -75,6 +65,13 @@ impl EventSink for ChannelSink {
         let mut events = canonical(event);
         for event in &mut events {
             if let CanonicalEvent::RunMetric { measurement, .. } = event {
+                if measured || measurement.after.is_some() {
+                    measurement.prompt = self
+                        .stats
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                }
                 measurement.elapsed_ms = self.started.elapsed().as_millis() as u64;
             }
         }
@@ -170,6 +167,7 @@ fn assistant_events(message: Message) -> Vec<CanonicalEvent> {
     parts
         .into_iter()
         .filter_map(|part| match part {
+            Part::Local { .. } => None,
             Part::Text { text } => Some(CanonicalEvent::AssistantText { content: text }),
             Part::ToolCall { id, name, args, .. } => Some(CanonicalEvent::ToolCall {
                 tool_call_id: id,

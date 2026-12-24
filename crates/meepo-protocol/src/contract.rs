@@ -13,7 +13,7 @@ use crate::handshake::{
 use crate::jsonrpc::RpcError;
 use crate::limits::{MIN_CONTEXT_WINDOW, TOOL_PAYLOAD_BYTES};
 use crate::notice::{RunAbortParams, SessionCloseParams, TakeInputParams};
-use crate::prompt::{PrepareParams, PrepareResult, PromptSnapshot, RecordParams};
+use crate::prompt::{PrepareParams, PrepareResult};
 use crate::reasoning::{REASONING_EFFORTS, ReasoningEffort};
 use crate::snapshot::{
     Compaction, CompactionParams, SnapshotEntry, SnapshotParams, SnapshotResult,
@@ -48,8 +48,6 @@ pub fn contract() -> Value {
         ToolCallResult,
         PrepareParams,
         PrepareResult,
-        PromptSnapshot,
-        RecordParams,
         SnapshotParams,
         SnapshotEntry,
         SnapshotResult,

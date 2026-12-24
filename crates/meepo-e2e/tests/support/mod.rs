@@ -365,7 +365,12 @@ impl TestWorker {
         configure: impl FnOnce(&mut WorkerConfig),
     ) -> TestWorker {
         let dir = tempfile::tempdir().unwrap();
-        let mut config = WorkerConfig::new(server_url, token.to_owned(), dir.path().to_owned());
+        let mut config = WorkerConfig::new(
+            server_url,
+            token.to_owned(),
+            dir.path().to_owned(),
+            vec![dir.path().join("skills")],
+        );
         config.reconnect_initial = Duration::from_millis(100);
         config.reconnect_max = Duration::from_millis(400);
         configure(&mut config);

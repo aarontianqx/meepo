@@ -186,8 +186,6 @@ pub struct RunDispatchParams {
     pub delivery: DeliveryMode,
     /// Server wall clock in milliseconds, for prompts that mention the time.
     pub current_time: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system_prompt_contribution: Option<String>,
     pub model: ModelConfig,
     /// Server-hosted tools this run may call through `tool.call`.
     pub server_tools: Vec<ServerToolSpec>,

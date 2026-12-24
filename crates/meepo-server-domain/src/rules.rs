@@ -79,21 +79,13 @@ pub fn normalize_new_space(mut input: NewSpace) -> Result<NewSpace, DomainError>
     if let Some(timezone) = &input.timezone {
         validate_timezone(timezone)?;
     }
-    if let Some(branch) = &input.default_branch
-        && branch.trim().is_empty()
-    {
-        return Err(DomainError::Validation(
-            "the default branch must not be blank".to_owned(),
-        ));
-    }
     if let Some(tags) = &input.required_tags {
         input.required_tags = Some(normalize_tags(tags)?);
     }
-    input.repo_url = input.repo_url.map(|url| url.trim().to_owned());
     Ok(input)
 }
 
-/// Checks and normalizes a settings change: an unknown timezone, a blank name or branch and bad
+/// Checks and normalizes a settings change: an unknown timezone, a blank name and bad
 /// tags are rejected.
 pub fn normalize_space_update(mut update: SpaceUpdate) -> Result<SpaceUpdate, DomainError> {
     if let Some(name) = &update.name {
@@ -102,19 +94,9 @@ pub fn normalize_space_update(mut update: SpaceUpdate) -> Result<SpaceUpdate, Do
     if let Some(timezone) = &update.timezone {
         validate_timezone(timezone)?;
     }
-    if update
-        .default_branch
-        .as_deref()
-        .is_some_and(|b| b.trim().is_empty())
-    {
-        return Err(DomainError::Validation(
-            "the default branch must not be blank".to_owned(),
-        ));
-    }
     if let Some(tags) = &update.required_tags {
         update.required_tags = Some(normalize_tags(tags)?);
     }
-    update.repo_url = update.repo_url.map(|url| url.trim().to_owned());
     update.instructions = update.instructions.map(|text| text.trim().to_owned());
     Ok(update)
 }

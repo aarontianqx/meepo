@@ -65,7 +65,6 @@ pub fn build_dispatch(
         source: turn.source,
         delivery: DeliveryMode::Wait,
         current_time: now,
-        system_prompt_contribution: None,
         model,
         server_tools,
         timeout_seconds,

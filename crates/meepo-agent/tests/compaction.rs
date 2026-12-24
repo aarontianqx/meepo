@@ -3,11 +3,10 @@
 
 mod support;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use meepo_agent::{
-    Agent, AgentEvent, CarryOver, Journal, Message, ModelError, ModelEvent, Outcome, Part, Stop,
-    Usage,
+    Agent, AgentEvent, Journal, Message, ModelError, ModelEvent, Outcome, Part, Stop, Usage,
 };
 use serde_json::json;
 use support::{Scripted, assistant, call, no_cancellations, settings, text, tools};
@@ -339,19 +338,31 @@ mod reported_usage {
 mod carry_over {
     use super::*;
 
-    struct Carrier {
-        retained: Mutex<Vec<usize>>,
-    }
-
-    impl CarryOver for Carrier {
-        fn carry_over(&self, retained: &[Message]) -> Option<String> {
-            self.retained.lock().unwrap().push(retained.len());
-            Some("[Project instructions carried over]\nrules".to_owned())
+    struct Carrier;
+    #[async_trait::async_trait]
+    impl meepo_agent::ContextProvider for Carrier {
+        async fn refresh(
+            &self,
+            _: Option<&serde_json::Value>,
+            at: meepo_agent::Boundary,
+        ) -> meepo_agent::ContextUpdate {
+            let compact = at == meepo_agent::Boundary::Compact;
+            meepo_agent::ContextUpdate {
+                system: if compact { "new" } else { "old" }.into(),
+                state: serde_json::json!({"committed":compact}),
+                reminder: if compact {
+                    "project rules"
+                } else {
+                    "old update"
+                }
+                .into(),
+                activation: String::new(),
+            }
         }
     }
 
     #[tokio::test]
-    async fn carried_text_joins_the_note_inside_the_system_note() {
+    async fn carried_text_stays_local_and_out_of_summary_text() {
         let dir = tempfile::tempdir().unwrap();
         let (mut agent, _) = filled_agent(
             &dir.path().join("s.jsonl"),
@@ -361,10 +372,7 @@ mod carry_over {
             ],
         )
         .await;
-        let carrier = Arc::new(Carrier {
-            retained: Mutex::default(),
-        });
-        agent.set_carry_over(carrier.clone());
+        agent.set_context(Arc::new(Carrier));
         let mut kept = None;
         agent
             .run_turn("last", CancellationToken::new(), |event| {
@@ -375,9 +383,14 @@ mod carry_over {
             .await;
 
         let note = note_text(&agent);
-        assert!(note.ends_with("\n\n[Project instructions carried over]\nrules</system_note>"));
+        assert!(!note.contains("rules"));
+        assert!(
+            matches!(&agent.messages()[0],meepo_agent::Message::User{parts} if parts.iter().any(|p|matches!(p,meepo_agent::Part::Local{text,..} if text.contains("rules"))))
+        );
         assert!(note.contains("SUMMARY"));
-        assert_eq!(*carrier.retained.lock().unwrap(), [kept.unwrap()]);
+        let (_, replayed) = Journal::open(&dir.path().join("s.jsonl")).unwrap();
+        assert_eq!(agent.messages(), replayed);
+        assert!(!format!("{replayed:?}").contains("old update"));
         // `kept` counts the messages that stay verbatim behind the note: the note, those, and
         // the final answer. The input is already in the retained tail.
         assert_eq!(agent.messages().len(), 1 + kept.unwrap() + 1);

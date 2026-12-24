@@ -17,7 +17,7 @@ mod transcript;
 mod worker;
 
 pub use clock::{Clock, SystemClock};
-pub use entity::{PromptPreset, Run, RunStatus, Space, SpaceModel, StoredEvent};
+pub use entity::{Run, RunStatus, Space, SpaceModel, StoredEvent};
 pub use error::{DomainError, Refusal};
 pub use id::new_id;
 pub use member::{SpaceMember, SpaceRole};

@@ -111,8 +111,11 @@ async fn project_instructions_are_sent_once_across_runs_of_a_session() {
     };
     let first_result = read_result(&stack.console.events(&first).await);
     assert!(first_result.starts_with("data\n"), "{first_result}");
-    assert!(first_result.contains("[Project instructions: "));
-    assert!(first_result.contains("be brief"));
+    assert!(!first_result.contains("[Project instructions: "));
+    assert!(!first_result.contains("be brief"));
+    let last = format!("{:?}", models.seen.lock().unwrap().last());
+    assert_eq!(last.matches("[Project instructions: ").count(), 1);
+    assert!(last.contains("be brief"));
     let second_result = read_result(&stack.console.events(&second).await);
     assert_eq!(second_result, "data\n");
 

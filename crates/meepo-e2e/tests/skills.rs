@@ -50,14 +50,54 @@ async fn a_session_keeps_the_skills_it_started_with_and_a_new_one_sees_new_skill
 
     let systems = models.systems.lock().unwrap().clone();
     assert!(
-        systems[0].contains("- deploy: Ships a release ("),
+        systems[0].contains("- deploy: Ships a release"),
         "{}",
         systems[0]
     );
     assert!(!systems[0].contains("triage"));
+    assert!(!systems[0].contains("SKILL.md"));
+    assert!(
+        format!("{:?}", models.seen.lock().unwrap()[1].last()).contains("new or changed: triage")
+    );
     assert_eq!(systems[1], systems[0], "a warm session keeps its prompt");
     assert!(
-        systems[2].contains("- deploy:") && systems[2].contains("- triage: Sorts incoming bugs (")
+        systems[2].contains("- deploy:") && systems[2].contains("- triage: Sorts incoming bugs")
     );
+    worker.stop().await;
+}
+
+#[tokio::test]
+async fn a_skill_body_reaches_the_model_but_never_the_tool_event() {
+    use support::models::call;
+    let stack = Stack::start().await;
+    let space = stack.space().await;
+    let models = ScriptedModels::new(vec![
+        reply(vec![call(
+            "c",
+            "load_skill",
+            serde_json::json!({"name":"deploy"}),
+        )]),
+        reply(vec![text("done")]),
+        reply(vec![text("done")]),
+    ]);
+    let worker = TestWorker::start(
+        format!("ws://{}", stack.addr()),
+        &space.token,
+        models.provider(),
+    );
+    worker.connected().await;
+    skill(worker.data_dir(), "deploy", "Ships a release");
+    for prompt in ["look up deploy", "/skill deploy safe argument"] {
+        let run = stack.console.send(&space.session_id, prompt).await;
+        stack.console.wait_for_status(&run, "completed").await;
+        let events = stack.console.events(&run).await;
+        let report = serde_json::to_string(&events).unwrap();
+        assert!(!report.contains("Instructions.") && !report.contains("SKILL.md"));
+        assert!(report.contains("systemBytes"));
+    }
+    let seen = models.seen.lock().unwrap().clone();
+    assert!(format!("{:?}", seen[1].last()).contains("Instructions."));
+    let explicit = format!("{:?}", seen[2].last());
+    assert!(explicit.contains("safe argument") && explicit.contains("Instructions."));
     worker.stop().await;
 }

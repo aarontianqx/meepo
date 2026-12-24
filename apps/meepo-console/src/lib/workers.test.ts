@@ -79,7 +79,7 @@ describe('reusableWorkers', () => {
 it.each([
   ['https:', 'wss'],
   ['http:', 'ws'],
-])('starts the Rust worker from a %s console', (protocol, scheme) => {
+])('starts the worker from a %s console', (protocol, scheme) => {
   const command = workerCommand({ protocol, host: 'server.example:8080' }, 'test-token');
   expect(command.split('\\\n').map((line) => line.trim())).toEqual([
     `MEEPO_SERVER_URL=${scheme}://server.example:8080`,

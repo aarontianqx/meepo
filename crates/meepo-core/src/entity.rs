@@ -15,15 +15,11 @@ pub struct Space {
     /// A summary shown to the agent in its identity prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// How the agent should work in this space, frozen into each session's identity prompt.
+    /// How the agent should work in this space, refreshed on each run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
     /// IANA timezone new sessions show times in; each session copies it at creation.
     pub timezone: String,
-    pub prompt_preset: PromptPreset,
-    /// A repository hint for the prompt; never cloned automatically.
-    pub repo_url: String,
-    pub default_branch: String,
     /// The worker that hosts the space's main sessions; set when the first enrolled worker
     /// connects, changed by an explicit rebind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,9 +40,6 @@ impl Space {
             description: None,
             instructions: None,
             timezone: "UTC".to_owned(),
-            prompt_preset: PromptPreset::General,
-            repo_url: String::new(),
-            default_branch: "main".to_owned(),
             bound_worker_id: None,
             required_tags: Vec::new(),
             created_at,
@@ -65,33 +58,6 @@ pub struct SpaceModel {
     /// `low`, `high` or `max`; used only when the model supports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
-}
-
-/// Extra rules a space adds to its sessions' prompts.
-#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PromptPreset {
-    General,
-    /// Work in isolated git worktrees.
-    Coding,
-}
-
-impl PromptPreset {
-    /// The stored name.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            PromptPreset::General => "general",
-            PromptPreset::Coding => "coding",
-        }
-    }
-
-    pub fn parse(name: &str) -> Option<PromptPreset> {
-        match name {
-            "general" => Some(PromptPreset::General),
-            "coding" => Some(PromptPreset::Coding),
-            _ => None,
-        }
-    }
 }
 
 /// Where a run is in its life.

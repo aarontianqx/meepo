@@ -186,7 +186,7 @@ impl Journal {
                     let Some(cut) = messages.len().checked_sub(kept) else {
                         return Err(JournalError::InvalidBoundary { line: index + 1 });
                     };
-                    prefix.extend(messages.drain(cut..));
+                    prefix.extend(messages.drain(cut..).map(Message::retire_updates));
                     messages = prefix;
                     reported = None;
                     degraded |= lost;

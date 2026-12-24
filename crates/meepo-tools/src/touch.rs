@@ -16,9 +16,13 @@ pub(crate) fn touched_paths(tool: &str, args: &Value, workspace: &Workspace) -> 
         "read" | "write" | "edit" => string_arg(args, "path").into_iter().collect(),
         // These search the task directory when no path is given.
         "grep" | "find" | "ls" => vec![string_arg(args, "path").unwrap_or_else(|| ".".to_owned())],
-        "bash" => string_arg(args, "command")
-            .map(|command| shell_paths(&command))
-            .unwrap_or_default(),
+        "bash" => {
+            let mut paths = vec![".".to_owned()];
+            if let Some(command) = string_arg(args, "command") {
+                paths.extend(shell_paths(&command));
+            }
+            paths
+        }
         _ => Vec::new(),
     };
     paths.iter().map(|path| workspace.resolve(path)).collect()

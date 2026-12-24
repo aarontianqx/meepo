@@ -34,7 +34,7 @@ use meepo_agent::Tool;
 
 pub use budget::Budgeted;
 pub use image_attachment::{Attachment, prepare as prepare_image};
-pub use instruction_ledger::{InstructionLedger, InstructionLimits, marker_lines};
+pub use instruction_ledger::{InstructionLedger, InstructionLimits, RuleState};
 pub use workspace::Workspace;
 
 /// The local tools of one task. Each result passes the output budget guard, and the results of

@@ -66,7 +66,12 @@ impl Ids {
         match value {
             Value::String(_) if matches!(key, Some("token")) => Value::String("<token>".to_owned()),
             // A cron schedule's next fire follows the wall clock, not the server's test clock.
-            Value::Number(_) if matches!(key, Some("nextFireAt" | "elapsedMs" | "estimated")) => {
+            Value::Number(_)
+                if matches!(
+                    key,
+                    Some("nextFireAt" | "elapsedMs" | "estimated" | "systemBytes")
+                ) =>
+            {
                 json!(0)
             }
             Value::String(text) if text == meepo_protocol::limits::BUILD_ID => json!("dev-test"),
@@ -204,7 +209,7 @@ async fn the_console_reads_what_the_server_sends() {
         .post(
             "/api/spaces",
             json!({"name": "team", "description": "d", "instructions": "i",
-                   "requiredTags": [], "timezone": "UTC", "promptPreset": "coding"}),
+                   "requiredTags": [], "timezone": "UTC"}),
         )
         .await;
     let id = space["id"].as_str().unwrap().to_owned();

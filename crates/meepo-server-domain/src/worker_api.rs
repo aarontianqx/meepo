@@ -9,18 +9,16 @@ use meepo_protocol::handshake::{
     ConnectionLimits, HeartbeatParams, HelloParams, HelloResult, ReconcileParams, ReconcileResult,
 };
 use meepo_protocol::limits::{
-    BUILD_ID, EVENTS_BATCH_BYTES, EVENTS_BATCH_MAX, FRAME_BYTES, LEASE_HEARTBEATS, MARKER_BYTES,
-    MARKERS_MAX, MAX_UNACKED_BYTES, MAX_UNACKED_EVENTS, SNAPSHOT_PAGE_DEFAULT, SNAPSHOT_PAGE_MAX,
-    SUMMARY_BYTES,
+    BUILD_ID, EVENTS_BATCH_BYTES, EVENTS_BATCH_MAX, FRAME_BYTES, LEASE_HEARTBEATS,
+    MAX_UNACKED_BYTES, MAX_UNACKED_EVENTS, SNAPSHOT_PAGE_DEFAULT, SNAPSHOT_PAGE_MAX, SUMMARY_BYTES,
 };
-use meepo_protocol::prompt::{PrepareParams, PrepareResult, RecordParams};
+use meepo_protocol::prompt::{PrepareParams, PrepareResult};
 use meepo_protocol::snapshot::{
     Compaction, CompactionParams, SnapshotEntry, SnapshotParams, SnapshotResult,
 };
 use meepo_protocol::tool::{ToolAvailability, ToolCallParams, ToolCallResult, ToolEffect};
 
 use crate::dispatch::build_dispatch;
-use crate::memory::MemoryService;
 use crate::ports::{
     ExpiredRun, FrozenIdentity, NewCompaction, PromptOrigin, WorkerInfo, WorkerStore,
 };
@@ -36,7 +34,6 @@ pub struct WorkerApi {
     clock: Arc<dyn Clock>,
     pub extensions: Option<Arc<dyn crate::extensions::ExtensionHost>>,
     tools: ServerTools,
-    memory: Arc<MemoryService>,
     heartbeat_sec: u32,
 }
 
@@ -45,7 +42,6 @@ impl WorkerApi {
         store: Arc<dyn WorkerStore>,
         clock: Arc<dyn Clock>,
         tools: ServerTools,
-        memory: Arc<MemoryService>,
         heartbeat_sec: u32,
     ) -> WorkerApi {
         WorkerApi {
@@ -53,7 +49,6 @@ impl WorkerApi {
             store,
             clock,
             tools,
-            memory,
             heartbeat_sec,
         }
     }
@@ -339,7 +334,6 @@ impl WorkerApi {
                         channel_id,
                         kind,
                     },
-                    source.global_instructions.as_deref(),
                 );
                 let frozen = self
                     .store
@@ -350,19 +344,16 @@ impl WorkerApi {
             // Every attempt renders afresh: there is no conversation to keep consistent.
             PromptOrigin::Ticket => {
                 let timezone = source.space.timezone.clone();
-                let base = render_base(
-                    &source.space,
-                    &timezone,
-                    Window::Ticket,
-                    source.global_instructions.as_deref(),
-                );
+                let base = render_base(&source.space, &timezone, Window::Ticket);
                 (base, timezone)
             }
         };
         Ok(PrepareResult {
             base,
             timezone,
-            memory_map: self.memory.map(&source.space.id).await?,
+            skill: source.skill,
+            global: source.global_instructions,
+            instructions: source.space.instructions,
         })
     }
 
@@ -417,7 +408,6 @@ impl WorkerApi {
             compaction: page.summary.map(|kept| Compaction {
                 covers_through_seq: kept.covers_through_seq,
                 summary: kept.summary,
-                instruction_markers: kept.instruction_markers,
             }),
         })
     }
@@ -437,45 +427,13 @@ impl WorkerApi {
                 "a summary is between 1 byte and 32 KiB".to_owned(),
             ));
         }
-        if params.instruction_markers.len() > MARKERS_MAX
-            || params
-                .instruction_markers
-                .iter()
-                .any(|line| line.len() > MARKER_BYTES)
-        {
-            return Err(DomainError::Validation(format!(
-                "at most {MARKERS_MAX} instruction markers of {MARKER_BYTES} bytes"
-            )));
-        }
         let compaction = NewCompaction {
             covers_through_seq: params.covers_through_seq,
             summary: params.summary,
             degraded: params.degraded,
-            instruction_markers: params.instruction_markers,
         };
         self.store
             .save_compaction(&params.run_id, compaction, now)
-            .await
-    }
-
-    /// Keeps the prompt the worker rendered, for audit.
-    pub async fn record_prompt(
-        &self,
-        worker_id: &str,
-        params: RecordParams,
-    ) -> Result<(), DomainError> {
-        self.store
-            .run_gate(
-                worker_id,
-                &params.run_id,
-                params.dispatch_epoch,
-                self.clock.now_ms(),
-            )
-            .await?;
-        let snapshot = serde_json::to_value(&params.snapshot)
-            .map_err(|e| DomainError::Internal(e.to_string()))?;
-        self.store
-            .save_prompt_snapshot(&params.run_id, &snapshot)
             .await
     }
 

@@ -219,7 +219,7 @@ async fn a_long_history_is_summarized_once_and_the_summary_is_reused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_summary_carries_the_instructions_of_the_projects_it_replaced() {
+async fn a_summary_never_transfers_worker_project_rules() {
     const TURNS: usize = 60;
     let project = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(project.path().join(".git")).unwrap();
@@ -281,13 +281,12 @@ async fn a_summary_carries_the_instructions_of_the_projects_it_replaced() {
         .join("\n");
     assert!(note.contains("SUMMARY-FROM-B"), "{shown}");
     assert!(
-        note.contains("[Project instructions carried over]")
-            && note.contains("Always answer in haiku."),
+        !note.contains("[Project instructions carried over]")
+            && !note.contains("Always answer in haiku."),
         "{shown}"
     );
 
-    // A third worker starts from the summary B kept and has nothing to summarize itself, yet the
-    // instructions the summary replaced still reach it.
+    // A third worker starts from the summary B kept without importing machine-local rules.
     let models_c = ScriptedModels::new(vec![reply(vec![text("from C")])]);
     let token_c = stack.worker_token(&space.id).await;
     let worker_c = TestWorker::start(
@@ -303,8 +302,8 @@ async fn a_summary_carries_the_instructions_of_the_projects_it_replaced() {
     assert!(!shown.contains("marker-01"), "{shown}");
     assert!(shown.contains("SUMMARY-FROM-B"), "{shown}");
     assert!(
-        shown.contains("[Project instructions carried over]")
-            && shown.contains("Always answer in haiku."),
+        !shown.contains("[Project instructions carried over]")
+            && !shown.contains("Always answer in haiku."),
         "{shown}"
     );
     worker_a.stop().await;

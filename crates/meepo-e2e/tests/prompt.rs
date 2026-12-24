@@ -50,6 +50,7 @@ async fn a_session_freezes_its_identity_and_new_sessions_follow_the_space() {
     stack.console.wait_for_status(&second, "completed").await;
     assert!(last_turn_time(&models).ends_with("+00:00</current-time>"));
 
+    assert!(format!("{:?}", models.seen.lock().unwrap()[1].last()).contains("Be brief."));
     // A session created afterwards reads the new settings.
     let fresh = stack.console.open_session(&space.id).await;
     let third = stack
@@ -67,7 +68,7 @@ async fn a_session_freezes_its_identity_and_new_sessions_follow_the_space() {
     );
     assert!(systems[0].contains("Timezone: UTC."));
     assert!(systems[0].contains("Space description: (none)."));
-    assert!(systems[0].contains("Your isolated working directory is "));
+    assert!(systems[0].contains("Initial working directory: "));
     let declarations = models.declarations.lock().unwrap().clone();
     assert_eq!(declarations.len(), systems.len());
     for (system, tools) in systems.iter().zip(&declarations) {
@@ -79,7 +80,7 @@ async fn a_session_freezes_its_identity_and_new_sessions_follow_the_space() {
     }
     assert!(systems[2].contains("Timezone: Asia/Shanghai."));
     assert!(systems[2].contains("Space description: Release notes."));
-    assert!(systems[2].contains("Space instructions:\nBe brief."));
+    assert!(systems[2].contains("Space instructions\nBe brief."));
     worker.stop().await;
 }
 

@@ -36,30 +36,20 @@ impl SpaceStore for SqliteStore {
                 .instructions
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty());
-            space.repo_url = input.repo_url.unwrap_or_default();
-            if let Some(branch) = input.default_branch {
-                space.default_branch = branch;
-            }
             if let Some(timezone) = input.timezone {
                 space.timezone = timezone;
             }
-            if let Some(preset) = input.prompt_preset {
-                space.prompt_preset = preset;
-            }
             space.required_tags = input.required_tags.unwrap_or_default();
             tx.execute(
-                "INSERT INTO spaces (id, name, description, instructions, timezone, prompt_preset, \
-                 repo_url, default_branch, required_tags, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                "INSERT INTO spaces (id, name, description, instructions, timezone, \
+                 required_tags, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
                 params![
                     space.id,
                     space.name,
                     space.description,
                     space.instructions,
                     space.timezone,
-                    space.prompt_preset.as_str(),
-                    space.repo_url,
-                    space.default_branch,
                     serde_json::to_string(&space.required_tags)?,
                     now
                 ],
@@ -116,31 +106,19 @@ impl SpaceStore for SqliteStore {
             if let Some(timezone) = update.timezone {
                 space.timezone = timezone;
             }
-            if let Some(preset) = update.prompt_preset {
-                space.prompt_preset = preset;
-            }
-            if let Some(repo_url) = update.repo_url {
-                space.repo_url = repo_url;
-            }
-            if let Some(branch) = update.default_branch {
-                space.default_branch = branch;
-            }
             if let Some(tags) = update.required_tags {
                 space.required_tags = tags;
             }
             tx.execute(
                 "UPDATE spaces SET name = ?2, description = ?3, instructions = ?4, timezone = ?5, \
-                 prompt_preset = ?6, repo_url = ?7, default_branch = ?8, required_tags = ?9, \
-                 updated_at = ?10 WHERE id = ?1",
+                 required_tags = ?6, \
+                 updated_at = ?7 WHERE id = ?1",
                 params![
                     space.id,
                     space.name,
                     space.description,
                     space.instructions,
                     space.timezone,
-                    space.prompt_preset.as_str(),
-                    space.repo_url,
-                    space.default_branch,
                     serde_json::to_string(&space.required_tags)?,
                     now
                 ],

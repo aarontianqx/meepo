@@ -64,10 +64,7 @@ function InstructionsForm({ saved }: { saved: string }): React.JSX.Element {
       >
         <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={14} />
       </Field>
-      <Callout>
-        A conversation keeps the instructions it started with. Edits apply to new conversations,
-        including the first message after <code>/new</code>.
-      </Callout>
+      <Callout>Changes apply on the next turn, including in existing conversations.</Callout>
       <div className='row'>
         <Button type='submit' variant='primary' loading={pending} disabled={!dirty}>
           Save instructions

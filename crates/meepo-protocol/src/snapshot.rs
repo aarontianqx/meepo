@@ -53,10 +53,6 @@ pub struct SnapshotResult {
 pub struct Compaction {
     pub covers_through_seq: u64,
     pub summary: String,
-    /// The lines that introduced project instruction files in what the summary stands for, so the
-    /// worker can carry those instructions over.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub instruction_markers: Vec<String>,
 }
 
 /// Params of `session.compaction`: keeps a summary the worker made while rebuilding. The server
@@ -70,7 +66,4 @@ pub struct CompactionParams {
     pub summary: String,
     /// The summary is an excerpt, because summarizing failed or built on such an excerpt.
     pub degraded: bool,
-    /// The instruction markers of everything the summary stands for, at most `MARKERS_MAX`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub instruction_markers: Vec<String>,
 }

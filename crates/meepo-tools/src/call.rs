@@ -19,11 +19,13 @@ pub(crate) fn parse_args<T: DeserializeOwned>(args: Value) -> Result<T, String> 
 pub(crate) fn into_output(outcome: Outcome) -> ToolOutput {
     match outcome {
         Ok(text) => ToolOutput {
+            public_bytes: None,
             text,
             is_error: false,
             images: vec![],
         },
         Err(text) => ToolOutput {
+            public_bytes: None,
             text,
             is_error: true,
             images: vec![],
