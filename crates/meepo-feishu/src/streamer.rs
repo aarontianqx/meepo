@@ -1,15 +1,14 @@
 //! Shows runs as streaming cards: follows the runs of the channel's sessions, folds their
 //! events into a card state and keeps the Feishu card in step with it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::{StreamExt, future::join_all, stream::FuturesUnordered};
-use meepo_core::{Clock, Session, SessionKind};
-use meepo_server_domain::{
-    CardRecord, Channel, LiveBus, LiveKind, LiveRun, ShareCardUpdate, Store,
-};
+use meepo_core::{Clock, RunStatus, Session, SessionKind};
+use meepo_protocol::delta::DeltaChannel;
+use meepo_server_domain::{CardRecord, Channel, LiveBus, LiveRun, ShareCardUpdate, Store};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, watch};
@@ -36,6 +35,8 @@ pub struct Streamer {
 }
 
 struct Tracked {
+    worker: Option<String>,
+    user_initiated: bool,
     card: CardState,
     session: Session,
     flushed_at: Instant,
@@ -139,10 +140,15 @@ impl Streamer {
                 () = shutdown.cancelled() => return,
                 delta = deltas.recv() => match delta {
                     Ok(delta) => {
-                        if let Some(run) = tracked.get_mut(&delta.run_id) {
-                            match delta.kind {
-                                LiveKind::Text => run.card.push_live_text(&delta.text),
-                                LiveKind::Thinking => run.card.push_live_thinking(&delta.text),
+                        if let Some(run) = tracked.get_mut(&delta.run_id)
+                            && run.worker.as_ref()==Some(&delta.worker_id)
+                            && run.card.phase==Phase::Streaming {
+                            match delta.channel {
+                                DeltaChannel::Text{text} => run.card.push_live_text(&text),
+                                DeltaChannel::Generating => {
+                                    run.card.generating=true;
+                                    run.card.dirty=true;
+                                }
                             }
                         }
                     }
@@ -156,7 +162,7 @@ impl Streamer {
                         entry.flushed_at=Instant::now();
                         if entry.card.dirty && card.phase==Phase::Streaming{
                             card.tail=std::mem::take(&mut entry.card.tail);
-                            card.thinking=std::mem::take(&mut entry.card.thinking);
+                            card.generating=entry.card.generating;
                             card.dirty=true;
                         }
                         entry.card=card;
@@ -173,7 +179,7 @@ impl Streamer {
                             entry.card.retry_at.is_some_and(|at|at>now) ||
                             entry.card.phase==Phase::Streaming && entry.flushed_at.elapsed()<FLUSH_EVERY)){continue;}
                         entry.busy=true;
-                        sends.push(Box::pin(self.flush(&channel_id,entry.card.clone(),entry.session.clone(),expired)));
+                        sends.push(Box::pin(self.flush(&channel_id,entry.card.clone(),entry.session.clone(),entry.user_initiated,expired)));
                         entry.card.dirty=false;
                     }
                 }
@@ -187,12 +193,21 @@ impl Streamer {
         let alive: std::collections::HashSet<_> =
             live.iter().map(|item| item.run.id.clone()).collect();
         tracked.retain(|run_id, entry| entry.busy || alive.contains(run_id));
+        // Later queue entries may merge into the current turn. Only the head
+        // owns a status card and can stop this window.
+        let mut occupied: HashSet<_> = live
+            .iter()
+            .filter(|r| r.run.status.is_held())
+            .map(|r| r.session.id.clone())
+            .collect();
         for LiveRun {
+            user_initiated,
             run,
             session,
             offer_share,
         } in live
         {
+            let head = run.status != RunStatus::Queued || occupied.insert(session.id.clone());
             if !tracked.contains_key(&run.id) {
                 let card = match self.store.load_card(&run.id).await? {
                     Some(record) => serde_json::from_value(record.state)
@@ -202,6 +217,8 @@ impl Streamer {
                 tracked.insert(
                     run.id.clone(),
                     Tracked {
+                        worker: None,
+                        user_initiated,
                         card,
                         session: session.clone(),
                         flushed_at: Instant::now() - FLUSH_EVERY,
@@ -217,17 +234,35 @@ impl Streamer {
                 continue;
             }
             entry.deadline = run.completed_at.map(|at| at.saturating_add(DELIVERY_MS));
-            if run.acked_seq <= entry.card.last_seq {
-                continue;
-            }
+            entry.worker = run.worker_id;
             entry.card.offer_share = offer_share;
             entry.session = session;
-            for stored in self
-                .store
-                .run_events_after(&run.id, entry.card.last_seq)
-                .await?
+            if run.acked_seq > entry.card.last_seq {
+                for stored in self
+                    .store
+                    .run_events_after(&run.id, entry.card.last_seq)
+                    .await?
+                {
+                    entry.card.apply(stored.seq, &stored.event);
+                }
+            }
+            if run.status == RunStatus::Dropped
+                && entry.card.phase == Phase::Silent
+                && entry.session.prewarm_card_id.is_some()
+                && user_initiated
+                && head
             {
-                entry.card.apply(stored.seq, &stored.event);
+                entry.card.phase = Phase::Completed;
+                entry.card.text = "本次执行已取消。".into();
+            }
+            let elapsed = self.clock.now_ms().saturating_sub(run.created_at);
+            if user_initiated
+                && head
+                && (run.status.is_held()
+                    || (run.status == RunStatus::Queued
+                        && (elapsed >= 2000 || entry.card.card_id.is_some())))
+            {
+                entry.card.update_progress(run.status, elapsed);
             }
         }
         Ok(())
@@ -238,12 +273,23 @@ impl Streamer {
         channel_id: &str,
         mut card: CardState,
         session: Session,
+        user_initiated: bool,
         expired: bool,
     ) -> (String, CardState) {
         if expired {
             card.delivery_error = Some("expired".into());
             card.dirty = false;
             if self.persist(channel_id, &card, true).await.is_err() {
+                card.dirty = true;
+            }
+        } else if !user_initiated
+            && card.card_id.is_none()
+            && card.part == 0
+            && (card.phase == Phase::Failed || (card.text.is_empty() && card.tail.is_empty()))
+        {
+            // A background wakeup may use tools without having anything to say.
+            let settled = card.phase != Phase::Streaming;
+            if self.finish(channel_id, &mut card, settled).await.is_err() {
                 card.dirty = true;
             }
         } else if let Err(error) = self.flush_inner(channel_id, &mut card, &session).await {
@@ -275,13 +321,13 @@ impl Streamer {
         let Some(anchor) = session.anchor_message_id.as_deref() else {
             return self.finish(channel_id, card, ending).await;
         };
-        // A run that ends without output still settles the card that spawned its thread.
-        let settles_prewarm =
-            ending && card.card_id.is_none() && card.part == 0 && session.prewarm_card_id.is_some();
-        if card.phase == Phase::Silent || (card.is_blank() && !settles_prewarm) {
+        // A restart loses the transient progress label, but a visible card still needs closure.
+        let settles_visible = ending
+            && (card.card_id.is_some() || (card.part == 0 && session.prewarm_card_id.is_some()));
+        if card.phase == Phase::Silent || (card.is_blank() && !settles_visible) {
             return self.finish(channel_id, card, ending).await;
         }
-        if card.card_id.is_none() && card.part == 0 {
+        if card.card_id.is_none() && card.part == 0 && session.prewarm_card_id.is_some() {
             // The thread-spawning card is the first reply: stream into it instead.
             if let Some(prewarm) = self.store.claim_prewarm_card(&session.id).await? {
                 card.card_id = Some(prewarm);

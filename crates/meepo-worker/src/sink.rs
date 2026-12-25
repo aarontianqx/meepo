@@ -22,6 +22,7 @@ pub fn metric(activity: Activity, usage: Usage, elapsed_ms: u64) -> CanonicalEve
     }
 }
 
+use meepo_protocol::delta::DeltaChannel;
 use meepo_protocol::limits::TOOL_PAYLOAD_BYTES;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -32,6 +33,7 @@ use crate::run_channel::RunChannel;
 pub struct ChannelSink {
     pub stats: Arc<std::sync::Mutex<Option<meepo_protocol::events::PromptStats>>>,
     pub interactive: bool,
+    pub generating: bool,
     pub pending: Option<CanonicalEvent>,
     pub started: Instant,
     pub channel: Arc<RunChannel>,
@@ -54,11 +56,18 @@ impl EventSink for ChannelSink {
     async fn emit(&mut self, event: AgentEvent) {
         match event {
             AgentEvent::TextDelta(text) => {
-                self.channel.delta(text);
+                self.channel.delta(DeltaChannel::Text { text });
                 return;
             }
-            // Reasoning never crosses the worker boundary.
-            AgentEvent::ReasoningDelta(_) => return,
+            AgentEvent::ReasoningDelta(_) => {
+                // One status transition per model step, regardless of token count.
+                if !self.generating {
+                    self.generating = true;
+                    self.channel.delta(DeltaChannel::Generating);
+                }
+                return;
+            }
+            AgentEvent::Measured { .. } => self.generating = false,
             _ => {}
         }
         let measured = matches!(event, AgentEvent::Measured { .. });

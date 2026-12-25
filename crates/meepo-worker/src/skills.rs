@@ -8,8 +8,6 @@ use serde_yaml_ng::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
-/// Longest description the index carries per skill, in characters.
-const DESCRIPTION_CHARS: usize = 200;
 /// Longest description the skill standard allows; longer ones load with a warning.
 const DESCRIPTION_LIMIT: usize = 1024;
 const NAME_LIMIT: usize = 64;
@@ -73,30 +71,89 @@ pub fn visible(skills: &Catalog) -> BTreeMap<String, String> {
         .collect()
 }
 
-pub fn list(skills: &Catalog, start: usize, bytes: usize) -> String {
-    let mut section = "Available skills (use load_skill before applying):".to_owned();
+const HEADING: &str = "Available skills (use load_skill before applying):";
+const BROWSE: &str = "\nDescriptions shortened. Browse with load_skill({}) or search names and descriptions with load_skill({query}).";
+
+/// Reserve every name before allocating description space. A shared character limit
+/// keeps source order and multibyte descriptions from starving later entries.
+pub fn index_prompt(skills: &Catalog, window: u32) -> (String, bool) {
+    let budget = (window as usize / 4).clamp(4096, 32768);
+    let rows = skills.iter().filter(|(_, s)| !s.hidden).collect::<Vec<_>>();
+    let mut names = HEADING.to_owned();
+    for (i, (name, _)) in rows.iter().enumerate() {
+        if names.len() + name.len() + 128 > budget {
+            names.push_str(&format!("\nMore names omitted. Browse with load_skill({{cursor:{i}}}) or search with load_skill({{query}})."));
+            return (names, true);
+        }
+        names.push_str("\n- ");
+        names.push_str(name);
+    }
+    let fit = |limit| {
+        let mut out = HEADING.to_owned();
+        let mut shortened = false;
+        for (name, skill) in &rows {
+            out.push_str(&format!("\n- {name}: "));
+            let mut chars = skill.description.chars();
+            out.extend(chars.by_ref().take(limit));
+            if chars.next().is_some() {
+                shortened = true;
+                out.push('…');
+            }
+            if out.len() > budget {
+                return None;
+            }
+        }
+        if shortened {
+            out.push_str(BROWSE);
+        }
+        (out.len() <= budget).then_some((out, shortened))
+    };
+    if let Some(full) = fit(DESCRIPTION_LIMIT) {
+        return full;
+    }
+    let (mut low, mut high) = (24, DESCRIPTION_LIMIT);
+    let mut best = None;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if let Some(entry) = fit(mid) {
+            best = Some(entry);
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    best.unwrap_or_else(|| {
+        names.push_str("\nUse load_skill({query}) to search names and descriptions, or load_skill({}) to browse.");
+        (names,true)
+    })
+}
+
+pub fn list(skills: &Catalog, start: usize, query: Option<&str>) -> String {
+    let query = query.unwrap_or_default().trim().to_lowercase();
+    let mut section = HEADING.to_owned();
     for (i, (name, skill)) in skills
         .iter()
-        .filter(|(_, s)| !s.hidden)
+        .filter(|(name, s)| {
+            !s.hidden
+                && (query.is_empty()
+                    || name.to_lowercase().contains(&query)
+                    || s.description.to_lowercase().contains(&query))
+        })
         .enumerate()
         .skip(start)
     {
-        let description: String = skill
-            .description
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(DESCRIPTION_CHARS)
-            .collect();
+        let description: String = skill.description.chars().take(DESCRIPTION_LIMIT).collect();
         let line = format!("\n- {name}: {description}");
-        if section.len() + line.len() + 96 > bytes {
+        if section.len() + line.len() + 96 > 8192 {
             section.push_str(&format!(
-                "\nMore omitted. Call load_skill with cursor={i} to continue."
+                "\nMore omitted. Call load_skill with the same query and cursor={i} to continue."
             ));
             break;
         }
         section.push_str(&line);
+    }
+    if section == HEADING {
+        return "No matching skills on this page.".into();
     }
     section
 }
@@ -110,7 +167,7 @@ fn index(dirs: &[PathBuf]) -> Option<String> {
         },
         None,
     );
-    (!visible(&skills).is_empty()).then(|| list(&skills, 0, 4096))
+    (!visible(&skills).is_empty()).then(|| index_prompt(&skills, 131072).0)
 }
 
 fn discover(
@@ -270,7 +327,7 @@ fn load(path: &Path) -> Option<Skill> {
         version: version(path, &text),
         hidden,
         name,
-        description,
+        description: description.split_whitespace().collect::<Vec<_>>().join(" "),
         path: path.to_owned(),
     })
 }
@@ -307,7 +364,7 @@ fn problems(name: &str, description: &str) -> Vec<String> {
     if name.starts_with('-') || name.ends_with('-') || name.contains("--") {
         problems.push("name must not start or end with a hyphen or repeat one".to_owned());
     }
-    if description.len() > DESCRIPTION_LIMIT {
+    if description.chars().count() > DESCRIPTION_LIMIT {
         problems.push(format!(
             "description exceeds {DESCRIPTION_LIMIT} characters"
         ));
@@ -323,6 +380,57 @@ mod tests {
         let path = dir.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn large_catalogs_keep_late_matches_and_search_respects_visibility() {
+        let mut skills = Catalog::new();
+        for i in 0..40 {
+            let name = format!("skill-{i:03}");
+            let description = format!("{}插画", "画".repeat(130));
+            skills.insert(
+                name.clone(),
+                Skill {
+                    name,
+                    description,
+                    path: PathBuf::new(),
+                    version: String::new(),
+                    hidden: i == 0,
+                },
+            );
+        }
+        let (full, cut) = index_prompt(&skills, 131072);
+        assert!(!cut && full.len() > 4096 && full.ends_with("插画"));
+        let (small, cut) = index_prompt(&skills, 8192);
+        assert!(cut && small.len() <= 4096);
+        assert_eq!(small.matches("画…").count(), 39);
+        assert!(small.contains("skill-039:"));
+        assert!(!small.contains("skill-000"));
+        let results = list(&skills, 0, Some("插画"));
+        assert!(!results.contains("skill-000"));
+        assert!(results.contains("cursor="));
+        assert!(list(&skills, 38, Some("插画")).contains("skill-039"));
+        assert!(list(&skills, 0, Some("SKILL-039")).contains("插画"));
+        for i in 40..500 {
+            let name = format!("skill-{i:03}");
+            skills.insert(
+                name.clone(),
+                Skill {
+                    name,
+                    description: "x".repeat(99),
+                    path: PathBuf::new(),
+                    version: String::new(),
+                    hidden: false,
+                },
+            );
+            if i == 100 {
+                let (names, cut) = index_prompt(&skills, 8192);
+                assert!(cut && names.contains("skill-100") && !names.contains("skill-100:"));
+            }
+        }
+        let (names, cut) = index_prompt(&skills, 8192);
+        assert!(cut && names.len() <= 4096 && names.contains("cursor:"));
+        assert!(list(&skills, 0, Some("499")).contains("skill-499"));
     }
 
     #[test]
@@ -468,7 +576,7 @@ mod tests {
     #[test]
     fn a_long_description_is_cut_and_a_nonstandard_name_still_loads() {
         let dir = tempfile::tempdir().unwrap();
-        let long = "é".repeat(DESCRIPTION_CHARS + 50);
+        let long = "é".repeat(DESCRIPTION_LIMIT + 50);
         write(
             dir.path(),
             "Odd_Name/SKILL.md",
@@ -477,7 +585,7 @@ mod tests {
         let section = index(&[dir.path().to_owned()]).unwrap();
         let line = section.lines().nth(1).unwrap();
         assert!(line.starts_with("- Odd_Name: "), "{line}");
-        assert_eq!(line.matches('é').count(), DESCRIPTION_CHARS);
+        assert_eq!(line.matches('é').count(), DESCRIPTION_LIMIT);
     }
 }
 

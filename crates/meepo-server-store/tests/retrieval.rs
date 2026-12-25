@@ -638,3 +638,174 @@ async fn confirmation_before_card_settlement_and_exhausted_retries_are_durable()
         ShareConfirmation::AlreadyConfirmed
     );
 }
+
+#[tokio::test]
+async fn activation_requires_a_current_manager_link_and_never_replays_an_unbind() {
+    let f = Fixture::new().await;
+    let route = f.store.group_route(&f.channel).await.unwrap();
+    let activate = |id: &str| InboundMessage {
+        message_id: id.into(),
+        chat_id: "c".into(),
+        chat_type: ChatType::Group,
+        thread_id: None,
+        root_id: None,
+        parent_id: None,
+        create_time: None,
+        sender_open_id: "alice".into(),
+        text: "/activate".into(),
+        mentioned_open_ids: vec!["bot".into()],
+        attachments: vec![],
+        unsupported_type: None,
+    };
+    f.send("a", "first", "alice", "hello").await;
+    assert!(
+        !f.store
+            .activate_group(&route, &activate("unknown"), 20)
+            .await
+            .unwrap()
+    );
+    let person = f.link().await;
+    assert!(
+        !f.store
+            .activate_group(&route, &activate("ordinary"), 35)
+            .await
+            .unwrap()
+    );
+    f.store
+        .change_retrieval(
+            &f.space,
+            "owner",
+            RetrievalChange::Unlink {
+                person: person.clone(),
+            },
+            40,
+        )
+        .await
+        .unwrap();
+    f.store
+        .change_retrieval(
+            &f.space,
+            "owner",
+            RetrievalChange::Link {
+                person,
+                member: Some("owner".into()),
+            },
+            41,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !f.store
+            .activate_group(&route, &activate("ordinary"), 42)
+            .await
+            .unwrap()
+    );
+    f.store
+        .bind_chats(&f.space, &f.channel, vec!["a".into(), "d".into()], 43)
+        .await
+        .unwrap();
+    for id in ["yes", "yes", "again"] {
+        assert!(
+            f.store
+                .activate_group(&route, &activate(id), 44)
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(
+        f.store
+            .group_route(&f.channel)
+            .await
+            .unwrap()
+            .bound_chat_ids,
+        ["a", "d", "c"]
+    );
+    f.store
+        .bind_chats(&f.space, &f.channel, vec!["a".into()], 45)
+        .await
+        .unwrap();
+    assert!(
+        !f.store
+            .activate_group(&route, &activate("yes"), 46)
+            .await
+            .unwrap()
+    );
+    let mut stale = route.clone();
+    stale.space_id = "other".into();
+    assert!(
+        !f.store
+            .activate_group(&stale, &activate("stale"), 47)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        f.store
+            .group_route(&f.channel)
+            .await
+            .unwrap()
+            .bound_chat_ids,
+        ["a"]
+    );
+}
+
+#[tokio::test]
+async fn queued_stop_applies_only_to_the_head_and_never_to_later_work() {
+    let f = Fixture::new().await;
+    let first = f.send("a", "thread", "alice", "first").await;
+    f.db.execute(
+        "UPDATE runs SET status='queued',worker_id=NULL WHERE id=?",
+        [&first],
+    )
+    .unwrap();
+    let next = f.send("a", "thread", "bob", "next").await;
+    f.db.execute(
+        "UPDATE runs SET status='queued',worker_id=NULL WHERE id=?",
+        [&next],
+    )
+    .unwrap();
+    let stop = |id: &str| WindowStop {
+        channel: f.channel.clone(),
+        chat: "a".into(),
+        thread: "thread".into(),
+        operator: "alice".into(),
+        expected_run: Some(id.into()),
+        message_id: None,
+    };
+    assert!(
+        f.store
+            .stop_window(stop(&next), 21)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        f.store
+            .stop_window(stop(&first), 22)
+            .await
+            .unwrap()
+            .unwrap()
+            .0,
+        2
+    );
+    let live = f.store.live_runs(&f.channel).await.unwrap();
+    assert!(live.iter().any(|r| r.run.id == first
+        && r.user_initiated
+        && r.run.status == meepo_core::RunStatus::Dropped));
+    let later = f.send("a", "thread", "alice", "later").await;
+    assert!(
+        f.store
+            .stop_window(stop(&first), 23)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        f.store
+            .stop_window(stop(&later), 24)
+            .await
+            .unwrap()
+            .unwrap()
+            .0,
+        1
+    );
+}

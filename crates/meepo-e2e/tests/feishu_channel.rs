@@ -360,6 +360,14 @@ mod stop_button {
             .as_str()
             .unwrap()
             .to_owned();
+        eventually("a stop button before the model emits any text", || async {
+            feishu.card_replies().len() == 1
+                && feishu
+                    .cards()
+                    .values()
+                    .any(|card| card.has_stop_button() && card.text().contains("正在处理"))
+        })
+        .await;
         let follow = |id, time| Say {
             thread_id: Some("omt_om_start"),
             sender: "ou_other",
@@ -448,6 +456,14 @@ mod stop_button {
                 .unwrap()
         };
 
+        eventually("a stop button before the model emits any text", || async {
+            feishu.card_replies().len() == 1
+                && feishu
+                    .cards()
+                    .values()
+                    .any(|card| card.has_stop_button() && card.text().contains("正在处理"))
+        })
+        .await;
         feishu.press_stop(&run_id, "ou_stranger").await;
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         assert_eq!(stack.console.status(&run_id).await, "running");
@@ -455,10 +471,9 @@ mod stop_button {
         feishu.press_stop(&run_id, "ou_user").await;
         stack.console.wait_for_status(&run_id, "failed").await;
         eventually("the card to say it stopped", || async {
-            feishu
-                .cards()
-                .values()
-                .any(|card| card.streaming_off && card.text().contains("已停止"))
+            feishu.cards().values().any(|card| {
+                card.streaming_off && !card.has_stop_button() && card.text().contains("已停止")
+            })
         })
         .await;
         worker.stop().await;

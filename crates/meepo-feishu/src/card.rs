@@ -1,15 +1,15 @@
 //! The streaming card of one run: what it has shown so far, how run events change it, and how it
 //! renders as CardKit JSON.
 
+use meepo_core::RunStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// A card's JSON stays under this many bytes (the platform refuses cards past 30 KB); longer
 /// answers continue on a new card.
 const CARD_BYTES: usize = 26_000;
-/// A page always holds at least this much text, however much the thinking panel takes.
+/// A page always holds at least this much text, even with tool pills.
 const MIN_PAGE_BYTES: usize = 4_000;
-const THINKING_CHARS: usize = 6_000;
 const VISIBLE_TOOLS: usize = 10;
 
 const NO_OUTPUT_TEXT: &str = "本次运行没有可显示的内容。";
@@ -22,7 +22,7 @@ pub enum Phase {
     Streaming,
     Completed,
     Failed,
-    /// Merged into another run or dropped: this run shows nothing.
+    /// A merged or dropped input with no visible card.
     Silent,
 }
 
@@ -68,7 +68,11 @@ pub struct CardState {
     pub last_seq: u64,
     /// The durable text, assistant messages joined by a blank line.
     pub text: String,
-    pub thinking: String,
+    /// Rebuild progress from the live run, never from a stale persisted timer.
+    #[serde(skip)]
+    pub progress: Option<String>,
+    #[serde(skip)]
+    pub generating: bool,
     pub tools: Vec<Pill>,
     pub phase: Phase,
     /// The card entity of the current page.
@@ -103,7 +107,8 @@ impl CardState {
             run_id: run_id.to_owned(),
             last_seq: 0,
             text: String::new(),
-            thinking: String::new(),
+            progress: None,
+            generating: false,
             tools: Vec::new(),
             phase: Phase::Streaming,
             card_id: None,
@@ -131,22 +136,48 @@ impl CardState {
     pub fn is_blank(&self) -> bool {
         self.text.is_empty()
             && self.tail.is_empty()
-            && self.thinking.is_empty()
+            && self.progress.is_none()
             && self.tools.is_empty()
     }
 
     /// Streamed text arrives before its durable event.
     pub fn push_live_text(&mut self, text: &str) {
         if self.phase == Phase::Streaming {
+            self.generating = false;
             self.tail.push_str(text);
             self.dirty = true;
         }
     }
 
-    pub fn push_live_thinking(&mut self, text: &str) {
-        if self.phase == Phase::Streaming {
-            self.thinking.push_str(text);
-            trim_to_last_chars(&mut self.thinking, THINKING_CHARS);
+    pub fn update_progress(&mut self, status: RunStatus, elapsed_ms: i64) {
+        if self.phase != Phase::Streaming {
+            return;
+        }
+        let label = match status {
+            RunStatus::Queued => "排队中",
+            RunStatus::Dispatched => "已派发，等待 Worker 接收",
+            RunStatus::Running if self.tools.iter().any(|t| t.state == ToolState::Running) => {
+                "正在使用工具"
+            }
+            RunStatus::Running if self.generating => "思考中",
+            RunStatus::Running if !self.tail.is_empty() => "正在回复",
+            RunStatus::Running => "正在处理",
+            _ => return,
+        };
+        // A slow run should look live without spending the platform budget on a stopwatch.
+        let seconds = elapsed_ms.max(0) / 1000;
+        let bucket = if seconds < 60 {
+            seconds / 10 * 10
+        } else {
+            seconds / 30 * 30
+        };
+        let progress = if bucket > 0 {
+            format!("{label} · {bucket} 秒")
+        } else {
+            format!("{label}…")
+        };
+        if self.progress.as_ref() != Some(&progress) {
+            self.progress = Some(progress);
             self.dirty = true;
         }
     }
@@ -169,11 +200,14 @@ impl CardState {
                 }
                 self.text.push_str(field("content").unwrap_or_default());
             }
-            "tool_call" => self.tools.push(Pill {
-                call_id: field("toolCallId").unwrap_or_default().to_owned(),
-                name: field("toolName").unwrap_or_default().to_owned(),
-                state: ToolState::Running,
-            }),
+            "tool_call" => {
+                self.generating = false;
+                self.tools.push(Pill {
+                    call_id: field("toolCallId").unwrap_or_default().to_owned(),
+                    name: field("toolName").unwrap_or_default().to_owned(),
+                    state: ToolState::Running,
+                });
+            }
             "tool_result" => {
                 let failed = event.get("isError").and_then(Value::as_bool) == Some(true);
                 let call_id = field("toolCallId").unwrap_or_default();
@@ -215,7 +249,17 @@ impl CardState {
             }
             "run_merged" | "run_dropped" => {
                 self.tail.clear();
-                self.phase = Phase::Silent;
+                if self.card_id.is_some() {
+                    self.phase = Phase::Completed;
+                    self.text = if field("type") == Some("run_merged") {
+                        "已合并到当前执行。"
+                    } else {
+                        "本次执行已取消。"
+                    }
+                    .into();
+                } else {
+                    self.phase = Phase::Silent;
+                }
             }
             _ => return,
         }
@@ -300,17 +344,6 @@ fn model_failure_text(error: &str) -> &'static str {
 fn has_status(text: &str, accepts: impl Fn(u32) -> bool) -> bool {
     text.split(|c: char| !c.is_ascii_digit())
         .any(|run| run.len() == 3 && run.parse().is_ok_and(&accepts))
-}
-
-fn trim_to_last_chars(text: &mut String, keep: usize) {
-    let count = text.chars().count();
-    if count > keep {
-        let cut = text
-            .char_indices()
-            .nth(count - keep)
-            .map_or(0, |(index, _)| index);
-        text.drain(..cut);
-    }
 }
 
 /// The card that spawns a thread: shown until the first run streams into it.
@@ -433,21 +466,12 @@ fn inside_fence(text: &str, position: usize) -> bool {
         == 1
 }
 
-/// The CardKit JSON of one page. Only the first page carries the thinking panel and tool pills.
+/// The CardKit JSON of one page. Only the first page carries tool pills.
 pub fn render(state: &CardState, page: &Page, phase: Phase) -> String {
     let streaming = phase == Phase::Streaming;
     let mut elements: Vec<Value> = Vec::new();
-    if !state.thinking.is_empty() && state.part == 0 {
-        elements.push(json!({
-            "tag": "collapsible_panel",
-            "expanded": false,
-            "header": { "title": {
-                "tag": "plain_text",
-                "content": if streaming { "💭 思考中" } else { "思考过程" },
-            }},
-            "border": { "color": "grey" },
-            "elements": [{ "tag": "markdown", "content": state.thinking }],
-        }));
+    if streaming && let Some(progress) = &state.progress {
+        elements.push(json!({"tag":"markdown","content":progress}));
     }
     if state.part == 0 && !state.tools.is_empty() {
         let shown = &state.tools[state.tools.len().saturating_sub(VISIBLE_TOOLS)..];
@@ -657,9 +681,9 @@ mod tests {
 
     #[test]
     fn a_rendered_page_stays_under_the_platform_limit() {
-        // Escapes (newlines, quotes) and a full thinking panel both eat into the card's bytes.
+        // Escapes (newlines, quotes) and progress both eat into the card's bytes.
         let mut state = CardState::new("r1");
-        state.thinking = "思".repeat(THINKING_CHARS);
+        state.update_progress(RunStatus::Running, 30_000);
         let text: String = (0..3000)
             .map(|n| format!("line {n}: \"quoted\"\n"))
             .collect();
@@ -715,9 +739,39 @@ mod tests {
     }
 
     #[test]
-    fn thinking_keeps_only_its_last_characters() {
-        let mut state = CardState::new("r1");
-        state.push_live_thinking(&"思".repeat(THINKING_CHARS + 10));
-        assert_eq!(state.thinking.chars().count(), THINKING_CHARS);
+    fn progress_precedes_output_is_throttled_and_clears_on_stop() {
+        let mut card = CardState::new("r1");
+        card.update_progress(RunStatus::Queued, 2000);
+        let page = page_of("", 0, 0);
+        let first = render(&card, &page, Phase::Streaming);
+        assert!(first.contains("排队中") && first.contains("abort_run"));
+        card.update_progress(RunStatus::Dispatched, 3000);
+        assert!(render(&card, &page, Phase::Streaming).contains("已派发"));
+        card.generating = true;
+        card.update_progress(RunStatus::Running, 10_100);
+        card.dirty = false;
+        card.update_progress(RunStatus::Running, 19_900);
+        assert!(!card.dirty);
+        assert!(render(&card, &page, Phase::Streaming).contains("思考中 · 10 秒"));
+        card.apply(
+            1,
+            &json!({"type":"tool_call","toolCallId":"one","toolName":"read"}),
+        );
+        card.update_progress(RunStatus::Running, 20_000);
+        assert!(render(&card, &page, Phase::Streaming).contains("正在使用工具"));
+        card.apply(2, &json!({"type":"run_failed","code":"aborted"}));
+        let end = render(&card, &page_of(&card.text, 0, 0), card.phase);
+        assert!(
+            end.contains("已停止") && !end.contains("abort_run") && !end.contains("正在使用工具")
+        );
+    }
+
+    #[test]
+    fn a_visible_queue_card_must_settle_even_when_dropped() {
+        let mut card = CardState::new("r1");
+        card.card_id = Some("card".into());
+        card.apply(1, &json!({"type":"run_dropped"}));
+        assert_eq!(card.phase, Phase::Completed);
+        assert!(!card.text.is_empty());
     }
 }

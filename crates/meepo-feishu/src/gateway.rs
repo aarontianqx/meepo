@@ -106,6 +106,18 @@ impl Gateway {
         let Some(msg) = normalize(event, &self.bot_open_id) else {
             return Ok(());
         };
+        if is_activation(event, &msg, &self.bot_open_id) {
+            let active = self
+                .store
+                .activate_group(&channel, &msg, self.clock.now_ms())
+                .await?;
+            let notice = if active {
+                "本群已启用。群成员可以 @我 提问，空间成员可检索本群收录的消息。"
+            } else {
+                "未能启用。请由已关联飞书身份的空间所有者或管理员发送 @机器人 /activate，或在后台绑定本群。"
+            };
+            return self.reply(&channel, &msg, "activate", notice).await;
+        }
         if self
             .store
             .message_processed(&channel.id, &msg.message_id)
@@ -113,6 +125,15 @@ impl Gateway {
         {
             return Ok(());
         }
+        let channel = if msg.chat_type == ChatType::Group {
+            let current = self.store.group_route(&channel.id).await?;
+            if current.app_id != channel.app_id {
+                return Ok(());
+            }
+            current
+        } else {
+            channel
+        };
         let routing = Routing {
             bot_open_id: &self.bot_open_id,
             space_id: &channel.space_id,
@@ -521,6 +542,14 @@ impl Gateway {
     }
 }
 
+fn is_activation(event: &MessageEvent, msg: &InboundMessage, bot: &str) -> bool {
+    event.message.message_type == "text"
+        && event.sender.as_ref().and_then(|s| s.sender_type.as_deref()) == Some("user")
+        && msg.chat_type == ChatType::Group
+        && msg.mentioned_open_ids.iter().any(|id| id == bot)
+        && msg.text == "/activate"
+}
+
 fn rejection_text(rejection: Rejection) -> String {
     match rejection {
         Rejection::NothingChosen => "请先选择一个选项或填写答案",
@@ -568,4 +597,34 @@ fn idempotency_key(channel_id: &str, message_id: &str, purpose: &str) -> String 
         hex.push_str(&format!("{byte:02x}"));
     }
     hex
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activation_only_accepts_an_exact_user_command_addressed_to_this_bot_in_a_group() {
+        let mut event: MessageEvent = serde_json::from_value(json!({
+            "sender":{"sender_type":"user","sender_id":{"open_id":"ou_user"}},
+            "message":{"chat_id":"oc_group","chat_type":"group","message_id":"om_request",
+            "message_type":"text","content":json!({"text":"@_user_1 /activate"}).to_string(),
+            "mentions":[{"key":"@_user_1","id":{"open_id":"ou_bot"}}]}
+        }))
+        .expect("message");
+        let mut msg = normalize(&event, "ou_bot").expect("user");
+        assert!(is_activation(&event, &msg, "ou_bot"));
+        assert!(!is_activation(&event, &msg, "ou_else"));
+        msg.chat_type = ChatType::P2p;
+        assert!(!is_activation(&event, &msg, "ou_bot"));
+        msg.chat_type = ChatType::Group;
+        msg.text = "/activate oc_other".into();
+        assert!(!is_activation(&event, &msg, "ou_bot"));
+        msg.text = "/activate".into();
+        event.message.message_type = "post".into();
+        assert!(!is_activation(&event, &msg, "ou_bot"));
+        event.message.message_type = "text".into();
+        event.sender = None;
+        assert!(!is_activation(&event, &msg, "ou_bot"));
+    }
 }

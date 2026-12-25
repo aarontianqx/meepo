@@ -79,6 +79,7 @@ pub struct ChatMessage {
 /// A run the card streamer should follow, with the session it belongs to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveRun {
+    pub user_initiated: bool,
     pub offer_share: bool,
     pub run: Run,
     pub session: Session,
@@ -134,6 +135,18 @@ pub enum ShareConfirmation {
 
 #[async_trait]
 pub trait ImStore: Send + Sync {
+    /// Read group admission from the registry even before the connection's next rescan.
+    async fn group_route(&self, channel: &str) -> Result<crate::Channel, DomainError>;
+
+    /// Consume a directed group command and authorize its sender in the same transaction
+    /// that adds this group. On retry only report whether it is still active for the manager.
+    async fn activate_group(
+        &self,
+        route: &crate::Channel,
+        message: &crate::InboundMessage,
+        now: i64,
+    ) -> Result<bool, DomainError>;
+
     async fn confirm_share(
         &self,
         channel: &str,

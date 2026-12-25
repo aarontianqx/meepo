@@ -50,7 +50,7 @@ pub use im::{
 };
 pub use im_send::ImSend;
 pub use limits::SlidingLimit;
-pub use link::{LiveBus, LiveDelta, LiveKind, WorkerLink};
+pub use link::{LiveBus, LiveDelta, WorkerLink};
 pub use media::{MediaRequest, MediaService};
 pub use memory::{MEMORY_MAX_ENTRIES, MemoryService, MemoryWindow, MemoryWriteInput, ReadWindow};
 pub use orchestration::{Orchestration, orchestration_tools};

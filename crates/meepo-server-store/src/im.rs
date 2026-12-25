@@ -21,6 +21,76 @@ use crate::store::SqliteStore;
 
 #[async_trait]
 impl ImStore for SqliteStore {
+    async fn group_route(
+        &self,
+        channel: &str,
+    ) -> Result<meepo_server_domain::Channel, DomainError> {
+        let channel = channel.to_owned();
+        self.read(move |db| crate::channel::load_channel(db, &channel))
+            .await
+    }
+
+    async fn activate_group(
+        &self,
+        route: &meepo_server_domain::Channel,
+        message: &meepo_server_domain::InboundMessage,
+        now: i64,
+    ) -> Result<bool, DomainError> {
+        if message.chat_type != meepo_server_domain::ChatType::Group
+            || message.chat_id.trim().is_empty()
+            || message.sender_open_id.is_empty()
+            || message.message_id.is_empty()
+        {
+            return Ok(false);
+        }
+        let (channel, app, space) = (
+            route.id.clone(),
+            route.app_id.clone(),
+            route.space_id.clone(),
+        );
+        let (chat, sender, id) = (
+            message.chat_id.clone(),
+            message.sender_open_id.clone(),
+            message.message_id.clone(),
+        );
+        self.write(move |db| {
+            let mut current = crate::channel::load_channel(db, &channel)?;
+            if current.app_id != app
+                || current.space_id != space
+                || !inbox::admissible(db, &channel, &id, now)?
+            {
+                return Ok(false);
+            }
+            let fresh = record_processed(db, &channel, &id, now)?;
+            let manager: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM im_people p JOIN space_members m
+                  ON m.space_id=?1 AND m.user_id=p.member
+                  WHERE p.channel_id=?2 AND p.sender=?3 AND p.link IS NOT NULL
+                    AND m.role IN ('owner','operator'))",
+                params![space, channel, sender],
+                |row| row.get(0),
+            )?;
+            if !manager || current.bound_chat_ids.contains(&chat) {
+                return Ok(manager);
+            }
+            // A delayed acknowledgement must never undo a later unbind.
+            if !fresh {
+                return Ok(false);
+            }
+            current.bound_chat_ids.push(chat);
+            db.execute(
+                "UPDATE channels SET bound_chat_ids=?2, updated_at=?3 WHERE id=?1",
+                params![
+                    channel,
+                    serde_json::to_string(&current.bound_chat_ids)?,
+                    now
+                ],
+            )?;
+            Ok(true)
+        })
+        .await
+    }
+
     async fn confirm_share(
         &self,
         channel: &str,
@@ -432,18 +502,22 @@ impl ImStore for SqliteStore {
         let channel_id = channel_id.to_owned();
         self.read(move |conn| {
             let mut statement = conn.prepare(&format!(
-                "SELECT {RUN_COLUMNS} FROM runs \
-                 WHERE session_id IN (SELECT id FROM sessions WHERE channel_id = ?1) \
+                "SELECT {RUN_COLUMNS}, EXISTS(SELECT 1 FROM session_events e
+                   WHERE e.run_id=runs.id AND e.type='user_message') AS user_initiated
+                 FROM runs WHERE session_id IN (SELECT id FROM sessions WHERE channel_id = ?1) \
                    AND delivery='pending' \
                  ORDER BY rowid"
             ))?;
             let runs = statement
-                .query_map(params![channel_id], run_from_row)?
-                .collect::<rusqlite::Result<Vec<Run>>>()?;
+                .query_map(params![channel_id], |row| {
+                    Ok((run_from_row(row)?, row.get("user_initiated")?))
+                })?
+                .collect::<rusqlite::Result<Vec<(Run, bool)>>>()?;
             runs.into_iter()
-                .map(|run| {
+                .map(|(run, user_initiated)| {
                     let session_id = run.session_id.clone().unwrap_or_default();
                     Ok(LiveRun {
+                        user_initiated,
                         offer_share: crate::retrieval::offer(conn, &run.id)?,
                         session: load_session(conn, &session_id)?,
                         run,

@@ -178,11 +178,11 @@ impl RunChannel {
     }
 
     /// Sends a streamed fragment on a best-effort basis.
-    pub fn delta(&self, text: String) {
+    pub fn delta(&self, channel: DeltaChannel) {
         if let Some(peer) = self.link.peer() {
             let params = RunDelta {
                 run_id: self.run_id.clone(),
-                channel: DeltaChannel::Text { text },
+                channel,
             };
             peer.notify::<Delta>(&params);
         }

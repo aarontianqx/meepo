@@ -405,6 +405,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             task_dir.display(),
             delivery.rule(),
         ),
+        run.context_window,
     );
     tools.insert("load_skill".into(), runtime.clone());
     tools.insert(
@@ -426,6 +427,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     agent.set_context(runtime.clone());
 
     let sink = ChannelSink {
+        generating: false,
         stats: runtime.stats.clone(),
         interactive: matches!(
             run.task,

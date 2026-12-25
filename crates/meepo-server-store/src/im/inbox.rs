@@ -159,8 +159,13 @@ pub(super) fn stop(
     let runs = stmt
         .query_map([session_id], run_from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // Only the held run or, with no holder, the oldest queued input owns the button.
     if let Some(expected) = expected_run
-        && !runs.iter().any(|r| r.id == expected && r.status.is_held())
+        && runs
+            .iter()
+            .find(|r| r.status.is_held())
+            .or_else(|| runs.first())
+            .is_none_or(|r| r.id != expected)
     {
         return Ok(None);
     }

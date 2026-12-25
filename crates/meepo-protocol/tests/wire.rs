@@ -314,12 +314,9 @@ mod golden {
         assert_wire(
             &RunDelta {
                 run_id: "r1".to_owned(),
-                channel: DeltaChannel::Tool {
-                    tool_call_id: "c1".to_owned(),
-                    partial: json!("..."),
-                },
+                channel: DeltaChannel::Generating,
             },
-            json!({"runId":"r1","channel":"tool","toolCallId":"c1","partial":"..."}),
+            json!({"runId":"r1","channel":"generating"}),
         );
     }
 }

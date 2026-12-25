@@ -55,8 +55,9 @@ export function ChatSettings(): React.JSX.Element {
       {channels.data && <QueryNotice query={channels} label='Channels' />}
       <div className='row'>
         <p className='muted' style={{ flex: 1, margin: 0 }}>
-          Everyone allowed on the bot can message it privately. To use it in a group, add the bot to
-          the group and list the group’s chat id here.
+          Add the bot to a trusted group, then enter its chat ID here. Owners and operators with a
+          linked Feishu identity can also mention the bot and send <code>/activate</code> in that
+          group. All group participants can then use the assistant and its tools.
         </p>
         {me.isAdmin ? (
           <Button icon='plus' onClick={() => setConnecting(true)}>

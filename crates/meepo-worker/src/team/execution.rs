@@ -281,8 +281,13 @@ impl Team {
             "read_instructions".into(),
             Arc::new(crate::prompt::Instructions(prepared.clone())),
         );
-        let runtime =
-            crate::prompt::Runtime::new(prepared, ctx.sources.clone(), ledger.clone(), system);
+        let runtime = crate::prompt::Runtime::new(
+            prepared,
+            ctx.sources.clone(),
+            ledger.clone(),
+            system,
+            ctx.window,
+        );
         tools.insert("load_skill".into(), runtime.clone());
         let (mut agent, steer) = match Agent::resume(
             ctx.model.clone(),

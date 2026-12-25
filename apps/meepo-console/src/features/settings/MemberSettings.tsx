@@ -103,7 +103,8 @@ export function MemberSettings(): React.JSX.Element {
             <p className='muted'>
               Members can search recorded messages across all current and future groups in this
               space, even groups they have not joined. Removing access cannot recall shared answers.
-              A new member has no console access.
+              A new member has no console access. Linking an owner or operator also allows that
+              identity to activate groups with this bot.
             </p>
           </div>
           {available.length ? (

@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures::stream::SplitSink;
 use futures::{SinkExt, StreamExt};
-use meepo_protocol::delta::{DeltaChannel, RunDelta};
+use meepo_protocol::delta::RunDelta;
 use meepo_protocol::error::ErrorReason;
 use meepo_protocol::handshake::{Empty, HelloParams, ReadyResult};
 use meepo_protocol::jsonrpc::{Frame, RpcError, encode_failure, encode_success};
@@ -19,7 +19,7 @@ use meepo_protocol::method::{
     Delta, EventsAppend, Heartbeat, Hello, Notification, PromptPrepare, Ready, Reconcile, Request,
     SessionCompaction, SessionSnapshot, ToolCall,
 };
-use meepo_server_domain::{LiveDelta, LiveKind, hash_token};
+use meepo_server_domain::{LiveDelta, hash_token};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -164,24 +164,18 @@ async fn handle_frame(state: &Arc<AppState>, socket: &mut Socket, text: &str) ->
     }
 }
 
-/// Passes a text delta of a run the worker holds on to the chat cards. Lossy and unauthenticated
-/// beyond the socket: the durable events that follow are the truth.
+/// Card delivery matches this authenticated worker to the run before applying a delta.
 fn forward_delta(state: &AppState, socket: &Socket, params: Value) {
-    if socket.connection.is_none() {
+    let Some(connection) = &socket.connection else {
         return;
-    }
+    };
     let Ok(delta) = Frame::decode_params::<RunDelta>(params) else {
         return;
     };
-    let (kind, text) = match delta.channel {
-        DeltaChannel::Text { text } => (LiveKind::Text, text),
-        DeltaChannel::Thinking { text } => (LiveKind::Thinking, text),
-        DeltaChannel::Tool { .. } => return,
-    };
     state.live.publish(LiveDelta {
+        worker_id: connection.worker_id.clone(),
         run_id: delta.run_id,
-        kind,
-        text,
+        channel: delta.channel,
     });
 }
 

@@ -16,19 +16,12 @@ pub trait WorkerLink: Send + Sync {
     fn online_workers(&self) -> Vec<String>;
 }
 
-/// What a streamed fragment is part of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LiveKind {
-    Text,
-    Thinking,
-}
-
-/// A fragment of a run's output that is not yet a durable event.
+/// A fragment of a run's output or a content-free activity signal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveDelta {
+    pub worker_id: String,
     pub run_id: String,
-    pub kind: LiveKind,
-    pub text: String,
+    pub channel: meepo_protocol::delta::DeltaChannel,
 }
 
 const LIVE_BACKLOG: usize = 1024;
