@@ -1,6 +1,7 @@
 //! The streaming card of one run: what it has shown so far, how run events change it, and how it
 //! renders as CardKit JSON.
 
+mod progress;
 use meepo_core::RunStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -10,7 +11,6 @@ use serde_json::{Value, json};
 const CARD_BYTES: usize = 26_000;
 /// A page always holds at least this much text, even with tool pills.
 const MIN_PAGE_BYTES: usize = 4_000;
-const VISIBLE_TOOLS: usize = 10;
 
 const NO_OUTPUT_TEXT: &str = "本次运行没有可显示的内容。";
 const PROCESSING_TEXT: &str = "正在处理，请稍候…";
@@ -39,6 +39,7 @@ pub enum ToolState {
 pub struct Pill {
     pub call_id: String,
     pub name: String,
+    pub purpose: String,
     pub state: ToolState,
 }
 
@@ -74,6 +75,7 @@ pub struct CardState {
     #[serde(skip)]
     pub generating: bool,
     pub tools: Vec<Pill>,
+    tasks: progress::Tasks,
     pub phase: Phase,
     /// The card entity of the current page.
     pub card_id: Option<String>,
@@ -84,7 +86,7 @@ pub struct CardState {
     pub sequence: u32,
     /// The page being shown, from 0.
     pub part: u32,
-    /// Byte offset in the text where the current page starts.
+    /// Byte offset in the displayed Markdown where the current page starts.
     pub offset: usize,
     /// The platform refused a page for its highlighted code; fences render without a language.
     #[serde(default)]
@@ -110,6 +112,7 @@ impl CardState {
             progress: None,
             generating: false,
             tools: Vec::new(),
+            tasks: progress::Tasks::default(),
             phase: Phase::Streaming,
             card_id: None,
             replied: false,
@@ -125,11 +128,12 @@ impl CardState {
 
     /// The text the card shows: the durable text plus what streams after it.
     pub fn shown_text(&self) -> String {
-        match (self.text.is_empty(), self.tail.is_empty()) {
+        let raw = match (self.text.is_empty(), self.tail.is_empty()) {
             (_, true) => self.text.clone(),
             (true, false) => self.tail.clone(),
             (false, false) => format!("{}\n\n{}", self.text, self.tail),
-        }
+        };
+        chat_markdown(&raw)
     }
 
     /// Whether the run has nothing to show (yet).
@@ -156,11 +160,29 @@ impl CardState {
         let label = match status {
             RunStatus::Queued => "排队中",
             RunStatus::Dispatched => "已派发，等待 Worker 接收",
-            RunStatus::Running if self.tools.iter().any(|t| t.state == ToolState::Running) => {
+            RunStatus::Running if !self.tail.is_empty() => "正在回复",
+            RunStatus::Running
+                if self
+                    .tools
+                    .iter()
+                    .any(|t| t.state == ToolState::Running && t.name != "wait_agent") =>
+            {
                 "正在使用工具"
             }
+            RunStatus::Running
+                if self
+                    .tools
+                    .iter()
+                    .any(|t| t.state == ToolState::Running && t.name == "wait_agent")
+                    && self.tasks.active() =>
+            {
+                "等待子任务"
+            }
             RunStatus::Running if self.generating => "思考中",
-            RunStatus::Running if !self.tail.is_empty() => "正在回复",
+            RunStatus::Running if self.tasks.active() => "并行处理中",
+            RunStatus::Running if self.tools.last().is_some_and(|t| t.name == "wait_agent") => {
+                "整理结果"
+            }
             RunStatus::Running => "正在处理",
             _ => return,
         };
@@ -202,16 +224,26 @@ impl CardState {
             }
             "tool_call" => {
                 self.generating = false;
+                let name = field("toolName").unwrap_or_default();
                 self.tools.push(Pill {
+                    purpose: progress::purpose(name, event["args"]["activity"].as_str()).into(),
                     call_id: field("toolCallId").unwrap_or_default().to_owned(),
-                    name: field("toolName").unwrap_or_default().to_owned(),
+                    name: name.into(),
                     state: ToolState::Running,
                 });
+            }
+            "subagent" => {
+                if !self.tasks.apply(&event["progress"]) {
+                    return;
+                }
             }
             "tool_result" => {
                 let failed = event.get("isError").and_then(Value::as_bool) == Some(true);
                 let call_id = field("toolCallId").unwrap_or_default();
                 if let Some(pill) = self.tools.iter_mut().find(|pill| pill.call_id == call_id) {
+                    if pill.name == "spawn_agent" && !failed {
+                        self.tasks.label(&event["result"], &pill.purpose);
+                    }
                     pill.state = if failed {
                         ToolState::Failed
                     } else {
@@ -346,6 +378,36 @@ fn has_status(text: &str, accepts: impl Fn(u32) -> bool) -> bool {
         .any(|run| run.len() == 3 && run.parse().is_ok_and(&accepts))
 }
 
+// Format headings before pagination so escaping and extra emphasis marks count toward the
+// card budget. Keep the canonical message, links, lists and fenced source as delivered.
+fn chat_markdown(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut fenced = false;
+    for line in raw.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        if !fenced {
+            let stripped = line.trim_start_matches('#');
+            if (1..=6).contains(&(line.len() - stripped.len()))
+                && let Some(title) = stripped.strip_prefix(' ')
+                && !title.trim().is_empty()
+                && !title.contains("**")
+            {
+                out.push_str("**");
+                out.push_str(title.trim_end_matches('\n'));
+                out.push_str("**");
+                if title.ends_with('\n') {
+                    out.push('\n');
+                }
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 /// The card that spawns a thread: shown until the first run streams into it.
 pub fn processing_card() -> String {
     json!({
@@ -466,27 +528,21 @@ fn inside_fence(text: &str, position: usize) -> bool {
         == 1
 }
 
-/// The CardKit JSON of one page. Only the first page carries tool pills.
+/// Only the current streaming page carries progress and Stop.
 pub fn render(state: &CardState, page: &Page, phase: Phase) -> String {
     let streaming = phase == Phase::Streaming;
     let mut elements: Vec<Value> = Vec::new();
     if streaming && let Some(progress) = &state.progress {
         elements.push(json!({"tag":"markdown","content":progress}));
     }
-    if state.part == 0 && !state.tools.is_empty() {
-        let shown = &state.tools[state.tools.len().saturating_sub(VISIBLE_TOOLS)..];
-        let pills: Vec<String> = shown
-            .iter()
-            .map(|pill| {
-                let mark = match pill.state {
-                    ToolState::Running => "⏳",
-                    ToolState::Failed => "⚠️",
-                    ToolState::Completed => "✓",
-                };
-                format!("{mark} `{}`", pill.name)
-            })
-            .collect();
-        elements.push(json!({ "tag": "markdown", "content": pills.join(" · ") }));
+    if streaming {
+        if let Some(panel) = state.tasks.panel() {
+            elements.push(json!({"tag":"markdown","content":panel}));
+        }
+        let lines = progress::tool_lines(&state.tools);
+        if !lines.is_empty() {
+            elements.push(json!({"tag":"markdown","content":lines.join("\n")}));
+        }
     }
     if !page.content.is_empty() {
         let content = if state.plain_code {
@@ -773,5 +829,82 @@ mod tests {
         card.apply(1, &json!({"type":"run_dropped"}));
         assert_eq!(card.phase, Phase::Completed);
         assert!(!card.text.is_empty());
+    }
+
+    #[test]
+    fn progress_groups_safe_labels_and_replays_child_outcomes() {
+        assert_eq!(progress::purpose("bash", Some("private-link")), "执行命令");
+        assert_eq!(progress::purpose("spawn_agent", None), "子任务");
+        let schema = meepo_protocol::tool::Activity::parameter();
+        let choices = schema
+            .get("enum")
+            .and_then(Value::as_array)
+            .expect("activity choices");
+        assert!(choices.iter().any(|v| v == "inspect_changes"));
+        for choice in choices {
+            assert_eq!(
+                progress::purpose("bash", choice.as_str()) == "执行命令",
+                choice == "other"
+            );
+        }
+        let mut c = CardState::new("run");
+        for seq in 1..=4 {
+            let id = seq.to_string();
+            c.apply(seq*2,&json!({"type":"tool_call","toolCallId":id,"toolName":"bash","args":{"command":"private-command","activity":"inspect_changes","description":"[private-link](secret)"}}));
+            c.apply(seq*2+1,&json!({"type":"tool_result","toolCallId":id,"isError":false,"result":"private-result"}));
+        }
+        c.apply(10,&json!({"type":"tool_call","toolCallId":"s","toolName":"spawn_agent","args":{"activity":"inspect_database","task":"private-task"}}));
+        c.apply(
+            11,
+            &json!({"type":"subagent","progress":{"agentId":"a","state":"running"}}),
+        );
+        c.apply(12,&json!({"type":"tool_result","toolCallId":"s","isError":false,"result":json!({"agentId":"a"}).to_string()}));
+        c.apply(
+            13,
+            &json!({"type":"tool_call","toolCallId":"w","toolName":"wait_agent"}),
+        );
+        c.update_progress(RunStatus::Running, 30100);
+        let page = page_of("", 0, 0);
+        let running = render(&c, &page, Phase::Streaming);
+        assert!(running.contains("等待子任务") && running.contains("已返回 · 核对变更 × 4"));
+        assert!(running.contains("核对数据库逻辑") && running.contains("0/1"));
+        for s in ["private", "secret", "wait_agent", "spawn_agent", "bash"] {
+            assert!(!running.contains(s));
+        }
+        let mut c: CardState =
+            serde_json::from_value(serde_json::to_value(c).expect("save")).expect("load");
+        c.dirty = false;
+        c.apply(
+            14,
+            &json!({"type":"subagent","progress":{"agentId":"a","state":"usage"}}),
+        );
+        assert!(!c.dirty);
+        c.apply(15,&json!({"type":"subagent","progress":{"agentId":"a","state":"completed","outcome":"blocked"}}));
+        c.update_progress(RunStatus::Running, 31000);
+        let blocked = render(&c, &page, Phase::Streaming);
+        assert!(
+            blocked.contains("受阻") && blocked.contains("1/1") && blocked.contains("整理结果")
+        );
+        c.apply(
+            16,
+            &json!({"type":"run_completed","resultSummary":"answer"}),
+        );
+        let done = render(&c, &page_of(&c.text, 0, 0), c.phase);
+        assert!(done.contains("answer"));
+        for s in ["受阻", "子任务", "核对", "abort_run"] {
+            assert!(!done.contains(s));
+        }
+    }
+
+    #[test]
+    fn format_headings_without_changing_fences_links_or_the_transcript() {
+        let mut card = CardState::new("run");
+        let raw = "## Summary\n\n[link](https://example.org)\n```sh\n# keep\n```\n### Detail";
+        card.text = raw.into();
+        assert_eq!(
+            card.shown_text(),
+            "**Summary**\n\n[link](https://example.org)\n```sh\n# keep\n```\n**Detail**"
+        );
+        assert_eq!(card.text, raw);
     }
 }

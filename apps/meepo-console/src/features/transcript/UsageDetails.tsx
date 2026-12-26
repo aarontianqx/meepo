@@ -51,7 +51,9 @@ export function UsageDetails({ events: records }: { events: RunActivity[] }): Re
           <details className='child-run' key={execution}>
             <summary>
               <b>{last.profile}</b> · {last.agentId.slice(0, 8)} · #{last.instructionSeq} ·{' '}
-              {last.state} · {cost ? compactNumber(cost) + ' tokens' : 'Usage unknown'}
+              {last.state}
+              {last.outcome && last.outcome !== 'unknown' ? ' (' + last.outcome + ')' : ''} ·{' '}
+              {cost ? compactNumber(cost) + ' tokens' : 'Usage unknown'}
             </summary>
             <div className='run-stats'>
               Queued {duration(last.queueMs)} · Execution {duration(last.elapsedMs)} ·{' '}

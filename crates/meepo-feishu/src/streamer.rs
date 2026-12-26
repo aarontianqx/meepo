@@ -336,9 +336,7 @@ impl Streamer {
             }
         }
         let shown = match card.shown_text() {
-            // Tool pills (and the stop button of a running card) are content on their own.
-            text if text.is_empty() && (!ending || !card.tools.is_empty()) => text,
-            text if text.is_empty() => no_output_text().to_owned(),
+            text if text.is_empty() && ending => no_output_text().to_owned(),
             text => text,
         };
         let mut offset = card.offset.min(shown.len());

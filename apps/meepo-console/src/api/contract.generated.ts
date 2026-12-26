@@ -4,6 +4,10 @@
  */
 export type Activity = 'model' | 'summary' | 'summary_request' | 'rebuild' | 'retry' | 'repeating';
 export type ChannelKind = 'feishu';
+/**
+ * A child's explicit assessment is distinct from successful execution.
+ */
+export type ChildOutcome = 'done' | 'partial' | 'blocked' | 'unknown';
 export type WorkerPhase = 'dispatched' | 'running' | 'recovering';
 export type MaintenanceAction = 'pause' | 'resume' | 'cancel' | 'cancel_all';
 export type PauseScope = 'owner' | 'admin' | 'space';
@@ -178,7 +182,7 @@ export interface ChannelPatch {
   type?: ChannelKind | null;
 }
 /**
- * Correlation and accounting only. Child contents stay in local journals.
+ * Correlation and accounting only. Child contents stay on the Worker.
  */
 export interface ChildActivity {
   activity: Activity | null;
@@ -188,6 +192,7 @@ export interface ChildActivity {
   executionId: string;
   instructionSeq: number;
   measurement: Measurement | null;
+  outcome?: ChildOutcome | null;
   profile: string;
   queueMs: number;
   state: string;

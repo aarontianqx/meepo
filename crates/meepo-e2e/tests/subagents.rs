@@ -293,3 +293,129 @@ async fn polling_and_conflicting_operations_do_not_cancel_or_deliver() {
     );
     worker.stop().await;
 }
+
+#[derive(Clone, Default)]
+struct Reports(Arc<Mutex<Script>>);
+impl ModelProvider for Reports {
+    fn client(&self, _: &ModelConfig) -> Result<Arc<dyn ModelClient>, String> {
+        Ok(Arc::new(self.clone()))
+    }
+}
+impl ModelClient for Reports {
+    fn stream(&self, req: ModelRequest) -> mpsc::Receiver<ModelEvent> {
+        let mut s = self.0.lock().unwrap();
+        let has = |name: &str| req.tools.iter().any(|t| t.name == name);
+        let answer = if !has("spawn_agent") {
+            assert!(has("bash") && has("read") && !has("edit") && !has("write"));
+            s.child += 1;
+            if s.child == 1 {
+                assert!(!has("fetch_url") && !has("web_search"));
+                text(&format!(
+                    "OUTCOME partial\n{}private-end",
+                    "文".repeat(9000)
+                ))
+            } else {
+                assert!(has("fetch_url"));
+                text("OUTCOME blocked\nprivate-limitation")
+            }
+        } else {
+            s.step += 1;
+            match s.step {
+                1 => call(
+                    "explore",
+                    "spawn_agent",
+                    json!({"profile":"explore","task":"read changes"}),
+                ),
+                2 => {
+                    let receipt = last(&req);
+                    assert_eq!(receipt["web"], "off");
+                    s.agent = receipt["agentId"].clone();
+                    call(
+                        "wait",
+                        "wait_agent",
+                        json!({"targets":[{"agentId":s.agent,"targetSeq":1}]}),
+                    )
+                }
+                3 => {
+                    let result = &last(&req)["items"][0]["result"];
+                    assert_eq!(result["outcome"], "partial");
+                    assert_eq!(result["nextOffset"], 24576);
+                    assert_eq!(result["totalBytes"], 27011);
+                    call("close", "close_agent", json!({"agentId":s.agent}))
+                }
+                4 => call(
+                    "more",
+                    "wait_agent",
+                    json!({"targets":[{"agentId":s.agent,"targetSeq":1,"offset":24576}]}),
+                ),
+                5 => {
+                    let item = &last(&req)["items"][0];
+                    assert_eq!(item["state"], "closed");
+                    assert_eq!(item["result"]["truncated"], false);
+                    assert!(
+                        item["result"]["summary"]
+                            .as_str()
+                            .unwrap()
+                            .ends_with("private-end")
+                    );
+                    call(
+                        "plan",
+                        "spawn_agent",
+                        json!({"profile":"plan","web":"inherit","task":"plan"}),
+                    )
+                }
+                6 => call(
+                    "wait2",
+                    "wait_agent",
+                    json!({"targets":[{"agentId":last(&req)["agentId"],"targetSeq":1}]}),
+                ),
+                7 => {
+                    assert_eq!(last(&req)["items"][0]["result"]["outcome"], "blocked");
+                    text("reports collected")
+                }
+                _ => panic!(),
+            }
+        };
+        let (tx, rx) = mpsc::channel(1);
+        tx.try_send(ModelEvent::Done {
+            message: Message::Assistant {
+                parts: vec![answer],
+                origin: "test".into(),
+            },
+            usage: Usage::default(),
+            stop: Stop::End,
+        })
+        .unwrap();
+        rx
+    }
+}
+
+#[tokio::test]
+async fn restricted_roles_and_private_report_continuations_survive_close() {
+    let stack = Stack::start().await;
+    let space = stack.space().await;
+    let worker = TestWorker::start(
+        format!("ws://{}", stack.addr()),
+        &space.token,
+        Arc::new(Reports::default()),
+    );
+    worker.connected().await;
+    let run = stack.console.send(&space.session_id, "get reports").await;
+    stack.console.wait_for_status(&run, "completed").await;
+    let events = stack.console.events(&run).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| e["event"]["progress"]["outcome"] == "partial")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e["event"]["progress"]["outcome"] == "blocked")
+    );
+    let durable = serde_json::to_string(&events).unwrap();
+    for private in ["private-end", "private-limitation", "文文文"] {
+        assert!(!durable.contains(private));
+    }
+    worker.stop().await;
+}

@@ -49,7 +49,18 @@ pub struct Measurement {
     pub elapsed_ms: u64,
 }
 
-/// Correlation and accounting only. Child contents stay in local journals.
+/// A child's explicit assessment is distinct from successful execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChildOutcome {
+    Done,
+    Partial,
+    Blocked,
+    #[default]
+    Unknown,
+}
+
+/// Correlation and accounting only. Child contents stay on the Worker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ChildActivity {
@@ -57,6 +68,8 @@ pub struct ChildActivity {
     pub execution_id: String,
     pub profile: String,
     pub instruction_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<ChildOutcome>,
     pub state: String,
     pub queue_ms: u64,
     pub elapsed_ms: u64,

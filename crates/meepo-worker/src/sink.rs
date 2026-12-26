@@ -118,7 +118,23 @@ pub(crate) fn canonical(event: AgentEvent) -> Vec<CanonicalEvent> {
             ..
         } => vec![CanonicalEvent::ToolResult {
             tool_call_id: call,
-            result: Value::String(joined_text(&parts)),
+            result: {
+                // The local model sees the original payload (including parseable JSON).
+                // Only the canonical transcript needs a placeholder for private content.
+                let text = joined_text(&parts);
+                if text.is_empty() && parts.iter().any(|p| matches!(p, Part::Local { .. })) {
+                    Value::String(
+                        if is_error {
+                            "Local resource unavailable."
+                        } else {
+                            "Local content loaded."
+                        }
+                        .into(),
+                    )
+                } else {
+                    Value::String(text)
+                }
+            },
             is_error,
         }],
         AgentEvent::Measured {

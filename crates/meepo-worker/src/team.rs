@@ -1,4 +1,5 @@
 //! A session's local collaborators. Only executions live in a run. Idle history stays on disk.
+mod answers;
 mod execution;
 mod operations;
 
@@ -11,7 +12,7 @@ use meepo_agent::{
     Agent, AgentEvent, EventSink, ModelClient, ModelEvent, ModelRequest, Outcome, Pool, Tool,
     ToolOutput, ToolSpec, Usage,
 };
-use meepo_protocol::events::{CanonicalEvent, ChildActivity};
+use meepo_protocol::events::{CanonicalEvent, ChildActivity, ChildOutcome};
 use meepo_tools::{InstructionLedger, InstructionLimits, SharedFiles, Workspace};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -75,10 +76,20 @@ enum Profile {
     Explore,
     Plan,
 }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Web {
+    #[default]
+    Off,
+    Inherit,
+}
 impl Profile {
-    fn permits(self, name: &str) -> bool {
-        self == Self::General
-            || (self == Self::Explore && matches!(name, "web_search" | "fetch_url"))
+    fn permits(self, name: &str, web: Web) -> bool {
+        if matches!(name, "web_search" | "fetch_url") {
+            web == Web::Inherit
+        } else {
+            self == Self::General
+        }
     }
     fn name(self) -> &'static str {
         match self {
@@ -89,17 +100,12 @@ impl Profile {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
-struct Answer {
-    through: u64,
-    status: String,
-    summary: String,
-    truncated: bool,
-}
+use answers::Answer;
 #[derive(Serialize, Deserialize)]
 struct Record {
     id: String,
     profile: Profile,
+    web: Web,
     goal: String,
     scope: String,
     accepted: u64,
@@ -109,18 +115,6 @@ struct Record {
 impl Record {
     fn through(&self) -> u64 {
         self.answers.last().map_or(0, |a| a.through)
-    }
-    fn finish(&mut self, through: u64, status: &str, text: &str) {
-        if through <= self.through() {
-            return;
-        }
-        let summary = clip(text, 6144);
-        self.answers.push(Answer {
-            through,
-            status: status.into(),
-            truncated: summary.len() < text.len(),
-            summary,
-        });
     }
     fn save(&self, root: &Path) -> Result<()> {
         let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
@@ -205,6 +199,7 @@ impl Team {
                 let data = Record {
                     id: id.into(),
                     profile: Profile::General,
+                    web: Web::Off,
                     goal: String::new(),
                     scope: String::new(),
                     accepted: 0,
@@ -223,6 +218,7 @@ impl Team {
             };
             if !data.closed && data.through() < data.accepted {
                 data.finish(
+                    &ctx.root,
                     data.accepted,
                     "interrupted",
                     "Previous execution interrupted. Verify any effects before continuing.",
@@ -247,19 +243,19 @@ impl Team {
             spent: Mutex::default(),
         }))
     }
-    fn scope(&self, profile: Profile) -> String {
-        let mut web: Vec<_> = self
+    fn scope(&self, profile: Profile, web: Web) -> String {
+        let mut tools: Vec<_> = self
             .ctx
             .inherited
             .values()
-            .filter(|t| profile.permits(&t.spec().name))
+            .filter(|t| profile.permits(&t.spec().name, web))
             .map(|t| format!("{:?}", t.spec()))
             .collect();
-        web.sort();
+        tools.sort();
         format!(
             "{:x}",
             Sha256::digest(format!(
-                "{}:{profile:?}:{web:?}:{}",
+                "{}:{profile:?}:{web:?}:{tools:?}:{}",
                 self.ctx.model.identity(),
                 self.ctx.image_input
             ))

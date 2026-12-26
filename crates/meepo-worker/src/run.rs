@@ -552,7 +552,7 @@ fn tools(
     }
     let workspace = Workspace::new(task_dir.to_path_buf());
     let local = if env.child_pool.is_some() && matches!(run.task, Task::Session { .. }) {
-        files.tools(&workspace, command_env, ledger, run.image_input, false)
+        files.tools(&workspace, command_env, ledger, run.image_input)
     } else {
         local_tools(&workspace, command_env, ledger, run.image_input)
     };

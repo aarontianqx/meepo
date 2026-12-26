@@ -13,6 +13,8 @@ struct Operation {
 struct Target {
     agent_id: String,
     target_seq: u64,
+    #[serde(default)]
+    offset: usize,
 }
 
 fn validate_targets(targets: &[Target]) -> Result<()> {
@@ -22,6 +24,7 @@ fn validate_targets(targets: &[Target]) -> Result<()> {
     let mut seen = BTreeSet::new();
     for t in targets {
         if t.agent_id.trim().is_empty()
+            || t.agent_id.len() > 64
             || t.target_seq == 0
             || !seen.insert((&t.agent_id, t.target_seq))
         {
@@ -44,9 +47,9 @@ impl Tool for Operation {
         let string = json!({"type":"string","minLength":1});
         let (description, props, required) = match self.name {
             "spawn_agent" => (
-                "Delegate a substantial independent objective asynchronously. Prefer direct tools for small lookups unless delegation was requested. general can write and run commands in YOUR shared directory. Assign non-overlapping files. explore reviews read-only, plan designs read-only. Provide all necessary context. Wait for results before answering.",
-                json!({"task":string,"profile":{"type":"string","enum":["general","explore","plan"]}}),
-                vec!["task"],
+                "Delegate a substantial independent objective asynchronously. Prefer direct tools for small lookups unless delegation was requested. Children share your starting directory and can read assigned absolute paths elsewhere. general can write and run commands. Assign non-overlapping files. explore investigates, plan designs. Both use Bash for read-only inspection including git diff, without edits or tests. Provide paths, base/head and context. Web defaults off. Enable inherit only for necessary public research. Wait and verify outcomes before answering. Preserve source URLs, substitutions and verification gaps in your reply.",
+                json!({"task":string,"activity":meepo_protocol::tool::Activity::parameter(),"web":{"type":"string","enum":["off","inherit"],"default":"off"},"profile":{"type":"string","enum":["general","explore","plan"]}}),
+                vec!["task", "activity"],
             ),
             "send_message" => (
                 "Give an active or idle agent another instruction. Wait for the new targetSeq, never rely on an older answer.",
@@ -59,13 +62,13 @@ impl Tool for Operation {
                 vec![],
             ),
             "wait_agent" => (
-                "Wait for specific instruction sequences. Default all, 60 seconds. Timeout leaves work running. Do not send or close the same agent in this step.",
+                "Wait for specific instruction sequences. Default all, 60 seconds. Timeout leaves work running. Check outcome and summary. For truncated reports repeat the same target with offset=nextOffset until absent, including after close. Never inspect journals. Do not send or close the same agent in this step.",
                 json!({
                     "targets": {
                         "type":"array", "minItems":1, "maxItems":32, "uniqueItems":true,
                         "items":{
                             "type":"object",
-                            "properties":{"agentId":string,"targetSeq":{"type":"integer","minimum":1}},
+                            "properties":{"agentId":string,"targetSeq":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0}},
                             "required":["agentId","targetSeq"], "additionalProperties":false
                         }
                     },
@@ -115,6 +118,7 @@ impl Tool for Operation {
         };
         match result {
             Ok(value) => ToolOutput {
+                public_bytes: matches!(self.name, "wait_agent" | "list_agents").then_some(0),
                 text: value.to_string(),
                 ..Default::default()
             },
@@ -149,11 +153,14 @@ impl Team {
                     args.get("profile").cloned().unwrap_or(json!("general")),
                 )
                 .map_err(|_| "Unknown profile")?;
-                self.submit(None, profile, required(&args, "task")?)
+                let web = serde_json::from_value(args.get("web").cloned().unwrap_or(json!("off")))
+                    .map_err(|_| "Unknown web policy")?;
+                self.submit(None, profile, web, required(&args, "task")?)
             }
             "send_message" => self.submit(
                 Some(required(&args, "agentId")?),
                 Profile::General,
+                Web::Off,
                 required(&args, "message")?,
             ),
             "close_agent" => self.close(required(&args, "agentId")?).await,
@@ -189,15 +196,19 @@ impl Team {
                     .iter()
                     .take(10)
                     .map(|s| {
-                        if s.error.is_some() || s.data.scope != self.scope(s.data.profile) {
+                        if s.error.is_some()
+                            || s.data.scope != self.scope(s.data.profile, s.data.web)
+                        {
                             return json!({"agentId":s.data.id,"state":"unavailable"});
                         }
-                        let mut item = view(s, s.data.accepted);
+                        let mut item = preview(s, s.data.accepted);
                         item["task"] = json!(clip(&s.data.goal, 256));
                         item
                     })
                     .collect();
-                Ok(bounded(json!({"items":items,"hasMore":entries.len()>10})))
+                Ok(answers::bounded(
+                    json!({"items":items,"hasMore":entries.len()>10}),
+                ))
             }
             _ => Err("Unknown operation".into()),
         }
@@ -206,6 +217,7 @@ impl Team {
         self: &Arc<Self>,
         existing: Option<&str>,
         profile: Profile,
+        web: Web,
         message: &str,
     ) -> Result<Value> {
         let mut slots = self.lock();
@@ -216,7 +228,7 @@ impl Team {
             let slot = slots.get(&id).ok_or("Unknown agent in this session")?;
             if slot.data.closed
                 || slot.error.is_some()
-                || slot.data.scope != self.scope(slot.data.profile)
+                || slot.data.scope != self.scope(slot.data.profile, slot.data.web)
             {
                 return Err(
                     "Agent closed, unavailable or incompatible with current model or permissions"
@@ -246,8 +258,9 @@ impl Team {
             data: Record {
                 id: id.clone(),
                 profile,
+                web,
                 goal: clip(message, 1024),
-                scope: self.scope(profile),
+                scope: self.scope(profile, web),
                 accepted: 0,
                 answers: vec![],
                 closed: false,
@@ -283,40 +296,68 @@ impl Team {
                 team.execute(agent, waiting).await;
             });
         }
-        Ok(json!({"agentId":id,"targetSeq":seq,"profile":slot.data.profile,"state":slot.state()}))
+        Ok(
+            json!({"agentId":id,"targetSeq":seq,"profile":slot.data.profile,"web":slot.data.web,"state":slot.state()}),
+        )
     }
     async fn wait(&self, targets: Vec<Target>, any: bool, timeout: u64) -> Result<Value> {
         let end = Instant::now() + Duration::from_secs(timeout);
         let mut changes = self.changed.subscribe();
         loop {
-            {
+            let snapshot = {
                 let slots = self.lock();
                 let mut done = 0;
                 let mut items = Vec::new();
                 for t in &targets {
                     let Some(s) = slots.get(&t.agent_id) else {
                         done += 1;
-                        items.push(json!({"agentId":clip(&t.agent_id,64),"targetSeq":t.target_seq,"state":"unknown"}));
+                        items.push((json!({"agentId":t.agent_id,"targetSeq":t.target_seq,"state":"unknown"}), None));
                         continue;
                     };
                     if s.error.is_some()
-                        || s.data.scope != self.scope(s.data.profile)
-                        || t.target_seq == 0
+                        || s.data.scope != self.scope(s.data.profile, s.data.web)
                         || t.target_seq > s.data.accepted
                     {
                         done += 1;
-                        items.push(json!({"agentId":s.data.id,"targetSeq":t.target_seq,"state":"unavailable"}));
+                        items.push((json!({"agentId":s.data.id,"targetSeq":t.target_seq,"state":"unavailable"}), None));
                         continue;
                     }
                     if s.data.through() >= t.target_seq || s.live.is_none() {
                         done += 1;
                     }
-                    items.push(view(s, t.target_seq));
+                    let answer = s
+                        .data
+                        .answers
+                        .iter()
+                        .find(|a| a.through >= t.target_seq)
+                        .cloned();
+                    items.push((identity(s, t.target_seq), answer));
                 }
                 let ready = if any { done > 0 } else { done == targets.len() };
-                if ready || Instant::now() >= end {
-                    return Ok(bounded(json!({"items":items,"waitTimedOut":!ready})));
-                }
+                (ready || Instant::now() >= end).then_some((ready, items))
+            };
+            if let Some((ready, items)) = snapshot {
+                // Reports cannot change once published. Do disk IO and serialization only
+                // once, outside the lock that accepts steers and publishes completions.
+                let root = self.ctx.root.clone();
+                return tokio::task::spawn_blocking(move || {
+                    let rows: Vec<_> = items
+                        .into_iter()
+                        .zip(targets)
+                        .map(|((mut item, answer), target)| {
+                            if let Some(answer) = answer {
+                                match answer.page(&root, &target.agent_id, target.offset) {
+                                    Ok(result) => item["result"] = result,
+                                    Err(message) => item["error"] = json!(message),
+                                }
+                            }
+                            item
+                        })
+                        .collect();
+                    answers::bounded(json!({"items":rows,"waitTimedOut":!ready}))
+                })
+                .await
+                .map_err(|_| "Could not read agent reports".to_owned());
             }
             let _ = tokio::time::timeout_at(end, changes.changed()).await;
         }
@@ -331,7 +372,6 @@ impl Team {
                     l.cancel.cancel()
                 } else {
                     slot.data.closed = true;
-                    slot.data.answers.clear();
                     slot.data.goal.clear();
                     slot.persist(&self.ctx.root)?;
                     return Ok(json!({"agentId":id,"state":"closed"}));
@@ -342,43 +382,17 @@ impl Team {
     }
 }
 
-fn view(slot: &Slot, seq: u64) -> Value {
+fn identity(slot: &Slot, seq: u64) -> Value {
     let d = &slot.data;
-    let mut item = json!({"agentId":d.id,"targetSeq":seq,"state":slot.state(),"profile":d.profile,"completedThrough":d.through()});
-    if let Some(a) = d.answers.iter().find(|a| a.through >= seq) {
-        item["result"] = json!(a);
-    }
-    item
+    json!({"agentId":d.id,"targetSeq":seq,"state":slot.state(),"profile":d.profile,"web":d.web,"completedThrough":d.through()})
 }
 
-fn bounded(mut value: Value) -> Value {
-    // Budget serialized bytes, including JSON escaping. Never remove a target's status.
-    for field in ["summary", "task"] {
-        while value.to_string().len() > 32768 {
-            let Some(items) = value["items"].as_array_mut() else {
-                break;
-            };
-            let Some(item) = items
-                .iter_mut()
-                .filter_map(|i| {
-                    if field == "summary" {
-                        i.get_mut("result")
-                    } else {
-                        Some(i)
-                    }
-                })
-                .filter(|i| i[field].as_str().is_some_and(|s| !s.is_empty()))
-                .max_by_key(|v| v[field].as_str().map_or(0, str::len))
-            else {
-                break;
-            };
-            if let Some(text) = item[field].as_str() {
-                item[field] = json!(clip(text, text.len() / 2));
-                item["truncated"] = json!(true);
-            }
-        }
+fn preview(slot: &Slot, seq: u64) -> Value {
+    let mut item = identity(slot, seq);
+    if let Some(a) = slot.data.answers.iter().find(|a| a.through >= seq) {
+        item["result"] = a.preview();
     }
-    value
+    item
 }
 
 #[cfg(test)]
@@ -389,6 +403,7 @@ mod tests {
         let target = |seq| Target {
             agent_id: "a".into(),
             target_seq: seq,
+            offset: 0,
         };
         assert!(validate_targets(&[target(1), target(2)]).is_ok());
         assert!(validate_targets(&[target(1), target(1)]).is_err());
@@ -396,23 +411,13 @@ mod tests {
     }
 
     #[test]
-    fn multi_wait_preserves_every_sequence_under_the_utf8_budget() {
-        let items:Vec<_>=(1..=32).map(|seq|json!({"targetSeq":seq,"state":"idle","result":{"status":"completed","summary":"界".repeat(2048)}})).collect();
-        let result = bounded(json!({"items":items}));
-        assert!(result.to_string().len() <= 32768);
-        for (i, item) in result["items"].as_array().unwrap().iter().enumerate() {
-            assert_eq!(item["targetSeq"], i + 1);
-            assert_eq!(item["result"]["status"], "completed");
-            assert!(item["result"]["truncated"].as_bool().unwrap_or(false));
-        }
-    }
-    #[test]
     fn sequence_barriers_do_not_consume_or_replace_earlier_outcomes() {
         let mut slot = Slot {
             data: Record {
                 id: "example".into(),
                 goal: "goal".into(),
                 profile: Profile::General,
+                web: Web::Off,
                 scope: "test".into(),
                 accepted: 3,
                 answers: vec![],
@@ -421,12 +426,15 @@ mod tests {
             live: None,
             error: None,
         };
-        slot.data.finish(1, "completed", "first");
-        assert!(view(&slot, 2)["result"].is_null());
-        slot.data.finish(2, "timeout", "verify effects");
-        slot.data.finish(3, "completed", "third");
-        assert_eq!(view(&slot, 1)["result"]["summary"], "first");
-        assert_eq!(view(&slot, 2)["result"]["status"], "timeout");
-        assert_eq!(view(&slot, 3)["result"]["summary"], "third");
+        slot.data
+            .finish(std::path::Path::new("."), 1, "completed", "first");
+        assert!(preview(&slot, 2)["result"].is_null());
+        slot.data
+            .finish(std::path::Path::new("."), 2, "timeout", "verify effects");
+        slot.data
+            .finish(std::path::Path::new("."), 3, "completed", "third");
+        assert_eq!(preview(&slot, 1)["result"]["summary"], "first");
+        assert_eq!(preview(&slot, 2)["result"]["status"], "timeout");
+        assert_eq!(preview(&slot, 3)["result"]["summary"], "third");
     }
 }

@@ -47,6 +47,7 @@ impl EventSink for &mut Reporter {
                 && slot.data.accepted > self.progress.instruction_seq
             {
                 slot.data.finish(
+                    &self.team.ctx.root,
                     self.progress.instruction_seq,
                     "completed",
                     &message.assistant_text(),
@@ -142,7 +143,7 @@ impl Team {
         }
         let deadline = now + CHILD_LIMIT;
         loop {
-            let (profile, input, tx, first) = {
+            let (profile, web, input, tx, first) = {
                 let mut slots = self.lock();
                 let Some(slot) = slots.get_mut(&id) else {
                     return;
@@ -157,9 +158,10 @@ impl Team {
                     let _ = tx.send(text.clone());
                 }
                 l.sender = Some(tx);
-                (slot.data.profile, input, rx, first)
+                (slot.data.profile, slot.data.web, input, rx, first)
             };
             p.instruction_seq = first;
+            p.outcome = None;
             let report = Reporter {
                 team: self.clone(),
                 progress: p.clone(),
@@ -170,7 +172,7 @@ impl Team {
                 (Err("cancelled".into()), first)
             } else {
                 bounded(
-                    self.turn(&id, profile, &input, tx, report),
+                    self.turn(&id, profile, web, &input, tx, report),
                     deadline,
                     &cancel,
                 )
@@ -182,7 +184,7 @@ impl Team {
                 Err(e) if e == "cancelled" => "cancelled",
                 _ => "failed",
             };
-            let finished = {
+            let (finished, terminal) = {
                 let mut slots = self.lock();
                 let Some(slot) = slots.get_mut(&id) else {
                     return;
@@ -192,8 +194,13 @@ impl Team {
                 } else {
                     slot.data.accepted
                 };
-                slot.data
-                    .finish(through, status, &outcome.unwrap_or_else(|e| e));
+                slot.data.finish(
+                    &self.ctx.root,
+                    through,
+                    status,
+                    &outcome.unwrap_or_else(|e| e),
+                );
+                p.outcome = slot.data.answers.last().map(|a| a.outcome);
                 p.instruction_seq = through;
                 if let Some(l) = &mut slot.live {
                     l.sender = None;
@@ -204,7 +211,13 @@ impl Team {
                 if finished {
                     slot.live = None
                 }
-                finished
+                let failed = !saved
+                    || slot
+                        .data
+                        .answers
+                        .last()
+                        .is_some_and(|a| a.status == "failed");
+                (finished, if failed { "failed" } else { status })
             };
             self.notify();
             if finished {
@@ -214,7 +227,7 @@ impl Team {
                     cancel,
                     start: now,
                 };
-                reporter.status(status).await;
+                reporter.status(terminal).await;
                 break;
             }
         }
@@ -224,6 +237,7 @@ impl Team {
         self: &Arc<Self>,
         id: &str,
         profile: Profile,
+        web: Web,
         input: &str,
         mut backlog: mpsc::UnboundedReceiver<String>,
         mut report: Reporter,
@@ -236,11 +250,7 @@ impl Team {
         }
         let ctx = &self.ctx;
         let readonly = profile != Profile::General;
-        let ledger = if readonly {
-            InstructionLedger::confined(ctx.limits, ctx.dir.clone())
-        } else {
-            InstructionLedger::new(ctx.limits)
-        };
+        let ledger = InstructionLedger::new(ctx.limits);
         let mut tools: Tools = ctx
             .files
             .tools(
@@ -248,13 +258,19 @@ impl Team {
                 vec![("TZ".into(), ctx.timezone.clone())],
                 &ledger,
                 ctx.image_input,
-                readonly,
             )
             .into_iter()
+            .filter(|t| {
+                !readonly
+                    || matches!(
+                        t.spec().name.as_str(),
+                        "bash" | "read" | "grep" | "find" | "ls"
+                    )
+            })
             .map(|t| (t.spec().name, t))
             .collect();
         for (name, tool) in &ctx.inherited {
-            if profile.permits(name) {
+            if profile.permits(name, web) {
                 tools.insert(name.clone(), tool.clone());
             }
         }
@@ -269,8 +285,18 @@ impl Team {
                 "Inspect the project read-only. Explain constraints, options and an actionable plan."
             }
         };
+        let access = if readonly {
+            "Use absolute paths for assigned files outside this directory. Bash is for read-only inspection such as git status, log, show and diff. Never edit files, switch revisions, build, test, install or perform other side effects."
+        } else {
+            ""
+        };
+        let network = if web == Web::Off {
+            "No web research. Do not use shell commands or other tools to work around this."
+        } else {
+            "For public research use only the provided web_search and fetch_url tools, never shell or other routes. Report the URLs actually read. If a requested source fails, explain the gap and mark a substitute or snippet as partial."
+        };
         let system = format!(
-            "You are a delegated {} agent. Shared working directory: {}. {} Follow the parent's instructions. Verify files again on follow-up. Report concise findings, evidence, tests and uncertainty to the parent only. Never assume an interrupted action succeeded.",
+            "You are a delegated {} agent. Shared working directory: {}. {} {access} {network} Follow the parent's instructions. Verify files again on follow-up. Report concise findings, evidence, tests and uncertainty to the parent only. Never assume an interrupted action succeeded. If materials are unavailable, stop guessing and tell the parent exactly what is missing. Start the final report with one line OUTCOME done, OUTCOME partial or OUTCOME blocked. Follow with findings and limitations.",
             profile.name(),
             ctx.dir.display(),
             role

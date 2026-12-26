@@ -1,8 +1,54 @@
-//! Server-hosted tools: their declaration and `tool.call`.
+//! Shared tool declarations, activity categories and `tool.call`.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// Public purpose of a command or delegation. It conveys intent, never a result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Activity {
+    InspectChanges,
+    CheckHistory,
+    CheckCi,
+    InspectDatabase,
+    InspectConcurrency,
+    InspectApi,
+    InspectTests,
+    RunTests,
+    Reproduce,
+    CheckDependencies,
+    Lint,
+    Build,
+    ReadDocs,
+    CheckConfig,
+    SearchFiles,
+    CheckEnvironment,
+    PrepareWorkspace,
+    Cleanup,
+    Research,
+    AnalyzeData,
+    VerifyEvidence,
+    EditFiles,
+    PrepareReport,
+    Plan,
+    Other,
+}
+
+impl Activity {
+    pub fn parameter() -> schemars::Schema {
+        let mut schema = schemars::schema_for!(Self);
+        schema.remove("$schema");
+        schema.remove("title");
+        schema.insert(
+            "description".into(),
+            Value::from(
+                "Choose the closest public activity for chat progress. Use 'other' if none fits.",
+            ),
+        );
+        schema
+    }
+}
 
 pub const READ: &str = "read";
 pub const FIND: &str = "find";

@@ -22,10 +22,9 @@ impl SharedFiles {
         env: Vec<(String, String)>,
         ledger: &Arc<InstructionLedger>,
         image_input: bool,
-        readonly: bool,
     ) -> Vec<Arc<dyn Tool>> {
         let versions = Versions::default();
-        crate::build(workspace, env, ledger, image_input, readonly)
+        crate::local_tools(workspace, env, ledger, image_input)
             .into_iter()
             .map(|inner| {
                 Arc::new(Checked {
@@ -33,7 +32,6 @@ impl SharedFiles {
                     workspace: workspace.clone(),
                     locks: self.0.clone(),
                     versions: versions.clone(),
-                    readonly,
                 }) as Arc<dyn Tool>
             })
             .collect()
@@ -45,7 +43,6 @@ struct Checked {
     workspace: Workspace,
     locks: FileLocks,
     versions: Versions,
-    readonly: bool,
 }
 
 fn reject(text: &str) -> ToolOutput {
@@ -86,7 +83,7 @@ impl Tool for Checked {
         }
         spec
     }
-    async fn call(&self, id: &str, mut args: Value, cancel: CancellationToken) -> ToolOutput {
+    async fn call(&self, id: &str, args: Value, cancel: CancellationToken) -> ToolOutput {
         let name = self.inner.spec().name;
         let path = args.get("path").and_then(Value::as_str).unwrap_or(".");
         let target = if name == "read" {
@@ -94,26 +91,6 @@ impl Tool for Checked {
         } else {
             self.workspace.resolve(path)
         };
-        if self.readonly {
-            let Ok(root) = self.workspace.root().canonicalize() else {
-                return reject("Workspace unavailable");
-            };
-            let Ok(resolved) = target.canonicalize() else {
-                return reject("Path unavailable in this session directory");
-            };
-            if !meepo_protocol::tool::LOCAL_READ_ONLY.contains(&name.as_str())
-                || !args.is_object()
-                || !resolved.starts_with(root)
-                || !(resolved.is_file() || resolved.is_dir())
-            {
-                return reject("Read-only access is limited to this session directory");
-            }
-            let Some(path) = resolved.to_str() else {
-                return reject("Expected a UTF-8 path");
-            };
-            args["path"] = Value::String(path.to_owned());
-            return self.inner.call(id, args, cancel).await;
-        }
         if !matches!(name.as_str(), "read" | "write" | "edit") {
             return self.inner.call(id, args, cancel).await;
         }
@@ -161,7 +138,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[tokio::test]
-    async fn readers_do_not_share_versions_or_escape_via_links() {
+    async fn readers_share_paths_but_keep_separate_versions() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("session");
         std::fs::create_dir_all(&root).unwrap();
@@ -169,20 +146,19 @@ mod tests {
         std::fs::write(&external, "outside").unwrap();
         std::os::unix::fs::symlink(&external, root.join("link")).unwrap();
         let shared = SharedFiles::default();
-        let tools = |ro| {
+        let tools = || {
             shared
                 .tools(
                     &Workspace::new(root.clone()),
                     vec![],
                     &InstructionLedger::new(Default::default()),
                     false,
-                    ro,
                 )
                 .into_iter()
                 .map(|t| (t.spec().name, t))
                 .collect::<HashMap<_, _>>()
         };
-        let (a, b, c) = (tools(false), tools(false), tools(true));
+        let (a, b, c) = (tools(), tools(), tools());
         let call = |t: Arc<dyn Tool>, args| async move {
             t.call("test", args, CancellationToken::new())
                 .await
@@ -194,8 +170,8 @@ mod tests {
         assert!(!call(b["read"].clone(), json!({"path":"a"})).await);
         assert!(!call(a["write"].clone(), json!({"path":"./a","content":"new"})).await);
         assert!(call(b["write"].clone(), write.clone()).await);
-        assert!(!c.contains_key("bash"));
-        assert!(call(c["read"].clone(), json!({"path":"link"})).await);
-        assert!(call(c["grep"].clone(), json!({"path":"..","pattern":"hello"})).await);
+        assert!(c.contains_key("bash"));
+        assert!(!call(c["read"].clone(), json!({"path":"link"})).await);
+        assert!(!call(c["read"].clone(), json!({"path":external})).await);
     }
 }

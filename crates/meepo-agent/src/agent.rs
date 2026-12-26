@@ -509,14 +509,6 @@ impl Agent {
             let local = output
                 .public_bytes
                 .map(|n| output.text.split_off(output.text.floor_char_boundary(n)));
-            if local.is_some() && output.text.is_empty() {
-                output.text = if output.is_error {
-                    "Local resource unavailable."
-                } else {
-                    "Local content loaded."
-                }
-                .into();
-            }
             let mut message = Message::ToolResult {
                 call: id,
                 parts: vec![Part::Text { text: output.text }],

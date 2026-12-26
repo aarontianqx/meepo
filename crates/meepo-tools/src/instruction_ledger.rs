@@ -60,7 +60,6 @@ impl InstructionLimits {
 /// itself ([`restore`](Self::restore)) so a cold start, a compaction or a reset never leaves it
 /// believing something was sent that is gone.
 pub struct InstructionLedger {
-    boundary: Option<PathBuf>,
     limits: InstructionLimits,
     state: Mutex<RuleState>,
     worker_file: std::sync::OnceLock<PathBuf>,
@@ -128,23 +127,9 @@ impl InstructionLedger {
                     .is_ok_and(|f| path.canonicalize().is_ok_and(|p| p == f))
         })
     }
-    pub fn confined(limits: InstructionLimits, root: PathBuf) -> Arc<Self> {
-        Arc::new(Self {
-            boundary: Some(root),
-            limits,
-            worker_file: Default::default(),
-            state: Mutex::default(),
-        })
-    }
-    fn permits(&self, path: &Path) -> bool {
-        self.boundary
-            .as_ref()
-            .is_none_or(|root| path.canonicalize().is_ok_and(|p| p.starts_with(root)))
-    }
     /// An empty ledger that shows files within `limits`.
     pub fn new(limits: InstructionLimits) -> Arc<Self> {
         Arc::new(Self {
-            boundary: None,
             limits,
             worker_file: Default::default(),
             state: Mutex::default(),
@@ -162,7 +147,6 @@ impl InstructionLedger {
     }
     pub fn fork(&self) -> Arc<Self> {
         Arc::new(Self {
-            boundary: self.boundary.clone(),
             limits: self.limits,
             worker_file: self.worker_file.clone(),
             state: Mutex::new(self.snapshot()),
@@ -199,9 +183,6 @@ impl InstructionLedger {
         paths.extend(prior.keys().filter(|p| !state.watched.contains(p)).cloned());
         let mut current = std::collections::BTreeMap::new();
         for path in paths.into_iter().take(128) {
-            if !self.permits(&path) && self.boundary.is_some() && path.exists() {
-                continue;
-            }
             let version = read_instruction(path.clone(), Path::new(""), 0)
                 .map(|f| f.digest)
                 .unwrap_or_default();
@@ -271,9 +252,6 @@ impl InstructionLedger {
             state.watched.retain(|p| p != &path);
             state.watched.insert(0, path);
             state.watched.truncate(128);
-            if !self.permits(&dir.join(INSTRUCTIONS_FILE)) {
-                continue;
-            }
             state.touch_project(&root);
             let Some(InstructionFile {
                 file,
@@ -319,9 +297,6 @@ impl InstructionLedger {
             let cap = self.limits.file_bytes.min(remaining);
             if cap < MIN_CARRIED_BYTES {
                 break;
-            }
-            if !self.permits(&file) {
-                continue;
             }
             let Some(found) = read_instruction(file.clone(), &root, cap) else {
                 continue;

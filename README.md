@@ -142,7 +142,7 @@ timeoutSeconds = 60
 - **Local environment and retention**: Task directories live at `<dataDir>/sessions/<sessionId>` and `<dataDir>/tickets/<ticketId>/attempt-N`. Workers retain these directories, child data, downloaded originals and model-exact journals (including reasoning) indefinitely, even after close, reset, rebind or failure. Protect the entire data directory, monitor free space and include it in backups. Rebinding restores conversation context from the server transcript. Files stay on the original machine. Returning to a worker can move a conflicting environment under `<dataDir>/archives/`. Oversized tool outputs stay in `<taskDir>/.tool-output/` with bounded previews.
 - **Worker extensions** default to `required = false` per MCP server or component. Set `required = true` in its installation table to block startup when it cannot load. Optional failures retry automatically. Check machine logs for local details and the Workers page for partial availability.
 
-Restart the Worker after changing these concurrency or delegation settings. General subagents can run shell commands with the Worker's permissions in the parent directory. Use a dedicated account or container for untrusted workloads. See [session subagents](specs/features/subagents.md).
+Restart the Worker after changing these concurrency or delegation settings. All subagent profiles can run shell commands with the Worker's permissions. Explore and Plan follow read-only instructions. Native web tools require explicit delegation. These settings do not sandbox the shell or block network traffic. Use a dedicated account or container for untrusted workloads. See [session subagents](specs/features/subagents.md).
 
 ## Optional tools
 

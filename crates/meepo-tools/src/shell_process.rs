@@ -128,7 +128,12 @@ async fn deadline_passed(deadline: &mut Option<Pin<Box<Sleep>>>) {
 }
 
 fn spawn(command: &Invocation<'_>) -> Result<Child, String> {
-    let mut process = Command::new(shell());
+    let executable = shell();
+    let mut process = Command::new(executable);
+    // Keep ordinary control flow, but preserve failures upstream of tail or tee.
+    if executable != "sh" {
+        process.args(["-o", "pipefail"]);
+    }
     process
         .arg("-c")
         .arg(command.command)

@@ -47,15 +47,6 @@ pub fn local_tools(
     ledger: &Arc<InstructionLedger>,
     image_input: bool,
 ) -> Vec<Arc<dyn Tool>> {
-    build(workspace, bash_env, ledger, image_input, false)
-}
-fn build(
-    workspace: &Workspace,
-    bash_env: Vec<(String, String)>,
-    ledger: &Arc<InstructionLedger>,
-    image_input: bool,
-    readonly: bool,
-) -> Vec<Arc<dyn Tool>> {
     let locks = file_lock::FileLocks::default();
     let tools: Vec<Arc<dyn Tool>> = vec![
         Arc::new(read::ReadTool::new(workspace.clone(), image_input)),
@@ -68,15 +59,8 @@ fn build(
     ];
     tools
         .into_iter()
-        .filter(|t| {
-            !readonly || meepo_protocol::tool::LOCAL_READ_ONLY.contains(&t.spec().name.as_str())
-        })
         .map(|tool| {
-            let guarded: Arc<dyn Tool> = if readonly {
-                tool
-            } else {
-                Arc::new(Budgeted::new(tool, workspace.root()))
-            };
+            let guarded = Arc::new(Budgeted::new(tool, workspace.root()));
             Arc::new(project_instructions::WithInstructions::new(
                 guarded,
                 workspace.clone(),

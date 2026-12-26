@@ -222,3 +222,22 @@ async fn a_missing_working_directory_is_reported() {
     assert!(out.is_error);
     assert!(out.text.starts_with("Working directory does not exist: "));
 }
+
+#[tokio::test]
+async fn pipeline_failures_survive_output_filtering_without_enabling_errexit() {
+    let fx = Fixture::new();
+    let out = fx
+        .call(
+            "bash",
+            json!({"command":"(exit 7) | tail -1", "description":"Run tests"}),
+        )
+        .await;
+    assert!(out.is_error && out.text.ends_with("code 7"));
+    let out = fx
+        .call("bash", json!({"command":"false; echo recovered"}))
+        .await;
+    assert!(!out.is_error);
+    assert_eq!(out.text, "recovered\n");
+    let out = fx.call("bash", json!({"command":"yes | head -1"})).await;
+    assert!(out.is_error && out.text.ends_with("code 141"));
+}

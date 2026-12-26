@@ -38,7 +38,7 @@ impl Delivery {
             Delivery::Chat => {
                 "Your reply is delivered to this session's chat window automatically; do not \
                  send it through other tools (messaging CLIs, APIs) unless the user asks you to \
-                 contact somewhere else."
+                 contact somewhere else. Lead with the outcome and next decision. Use short paragraphs, short headings and shallow lists. Link verified sources directly. Avoid wide tables, raw diagnostics, local paths, runtime identifiers and progress recaps. Distinguish observations, assumptions and verification gaps. Keep important details when the user requests depth."
             }
             Delivery::TicketResult => {
                 "You work on a background ticket: nobody is chatting with you. Your final \

@@ -42,7 +42,7 @@ impl Tool for BashTool {
         ToolSpec {
             name: "bash".to_owned(),
             description: format!(
-                "Run a shell command in the working directory. Inspect files with read. \
+                "Run a shell command in the working directory. Inspect files with read. Bash enables pipefail. Run tests separately. If you capture an exit code to print diagnostics, finish with exit \"$rc\" to preserve it. Distinguish no matches or early pipe closure (SIGPIPE) from real failures. \
                  Use separate calls for independent commands: concatenated output can merge values \
                  when a file lacks a final newline. Returns the last {MAX_LINES} lines or {} KiB \
                  of combined stdout and stderr. Longer output is saved to a file. Timeout is in seconds.",
@@ -51,10 +51,11 @@ impl Tool for BashTool {
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "activity":meepo_protocol::tool::Activity::parameter(),
                     "command": {"type": "string", "description": "Shell command to execute"},
                     "timeout": {"type": "number", "description": "Timeout in seconds (optional, no default timeout)"},
                 },
-                "required": ["command"],
+                "required": ["command", "activity"],
             }),
         }
     }
