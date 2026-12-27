@@ -1,9 +1,7 @@
 //! Sessions, their transcript and the runs a turn causes.
 
 use async_trait::async_trait;
-use meepo_core::{
-    DomainError, Run, Session, SessionEvent, Speaker, StoredEvent, format_user_message,
-};
+use meepo_core::{DomainError, Run, Session, SessionEvent, StoredEvent, render_queued_chat};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -45,28 +43,8 @@ pub struct ChatTurn {
 }
 
 impl Turn {
-    /// The text the run's prompt starts from.
-    pub fn prompt(&self) -> String {
-        match self {
-            Turn::User { text, .. } => text.clone(),
-            Turn::ConsoleNote { text, from, .. } => {
-                format!("[Console message from {from}]\n{text}")
-            }
-            Turn::System { text } => text.clone(),
-            Turn::Chat(chat) => format_user_message(
-                &chat.text,
-                &Speaker {
-                    name: Some(chat.author_name.clone()),
-                    open_id: Some(chat.author_id.clone()),
-                    time: None,
-                    chat_label: chat.chat_label.clone(),
-                },
-            ),
-        }
-    }
-
-    /// The transcript entry the turn appends: its type and payload.
-    pub fn event(&self) -> (&'static str, Value) {
+    /// The canonical event and queue preview are derived from the same input.
+    pub fn event_and_prompt(&self) -> (&'static str, Value, String) {
         match self {
             Turn::User {
                 text,
@@ -75,18 +53,17 @@ impl Turn {
             } => (
                 "user_message",
                 json!({
-                    "role": "user",
-                    "content": text,
-                    "author": author_name,
-                    "authorOpenId": author_id,
+                    "role":"user", "content":text, "author":author_name, "authorOpenId":author_id
                 }),
+                text.clone(),
             ),
-            Turn::ConsoleNote { .. } | Turn::System { .. } => {
-                ("system_note", json!({ "content": self.prompt() }))
+            Turn::System { text } => ("system_note", json!({"content":text}), text.clone()),
+            Turn::ConsoleNote { text, from, .. } => {
+                let note = format!("[Console message from {from}]\n{text}");
+                ("system_note", json!({"content":note}), note)
             }
-            Turn::Chat(chat) => (
-                "user_message",
-                json!({
+            Turn::Chat(chat) => {
+                let payload = json!({
                     "role": "user",
                     "content": chat.text,
                     "author": chat.author_name,
@@ -95,8 +72,10 @@ impl Turn {
                     "externalMessageId": chat.message_id,
                     "sentAt": chat.sent_at,
                     "attachments": chat.attachments,
-                }),
-            ),
+                });
+                let preview = render_queued_chat(&payload);
+                ("user_message", payload, preview)
+            }
         }
     }
 

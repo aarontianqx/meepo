@@ -12,8 +12,6 @@ use meepo_core::{render_history_entry, render_user_turn};
 use meepo_protocol::snapshot::SnapshotEntry;
 use serde_json::Value;
 
-use crate::turn_input::frame;
-
 /// Origin of rebuilt assistant messages. It matches no provider, so no provider-bound reasoning
 /// data is replayed with them.
 const ORIGIN: &str = "transcript";
@@ -29,7 +27,7 @@ pub fn rebuild(entries: &[SnapshotEntry], timezone: &str) -> Vec<Message> {
         match entry.kind.as_str() {
             "user_message" => {
                 let text = render_user_turn(payload, entry.timestamp, timezone);
-                builder.user(&frame(&text, entry.timestamp, timezone, None));
+                builder.user(&text);
                 for value in payload
                     .get("attachments")
                     .and_then(Value::as_array)
@@ -322,7 +320,9 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("<current-time>") && text.contains("sender=\"Bob\""),
+            !text.contains("<current-time>")
+                && text.contains(" time=")
+                && text.contains("sender=\"Bob\""),
             "{text}"
         );
     }

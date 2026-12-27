@@ -612,16 +612,18 @@ impl WorkerStore for SqliteStore {
                 Some(session_id) => {
                     let session = load_session(conn, session_id)?;
                     if session.channel_id.is_some() && !session.chat_id.is_empty() {
-                        let current: Option<String> = conn.query_row(
-                            "SELECT json_extract(payload,'$.externalMessageId') FROM session_events
-                             WHERE run_id=? AND type='user_message' ORDER BY seq LIMIT 1",
-                            [&run_id], |r| r.get(0),
-                        ).optional()?.flatten();
+                        let chat_label = conn.query_row(
+                            "SELECT json_extract(payload,'$.chatLabel') FROM session_events
+                             WHERE session_id=?1 AND type='user_message' AND length(json_extract(payload,'$.chatLabel'))>0
+                             ORDER BY seq DESC LIMIT 1",
+                            [session_id], |r| r.get(0),
+                        ).optional()?;
                         window = Some(meepo_protocol::prompt::ChatWindow {
                             chat_id: session.chat_id,
                             thread_id: (session.kind == meepo_core::SessionKind::Thread)
                                 .then_some(session.thread_id),
-                            reply_message_id: current.or(session.anchor_message_id),
+                            anchor_message_id: session.anchor_message_id.filter(|id| meepo_core::platform_message_id(id)),
+                            chat_label,
                         });
                     }
                     let identity = stored_identity(conn, session_id)?;
@@ -630,8 +632,6 @@ impl WorkerStore for SqliteStore {
                     }
                     PromptOrigin::Session {
                         created_at: session.created_at,
-                        channel_id: session.channel_id,
-                        kind: session.kind,
                         identity: identity.filter(|i| !i.base.is_empty()),
                     }
                 }

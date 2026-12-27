@@ -330,7 +330,7 @@ mod tests {
         let text = render_context(&entries, "UTC");
         assert_eq!(
             text,
-            "background\n<message sender=\"Ann\" open_id=\"ou_ann\" time=\"1970-01-01T00:00:00+00:00\">\nhello\n</message>\n<assistant_message time=\"1970-01-01T00:00:00+00:00\">\nearlier answer\n</assistant_message>"
+            "background\n<message sender=\"Ann\" open_id=\"ou_ann\" message_id=\"om_1\" time=\"1970-01-01T00:00:00+00:00\">\nhello\n</message>\n<assistant_message time=\"1970-01-01T00:00:00+00:00\">\nearlier answer\n</assistant_message>"
         );
     }
 

@@ -20,33 +20,76 @@ pub fn render_history_entry(
     }
     let time = format_time(sent_at(payload, recorded_at), timezone);
     if text_field(payload, "role") == Some("assistant") {
-        return format!("<assistant_message time=\"{time}\">\n{content}\n</assistant_message>");
+        let id = message_id(payload)
+            .map(|id| format!(" message_id=\"{id}\""))
+            .unwrap_or_default();
+        return format!("<assistant_message{id} time=\"{time}\">\n{content}\n</assistant_message>");
     }
+    render_message(payload, Some(time))
+}
+
+/// Only platform message IDs are reply targets. Internal events also carry deduplication keys.
+pub fn platform_message_id(value: &str) -> bool {
+    value.strip_prefix("om_").is_some_and(|id| {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    })
+}
+
+fn message_id(payload: &Value) -> Option<&str> {
+    text_field(payload, "externalMessageId").filter(|id| platform_message_id(id))
+}
+
+fn render_message(payload: &Value, time: Option<String>) -> String {
     format_user_message(
-        content,
+        text_field(payload, "content").unwrap_or_default(),
         &Speaker {
-            name: text_field(payload, "author").map(str::to_owned),
-            open_id: text_field(payload, "authorOpenId").map(str::to_owned),
-            time: Some(time),
-            chat_label: None,
+            name: text_field(payload, "author"),
+            open_id: text_field(payload, "authorOpenId"),
+            message_id: message_id(payload),
+            time,
         },
     )
 }
 
-/// The text of a recorded `user_message`: the speaker wrapper when the message names a speaker
-/// or a chat, the bare text otherwise (a console message).
-pub fn render_user_turn(payload: &Value, recorded_at: i64, timezone: &str) -> String {
-    let content = text_field(payload, "content").unwrap_or_default();
-    let speaker = Speaker {
-        name: text_field(payload, "author").map(str::to_owned),
-        open_id: text_field(payload, "authorOpenId").map(str::to_owned),
-        time: Some(format_time(sent_at(payload, recorded_at), timezone)),
-        chat_label: text_field(payload, "chatLabel").map(str::to_owned),
+/// The queue preview has no dispatch clock yet.
+pub fn render_queued_chat(payload: &Value) -> String {
+    render_message(payload, None)
+}
+
+/// A dispatch shares one clock across
+/// all merged messages, while steering and replay stand on their own.
+pub enum MessageClock {
+    Dispatch(i64),
+    Standalone,
+}
+
+pub fn render_chat_turn(
+    payload: &Value,
+    clock: MessageClock,
+    recorded_at: i64,
+    timezone: &str,
+) -> String {
+    let sent = sent_at(payload, recorded_at);
+    let show_time = match clock {
+        MessageClock::Dispatch(now) => now.saturating_sub(sent) > 60_000,
+        MessageClock::Standalone => true,
     };
-    if speaker.name.is_none() && speaker.open_id.is_none() && speaker.chat_label.is_none() {
-        return content.to_owned();
+    render_message(payload, show_time.then(|| format_time(sent, timezone)))
+}
+
+pub fn render_user_turn(payload: &Value, recorded_at: i64, timezone: &str) -> String {
+    if text_field(payload, "author").is_none()
+        && text_field(payload, "authorOpenId").is_none()
+        && text_field(payload, "externalMessageId").is_none()
+    {
+        return text_field(payload, "content")
+            .unwrap_or_default()
+            .to_owned();
     }
-    format_user_message(content, &speaker)
+    render_chat_turn(payload, MessageClock::Standalone, recorded_at, timezone)
 }
 
 fn text_field<'a>(payload: &'a Value, name: &str) -> Option<&'a str> {
@@ -67,6 +110,19 @@ mod tests {
     use super::*;
 
     const AT: i64 = 1_797_150_709_830;
+
+    #[test]
+    fn dispatch_clock_is_shared_only_with_recent_messages() {
+        let mut payload = json!({"content":"test", "externalMessageId":"om_test", "sentAt":AT});
+        for delta in [-1, 0, 60_000, 60_001] {
+            let text = render_chat_turn(&payload, MessageClock::Dispatch(AT + delta), 0, "UTC");
+            assert_eq!(text.contains(" time="), delta > 60_000);
+            assert!(text.contains("message_id=\"om_test\""));
+        }
+        payload["externalMessageId"] = json!("question:internal");
+        let text = render_user_turn(&payload, 0, "UTC");
+        assert!(text.contains(" time=") && !text.contains("internal"));
+    }
 
     #[test]
     fn an_imported_message_carries_its_speaker_and_send_time() {
@@ -99,7 +155,7 @@ mod tests {
         let chat = json!({"content": "hello", "author": "Ann", "chatLabel": "ops"});
         let text = render_user_turn(&chat, AT, "UTC");
         assert!(
-            text.contains("sender=\"Ann\"") && text.contains("chat=\"ops\""),
+            text.contains("sender=\"Ann\"") && !text.contains("ops"),
             "{text}"
         );
     }

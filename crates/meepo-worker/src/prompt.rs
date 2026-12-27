@@ -41,27 +41,21 @@ impl Delivery {
     }
 }
 
-pub fn context(prepared: &PrepareResult, text: &str) -> String {
-    let mut parts = Vec::new();
-    if let Some(window) = &prepared.window {
-        let kind = if window.thread_id.is_some() {
-            "thread"
-        } else {
-            "main"
-        };
-        let anchor = serde_json::json!({
-            "platform": "feishu", "kind": kind,
-            "chat_id": window.chat_id, "thread_id": window.thread_id,
-            "reply_message_id": window.reply_message_id,
-        });
-        parts.push(format!("<current-window>{anchor}</current-window>"));
-        parts.push(include_str!("../prompts/feishu.md").trim().to_owned());
-    }
-    if prepared.conditional {
-        parts.push(include_str!("../prompts/conditional.md").trim().to_owned());
-    }
-    parts.push(text.into());
-    parts.join("\n")
+fn session_window(window: &meepo_protocol::prompt::ChatWindow) -> String {
+    let address = serde_json::json!({
+        "platform": "feishu",
+        "kind": if window.thread_id.is_some() { "thread" } else { "main" },
+        "chat_id": window.chat_id,
+        "chat_label": window.chat_label,
+        "thread_id": window.thread_id,
+        "anchor_message_id": window.anchor_message_id,
+    });
+    // A display name is untrusted text even when it appears in a stable prefix.
+    let data = address
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e");
+    format!("<session-window>{data}</session-window>")
 }
 
 pub struct FinishSilently;

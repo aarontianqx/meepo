@@ -304,6 +304,8 @@ impl Team {
         );
         let mut prepared = ctx.prepared.clone();
         prepared.skill = None;
+        prepared.window = None;
+        prepared.conditional = false;
         tools.insert(
             "read_instructions".into(),
             Arc::new(crate::prompt::Instructions(prepared.clone())),

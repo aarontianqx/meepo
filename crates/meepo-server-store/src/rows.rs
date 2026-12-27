@@ -216,7 +216,7 @@ pub fn queue_turn(
         Some(i) => i.timezone,
         None => load_space(conn, &session.space_id)?.timezone,
     };
-    let context = take_pending_context(conn, &session.id, &timezone)?;
+    let context = history_context(conn, &session.id, &timezone, None)?;
     enqueue(conn, session, turn, now, Some(context))
 }
 
@@ -238,9 +238,8 @@ fn enqueue(
     now: i64,
     context: Option<PendingContext>,
 ) -> Result<(SessionEvent, Run), StoreError> {
-    let (kind, payload) = turn.event();
+    let (kind, payload, prompt) = turn.event_and_prompt();
     let run_id = new_id("run");
-    let prompt = turn.prompt();
     let prompt = match &context {
         Some(context) => compose_prompt(&context.text, &prompt),
         None => prompt,
@@ -269,23 +268,24 @@ fn enqueue(
     Ok((event, load_run(conn, &run_id)?))
 }
 
-/// The imported entries no turn carried yet, rendered for the prompt, and the last of them.
-struct PendingContext {
-    text: String,
+/// History assigned to one input, or still pending when it is first queued.
+pub(crate) struct PendingContext {
+    pub(crate) text: String,
     through_seq: u64,
 }
 
-fn take_pending_context(
+pub(crate) fn history_context(
     conn: &Connection,
     session_id: &str,
     timezone: &str,
+    delivered_to: Option<&str>,
 ) -> Result<PendingContext, StoreError> {
     let mut statement = conn.prepare(
         "SELECT seq, type, payload, created_at FROM session_events \
-         WHERE session_id = ?1 AND history_only = 1 AND delivered_run_id IS NULL ORDER BY seq",
+         WHERE session_id = ?1 AND history_only = 1 AND delivered_run_id IS ?2 ORDER BY seq",
     )?;
     let rows = statement
-        .query_map([session_id], |row| {
+        .query_map(params![session_id, delivered_to], |row| {
             let payload: String = row.get(2)?;
             Ok((
                 uint(row.get(0)?),

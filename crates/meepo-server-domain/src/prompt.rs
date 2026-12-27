@@ -1,6 +1,6 @@
 //! The server's half of a session's system prompt: the identity block frozen per session.
 
-use meepo_core::{SessionKind, Space, format_time};
+use meepo_core::{Space, format_time};
 
 /// The text a session shows in place of an unset space description.
 const NO_DESCRIPTION: &str = "(none)";
@@ -8,12 +8,8 @@ const NO_DESCRIPTION: &str = "(none)";
 /// Where the prompt's agent works.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Window {
-    /// A session created at the given time (Unix milliseconds), in an IM window of `channel_id`
-    /// or, without one, the console.
     Session {
         created_ms: i64,
-        channel_id: Option<String>,
-        kind: SessionKind,
     },
     /// A ticket attempt: no conversation, no chat window.
     Ticket,
@@ -22,26 +18,12 @@ pub enum Window {
 /// The identity block for an agent in `space`. `timezone` is the session's own copy of
 /// the space timezone.
 pub fn render_base(space: &Space, timezone: &str, window: Window) -> String {
-    let (location, clock) = match window {
-        Window::Session {
-            created_ms,
-            channel_id,
-            kind,
-        } => (
-            format!(
-                "Channel: {}; window: {}.",
-                channel_id.as_deref().unwrap_or("console"),
-                kind.as_str()
-            ),
-            format!(
-                "Session created at: {}. Current time is supplied with each turn.",
-                format_time(created_ms, timezone)
-            ),
+    let clock = match window {
+        Window::Session { created_ms } => format!(
+            "Session created at: {}. Current time is supplied with each turn.",
+            format_time(created_ms, timezone)
         ),
-        Window::Ticket => (
-            "Channel: background; window: ticket.".to_owned(),
-            "Current time is supplied with the objective.".to_owned(),
-        ),
+        Window::Ticket => "Current time is supplied with the objective.".to_owned(),
     };
     let blocks = [
         format!(
@@ -57,7 +39,6 @@ pub fn render_base(space: &Space, timezone: &str, window: Window) -> String {
              is ISO 8601 in this timezone and carries its UTC offset; write times you produce \
              the same way."
         ),
-        location,
         clock,
     ];
     blocks.join("\n")
@@ -78,8 +59,6 @@ mod tests {
             "Asia/Shanghai",
             Window::Session {
                 created_ms: 1_797_078_000_000,
-                channel_id: None,
-                kind: SessionKind::Main,
             },
         );
         assert!(base.starts_with(
@@ -92,24 +71,8 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_line_names_the_window_the_session_lives_in() {
-        let line = |channel_id: Option<&str>, kind| {
-            let window = Window::Session {
-                created_ms: 0,
-                channel_id: channel_id.map(str::to_owned),
-                kind,
-            };
-            render_base(&space(), "UTC", window)
-        };
-        assert!(line(None, SessionKind::Main).contains("Channel: console; window: main."));
-        let thread = line(Some("ch_1"), SessionKind::Thread);
-        assert!(thread.contains("Channel: ch_1; window: thread."));
-    }
-
-    #[test]
     fn a_ticket_prompt_has_no_session_to_date() {
         let base = render_base(&space(), "UTC", Window::Ticket);
-        assert!(base.contains("Channel: background; window: ticket."));
         assert!(base.contains("Current time is supplied with the objective."));
         assert!(!base.contains("Session created at"));
     }

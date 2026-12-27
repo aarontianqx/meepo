@@ -309,9 +309,9 @@ mod claiming {
     }
 
     #[tokio::test]
-    async fn merged_attachments_are_authorized_and_survive_redispatch() {
-        use meepo_protocol::dispatch::{Attachment, MediaKind};
-        use meepo_server_domain::{ChatMessage, OpenWindow};
+    async fn merged_chat_inputs_keep_their_history_and_attachments_across_redispatch() {
+        use meepo_protocol::dispatch::{Attachment, DispatchTarget, MediaKind};
+        use meepo_server_domain::{ChatMessage, HistoryEntry, OpenWindow};
         let f = fixture(true).await;
         enroll(&f, "w1", 4).await;
         let session = f
@@ -353,6 +353,18 @@ mod claiming {
             .unwrap()
             .unwrap();
         f.store
+            .append_history(
+                &session.id,
+                vec![HistoryEntry {
+                    external_id: "note".into(),
+                    kind: "system_note".into(),
+                    payload: serde_json::json!({"content":"between inputs"}),
+                }],
+                1,
+            )
+            .await
+            .unwrap();
+        f.store
             .post_chat_turn(
                 "ch",
                 &session.id,
@@ -364,16 +376,54 @@ mod claiming {
         let reference = attachment.reference();
         let channel = || f.store.run_attachment(&first.id, &reference);
         assert!(channel().await.unwrap().is_none());
-        dispatch(&f, 3).await;
+        let DispatchTarget::Turn { prompt, .. } = dispatch(&f, 60_002).await else {
+            panic!()
+        };
+        assert_eq!(prompt.matches(" time=").count(), 1);
+        assert!(prompt.contains("message_id=\"om_text\" time="));
         assert_eq!(channel().await.unwrap().unwrap().0, "ch");
         f.store
-            .release_rejected("w1", &first.id, 1, RejectReason::Draining, 4)
+            .release_rejected("w1", &first.id, 1, RejectReason::Draining, 60_003)
             .await
             .unwrap();
-        let claimed = f.store.claim_runs("w1", LEASE, 5).await.unwrap();
-        let turn = claimed[0].turn.as_ref().unwrap();
-        assert_eq!(turn.merged_source_ids, ["om_text", "om_file"]);
-        assert_eq!(turn.attachments, [attachment]);
+        let DispatchTarget::Turn {
+            prompt,
+            attachments,
+            merged_source_ids,
+            ..
+        } = dispatch(&f, 60_004).await
+        else {
+            panic!()
+        };
+        assert_eq!(prompt.matches(" time=").count(), 2);
+        assert_eq!(prompt.matches("[queued message").count(), 2);
+        assert_eq!(prompt.matches("between inputs").count(), 1);
+        assert!(prompt.contains("[queued message 2]\nbetween inputs"));
+        assert_eq!(merged_source_ids, ["om_text", "om_file"]);
+        assert_eq!(attachments, [attachment]);
+        f.store
+            .append_events("w1", &first.id, 2, vec![started("w1")], 60_005)
+            .await
+            .unwrap();
+        f.store
+            .post_chat_turn("ch", &session.id, message("om_new", vec![]), 60_006)
+            .await
+            .unwrap();
+        let pull = |now| {
+            f.store.take_input(
+                "w1",
+                meepo_protocol::notice::TakeInputParams {
+                    run_id: first.id.clone(),
+                    dispatch_epoch: 2,
+                    batch_id: "batch".into(),
+                },
+                now,
+            )
+        };
+        let steering = pull(60_007).await.unwrap();
+        assert_eq!(steering.len(), 1);
+        assert!(steering[0].contains("message_id=\"om_new\" time="));
+        assert_eq!(pull(60_008).await.unwrap(), steering);
     }
 
     #[tokio::test]

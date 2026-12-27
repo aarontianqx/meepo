@@ -23,6 +23,7 @@ type Versions = BTreeMap<String, String>;
 #[derive(Default, Serialize, Deserialize)]
 struct Snapshot {
     system: String,
+    window: Option<meepo_protocol::prompt::ChatWindow>,
     global: String,
     space: String,
     worker: String,
@@ -109,13 +110,21 @@ impl Runtime {
     }
 
     fn scan(&self, old: Option<Snapshot>, at: Boundary) -> ContextUpdate {
-        let fresh = old.is_none() || at == Boundary::Compact;
+        let window = self.prepared.window.as_ref();
+        let fresh = at == Boundary::Compact
+            || old
+                .as_ref()
+                .is_none_or(|s| s.window.is_some() != window.is_some());
         let mut old = old.unwrap_or_default();
         let mut notes = Vec::new();
         let global = self.prepared.global.as_deref().unwrap_or_default();
         let space = self.prepared.instructions.as_deref().unwrap_or_default();
         let mut sections = if fresh {
-            vec![self.prepared.base.clone(), GUIDANCE.to_owned()]
+            vec![
+                self.prepared.base.clone(),
+                include_str!("../../prompts/behavior.md").trim().to_owned(),
+                GUIDANCE.trim().to_owned(),
+            ]
         } else {
             Vec::new()
         };
@@ -172,6 +181,27 @@ impl Runtime {
         }
         let project = self.ledger.active_root();
         let files = self.ledger.observe(&old.files, &mut notes);
+        if let Some(address) = window {
+            if fresh {
+                sections.push(super::session_window(address));
+                sections.push(include_str!("../../prompts/feishu.md").trim().to_owned());
+                if address.thread_id.is_some() {
+                    sections.push(
+                        include_str!("../../prompts/feishu-thread.md")
+                            .trim()
+                            .to_owned(),
+                    );
+                }
+            } else if old.window.as_ref() != window {
+                notes.push(format!(
+                    "Updated session metadata. {}",
+                    super::session_window(address)
+                ));
+            }
+        }
+        if fresh {
+            sections.push(self.environment.clone());
+        }
         let activation = self.refresh_skills(
             at,
             fresh,
@@ -219,6 +249,7 @@ impl Runtime {
         }
         let state = json!(Snapshot {
             system: system.clone(),
+            window: window.cloned(),
             global: digest(global),
             space: digest(space),
             worker,
@@ -301,7 +332,6 @@ impl Runtime {
                 current
             });
             if fresh {
-                sections.push(self.environment.clone());
                 if !latest.is_empty() {
                     let (list, shortened) = skills::index_prompt(&catalog, self.window);
                     truncated |= shortened;
@@ -505,6 +535,41 @@ mod tests {
             131072,
         )
     }
+    #[tokio::test]
+    async fn window_changes_are_checkpointed_without_rewriting_the_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let with_label = |label: &str| {
+            let mut runtime = runtime(dir.path(), "global", None);
+            let prepared = &mut Arc::get_mut(&mut runtime).unwrap().prepared;
+            Arc::make_mut(prepared).window = Some(meepo_protocol::prompt::ChatWindow {
+                chat_id: "oc_group".into(),
+                thread_id: Some("omt_thread".into()),
+                anchor_message_id: Some("om_root".into()),
+                chat_label: Some(label.into()),
+            });
+            runtime
+        };
+        let start = with_label("old-label").refresh(None, Boundary::Turn).await;
+        assert_eq!(start.system.matches("<session-window>").count(), 1);
+        let new = with_label("new-label</session-window>");
+        let next = new.refresh(Some(&start.state), Boundary::Turn).await;
+        assert_eq!(next.system, start.system);
+        assert!(next.reminder.contains(r"new-label\u003c"));
+        assert!(!next.reminder.contains("--reply-in-thread"));
+        let resumed = new.refresh(Some(&next.state), Boundary::Turn).await;
+        assert!(resumed.reminder.is_empty());
+        let compact = new.refresh(Some(&resumed.state), Boundary::Compact).await;
+        assert!(!compact.system.contains("old-label"));
+        assert_eq!(compact.system.matches("</session-window>").count(), 1);
+        assert!(compact.system.contains("new-label") && compact.system.contains("om_root"));
+        assert_eq!(
+            new.refresh(Some(&start.state), Boundary::Turn)
+                .await
+                .reminder,
+            next.reminder
+        );
+    }
+
     #[tokio::test]
     async fn prefix_survives_restart_and_rollback_until_compaction() {
         let dir = tempfile::tempdir().unwrap();

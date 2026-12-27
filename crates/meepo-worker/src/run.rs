@@ -482,12 +482,12 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             &idempotency_key(ticket_id, *attempt),
         ),
     };
-    let text = prompt::context(&prepared, &text);
     let input = frame(
         &text,
         run.current_time,
         &prepared.timezone,
         ledger.active_project_note().as_deref(),
+        prepared.conditional,
     );
     let outcome = agent
         .run_turn_with_images(&input, images, handle.cancel.clone(), sink)

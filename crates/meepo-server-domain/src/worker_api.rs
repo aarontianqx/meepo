@@ -321,8 +321,6 @@ impl WorkerApi {
             } => (frozen.base, frozen.timezone),
             PromptOrigin::Session {
                 created_at,
-                channel_id,
-                kind,
                 identity: None,
             } => {
                 let timezone = source.space.timezone.clone();
@@ -331,8 +329,6 @@ impl WorkerApi {
                     &timezone,
                     Window::Session {
                         created_ms: created_at,
-                        channel_id,
-                        kind,
                     },
                 );
                 let frozen = self
@@ -351,7 +347,7 @@ impl WorkerApi {
         Ok(PrepareResult {
             window: source.window,
             conditional: source.conditional,
-            base: format!("{base}\n{}", include_str!("../prompts/behavior.md").trim()),
+            base,
             timezone,
             skill: source.skill,
             global: source.global_instructions,

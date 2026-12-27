@@ -29,10 +29,13 @@ pub use schedule::{
     ScheduleItem, SchedulePolicy, ScheduleStatus, ScheduleTiming,
 };
 pub use session::{Session, SessionEvent, SessionKind, SessionStatus};
-pub use speaker::{QuotedMessage, Speaker, format_quoted_message, format_user_message};
+pub use speaker::{QuotedMessage, format_quoted_message};
 pub use ticket::{MAX_TICKET_ATTEMPTS, TICKET_UNCLAIMED_MS, Ticket, TicketResult, TicketStatus};
 pub use time::{format_time, parse_instant, validate_timezone};
-pub use transcript::{render_history_entry, render_user_turn};
+pub use transcript::{
+    MessageClock, platform_message_id, render_chat_turn, render_history_entry, render_queued_chat,
+    render_user_turn,
+};
 pub use worker::{
     EnrollmentRecord, Maintenance, WorkerNode, WorkerPhase, WorkerStatus, WorkerTask,
 };

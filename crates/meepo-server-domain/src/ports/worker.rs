@@ -44,9 +44,6 @@ pub struct NewCompaction {
 pub enum PromptOrigin {
     Session {
         created_at: i64,
-        /// The IM channel that owns the window; absent for console sessions.
-        channel_id: Option<String>,
-        kind: SessionKind,
         /// Present once an earlier prompt of the session froze it.
         identity: Option<FrozenIdentity>,
     },

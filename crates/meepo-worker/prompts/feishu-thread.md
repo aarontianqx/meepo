@@ -1,0 +1,1 @@
+Stay in this thread. With lark-cli use im +messages-reply --message-id <message_id> --reply-in-thread --as bot. Use the relevant live message ID, or anchor_message_id for a wake without a live message. Never guess from history or fall back to +messages-send, which posts to the main chat.

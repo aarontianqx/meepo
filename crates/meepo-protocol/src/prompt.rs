@@ -28,11 +28,12 @@ pub struct PrepareResult {
     pub instructions: Option<String>,
 }
 
-/// The platform message address for the current input, not a grant to send elsewhere.
+/// Session delivery metadata. An individual message carries its own reply target.
 #[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatWindow {
     pub chat_id: String,
     pub thread_id: Option<String>,
-    pub reply_message_id: Option<String>,
+    pub anchor_message_id: Option<String>,
+    pub chat_label: Option<String>,
 }

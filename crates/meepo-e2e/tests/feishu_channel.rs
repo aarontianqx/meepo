@@ -312,6 +312,7 @@ mod group_chat {
         .await;
         let mut follow_up = Say::mention("om_g2", "oc_group", "and then");
         follow_up.mention_bot = false;
+        follow_up.sender = "ou_other";
         follow_up.thread_id = Some("omt_om_g1");
         feishu.say(&follow_up).await;
 
@@ -322,6 +323,17 @@ mod group_chat {
                 .any(|card| card.streaming_off && card.text().contains("second"))
         })
         .await;
+        {
+            let systems = models.systems.lock().unwrap();
+            assert_eq!(systems[0], systems[1]);
+            assert!(systems[1].contains(r#""anchor_message_id":"om_g1""#));
+            let seen = models.seen.lock().unwrap();
+            let Some(meepo_agent::Message::User { parts }) = seen[1].last() else {
+                panic!("missing follow-up")
+            };
+            assert!(matches!(&parts[0], meepo_agent::Part::Text {text}
+                if text.contains(r#"open_id="ou_other" message_id="om_g2""#) && !text.contains("om_g1")));
+        }
         worker.stop().await;
     }
 }

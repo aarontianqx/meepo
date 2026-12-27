@@ -1,10 +1,13 @@
 //! Merge a contiguous queue prefix only after the final model and tools are known.
 use super::*;
+use crate::rows::history_context;
+use meepo_core::{MessageClock, render_chat_turn};
 use meepo_protocol::dispatch::{DispatchTarget, RunDispatchParams};
 use meepo_protocol::jsonrpc::{RequestId, encode_request};
 use meepo_protocol::limits::{FRAME_BYTES, MESSAGE_TEXT_BYTES, TURN_ATTACHMENTS};
 use meepo_protocol::method::RunDispatch;
 use meepo_protocol::notice::TakeInputParams;
+use meepo_server_domain::compose_prompt;
 
 fn mark(conn: &Connection, run: &Run, survivor: &Run, now: i64) -> Result<(), StoreError> {
     let seq = run.acked_seq + 1;
@@ -42,6 +45,67 @@ fn pending(db: &Connection) -> Result<rusqlite::Statement<'_>, StoreError> {
     Ok(db.prepare("SELECT id FROM runs WHERE session_id=?1 AND status='queued' ORDER BY rowid")?)
 }
 
+/// Rebuild from attributed events, never by editing text supplied by the user.
+/// The queue clock can cross the display threshold even between dispatch attempts.
+struct ChatInput<'a> {
+    session: &'a str,
+    timezone: String,
+}
+
+impl<'a> ChatInput<'a> {
+    fn for_run(db: &Connection, run: &'a Run) -> Result<Option<Self>, StoreError> {
+        let Some(session) = run.session_id.as_deref() else {
+            return Ok(None);
+        };
+        if message_id_of(&turn_input(db, session, &run.id)?).is_none() {
+            return Ok(None);
+        }
+        let timezone = match stored_identity(db, session)? {
+            Some(identity) => identity.timezone,
+            None => load_space(db, &run.space_id)?.timezone,
+        };
+        Ok(Some(Self { session, timezone }))
+    }
+
+    fn render(
+        &self,
+        db: &Connection,
+        run: &Run,
+        clock: MessageClock,
+    ) -> Result<String, StoreError> {
+        let payload = turn_input(db, self.session, &run.id)?;
+        let history = history_context(db, self.session, &self.timezone, Some(&run.id))?;
+        Ok(compose_prompt(
+            &history.text,
+            &render_chat_turn(&payload, clock, run.created_at, &self.timezone),
+        ))
+    }
+
+    fn dispatch(&self, db: &Connection, run: &Run, now: i64) -> Result<String, StoreError> {
+        let mut prompt = self.render(db, run, MessageClock::Dispatch(now))?;
+        let mut merged = db.prepare(
+            "SELECT id FROM runs WHERE session_id=?1 AND merged_into_run_id=?2 AND input_batch IS NULL ORDER BY rowid",
+        )?;
+        for (n, id) in merged
+            .query_map(params![self.session, run.id], |r| r.get::<_, String>(0))?
+            .enumerate()
+        {
+            let next = load_run(db, &id?)?;
+            let text = self.render(db, &next, MessageClock::Dispatch(now))?;
+            if n == 0 {
+                prompt.insert_str(0, FIRST);
+            }
+            prompt.push_str(&queued_suffix(n + 2, &text));
+        }
+        Ok(prompt)
+    }
+}
+
+const FIRST: &str = "[queued message 1]\n";
+fn queued_suffix(index: usize, text: &str) -> String {
+    format!("\n\n[queued message {index}]\n{text}")
+}
+
 pub(super) fn finish(
     db: &Connection,
     mut dispatch: RunDispatchParams,
@@ -56,6 +120,10 @@ pub(super) fn finish(
     if run.session_id.is_some() && paused(db, &run)? {
         release_unstarted(db, &run, now)?;
         return Ok(None);
+    }
+    let chat = ChatInput::for_run(db, &run)?;
+    if let (Some(chat), DispatchTarget::Turn { prompt, .. }) = (&chat, &mut dispatch.target) {
+        *prompt = chat.dispatch(db, &run, dispatch.current_time)?;
     }
     let mut used = size(&dispatch);
     let DispatchTarget::Turn {
@@ -95,7 +163,6 @@ pub(super) fn finish(
     }
     let explicit = skill_command(db, &run)?.is_some();
     let mut queued = pending(db)?;
-    let mut added = 0;
     *more_queued = false;
     for candidate in queued.query_map([&run.session_id], |row| row.get::<_, String>(0))? {
         let id = &candidate?;
@@ -110,12 +177,12 @@ pub(super) fn finish(
         }
         let info = turn_brief(db, id, &next.session_id)?;
         let count = merged_source_ids.len();
-        let prefix = if count == 1 {
-            "[queued message 1]\n"
-        } else {
-            ""
+        let prefix = if count == 1 { FIRST } else { "" };
+        let text = match &chat {
+            Some(chat) => chat.render(db, &next, MessageClock::Dispatch(dispatch.current_time))?,
+            None => next.prompt.clone(),
         };
-        let suffix = format!("\n\n[queued message {}]\n{}", count + 1, next.prompt);
+        let suffix = queued_suffix(count + 1, &text);
         // Encoded string contents and the exact array deltas, including commas and
         // the field name when the first attachment is added.
         let extra = serde_json::to_vec(&prefix)?.len() - 2 + serde_json::to_vec(&suffix)?.len() - 2
@@ -140,9 +207,8 @@ pub(super) fn finish(
         prompt.push_str(&suffix);
         attachments.extend(info.attachments);
         merged_source_ids.extend(info.merged_source_ids);
-        added += 1;
     }
-    if added > 0 {
+    if *prompt != run.prompt {
         db.execute(
             "UPDATE runs SET prompt=?2 WHERE id=?1",
             params![run.id, *prompt],
@@ -180,6 +246,7 @@ pub(super) fn take(
     if !result.is_empty() || paused(db, &run)? {
         return Ok(result);
     }
+    let chat = ChatInput::for_run(db, &run)?;
     let mut left = MESSAGE_TEXT_BYTES;
     let explicit = skill_command(db, &run)?.is_some();
     let mut queued = pending(db)?;
@@ -192,7 +259,11 @@ pub(super) fn take(
         if explicit || skill_command(db, &next)?.is_some() {
             break;
         }
-        let encoded = serde_json::to_vec(&next.prompt)?.len() + 1;
+        let text = match &chat {
+            Some(chat) => chat.render(db, &next, MessageClock::Standalone)?,
+            None => next.prompt.clone(),
+        };
+        let encoded = serde_json::to_vec(&text)?.len() + 1;
         if encoded > left
             || !turn_brief(db, &id, &next.session_id)?
                 .attachments
@@ -203,10 +274,10 @@ pub(super) fn take(
         left -= encoded;
         mark(db, &next, &run, now)?;
         db.execute(
-            "UPDATE runs SET input_batch=?2 WHERE id=?1",
-            params![id, request.batch_id],
+            "UPDATE runs SET input_batch=?2, prompt=?3 WHERE id=?1",
+            params![id, request.batch_id, text],
         )?;
-        result.push(next.prompt);
+        result.push(text);
     }
     Ok(result)
 }
