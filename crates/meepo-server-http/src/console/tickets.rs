@@ -35,6 +35,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/tickets/{id}/abandon", post(abandon_ticket))
         .route("/api/tickets/{id}/dispatch", post(dispatch_ticket))
         .route("/api/schedules", get(list_schedules).post(create_schedule))
+        .route("/api/schedules/{id}", axum::routing::patch(change_schedule))
         .route("/api/schedules/{id}/cancel", post(cancel_schedule))
         .route(
             "/api/spaces/{id}/webhook-token",
@@ -160,6 +161,7 @@ pub(super) struct ScheduleBody {
     space_id: String,
     timing: ScheduleTiming,
     action: ScheduleAction,
+    policy: Option<meepo_core::SchedulePolicy>,
 }
 
 async fn create_schedule(
@@ -170,7 +172,34 @@ async fn create_schedule(
     Ok(Json(
         state
             .console
-            .create_schedule(&who, &body.space_id, body.timing, body.action)
+            .create_schedule(
+                &who,
+                &body.space_id,
+                body.timing,
+                body.action,
+                body.policy.unwrap_or_default(),
+            )
+            .await?,
+    ))
+}
+
+#[derive(schemars::JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ScheduleChangeBody {
+    revision: u32,
+    change: meepo_core::ScheduleChange,
+}
+
+async fn change_schedule(
+    State(state): Shared,
+    Extension(who): Extension<Identity>,
+    Path(id): Path<String>,
+    Body(body): Body<ScheduleChangeBody>,
+) -> Result<Json<Schedule>, ApiError> {
+    Ok(Json(
+        state
+            .console
+            .change_schedule(&who, &id, body.revision, body.change)
             .await?,
     ))
 }

@@ -1,7 +1,7 @@
 //! Pure rules of schedules: validation, the next fire and what is due now.
 
 use meepo_core::{
-    DomainError, SCHEDULE_STALE_MS, Schedule, ScheduleAction, ScheduleStatus, ScheduleTiming,
+    DomainError, Schedule, ScheduleAction, SchedulePolicy, ScheduleStatus, ScheduleTiming,
     validate_timezone,
 };
 
@@ -18,6 +18,10 @@ pub fn normalize_timing(
 ) -> Result<ScheduleTiming, DomainError> {
     match timing {
         ScheduleTiming::At { at } => Ok(ScheduleTiming::At { at }),
+        ScheduleTiming::Interval { seconds } if seconds >= 60 => Ok(timing),
+        ScheduleTiming::Interval { .. } => Err(DomainError::Validation(
+            "interval must be at least 60 seconds".into(),
+        )),
         ScheduleTiming::Cron {
             expression,
             timezone,
@@ -78,76 +82,112 @@ pub fn normalize_action(action: ScheduleAction) -> Result<ScheduleAction, Domain
     }
 }
 
-/// When an active schedule fires next, jitter included; `None` when it is not active.
-pub fn next_fire_at(schedule: &Schedule) -> Option<i64> {
-    if schedule.status != ScheduleStatus::Active {
-        return None;
+pub fn validate_policy(
+    policy: SchedulePolicy,
+    timing: &ScheduleTiming,
+    count: u32,
+    now: i64,
+) -> Result<(), DomainError> {
+    if matches!(timing, ScheduleTiming::At { at } if *at <= now) {
+        return Err(DomainError::Validation("Choose a future time".into()));
     }
-    match &schedule.timing {
+    if policy.max_fires.is_some_and(|n| n <= count) || policy.end_at.is_some_and(|t| t <= now) {
+        return Err(DomainError::Validation(
+            "endAt must be in the future and maxFires must exceed the number already fired".into(),
+        ));
+    }
+    if matches!(timing, ScheduleTiming::At { .. })
+        && (policy
+            .max_fires
+            .is_some_and(|n| n != count.saturating_add(1))
+            || policy.end_at.is_some())
+    {
+        return Err(DomainError::Validation(
+            "A one-shot allows one more trigger and no endAt".into(),
+        ));
+    }
+    if !matches!(timing, ScheduleTiming::At { .. })
+        && next_slot(timing, now).is_none_or(|t| policy.end_at.is_some_and(|end| t > end))
+    {
+        return Err(DomainError::Validation(
+            "no matching slot within the schedule lifetime".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn next_slot(timing: &ScheduleTiming, cursor: i64) -> Option<i64> {
+    match timing {
         ScheduleTiming::At { at } => Some(*at),
+        ScheduleTiming::Interval { seconds } => cursor.checked_add(i64::from(*seconds) * 1000),
         ScheduleTiming::Cron {
             expression,
             timezone,
-        } => CronExpr::parse(expression).ok()?.next_fire(
-            &schedule.id,
-            schedule.last_fired_at.unwrap_or(schedule.created_at),
-            timezone.as_deref().unwrap_or("UTC"),
-        ),
+        } => CronExpr::parse(expression)
+            .ok()?
+            .next_after(cursor, timezone.as_deref().unwrap_or("UTC")),
     }
 }
 
-/// The fire the schedule owes at `now`, if any. Fires missed during an outage collapse into one.
-pub fn due_fire(schedule: &Schedule, now: i64) -> Option<Fire> {
-    if schedule.status != ScheduleStatus::Active {
+pub fn next_fire_at(s: &Schedule) -> Option<i64> {
+    if s.status != ScheduleStatus::Active {
         return None;
     }
-    let fire = |coalesced_count, stale| Fire {
-        schedule_id: schedule.id.clone(),
-        expected_last_fired_at: schedule.last_fired_at,
-        fired_at: now,
-        coalesced_count,
-        stale,
-        status_after: if stale {
-            ScheduleStatus::Done
-        } else {
-            ScheduleStatus::Active
-        },
-    };
-    match &schedule.timing {
-        ScheduleTiming::At { at } => (now >= *at).then(|| Fire {
-            status_after: ScheduleStatus::Done,
-            ..fire(1, false)
-        }),
+    next_slot(&s.timing, s.cursor).filter(|t| s.policy.end_at.is_none_or(|end| *t <= end))
+}
+
+pub fn due_fire(s: &Schedule, now: i64) -> Option<Fire> {
+    let next = next_fire_at(s)?;
+    if next > now {
+        return None;
+    }
+    let until = s.policy.end_at.map_or(now, |end| end.min(now));
+    let (count, scheduled_at, cursor) = match &s.timing {
+        ScheduleTiming::At { .. } => (1, next, next),
+        ScheduleTiming::Interval { seconds } => {
+            let period = i64::from(*seconds) * 1000;
+            let n = (until - next) / period;
+            let last = next + n * period;
+            ((n + 1).min(10_000) as u32, last, last)
+        }
         ScheduleTiming::Cron {
             expression,
             timezone,
         } => {
-            let missed = CronExpr::parse(expression).ok()?.missed_fires(
-                &schedule.id,
-                schedule.last_fired_at.unwrap_or(schedule.created_at),
+            let (n, last) = CronExpr::parse(expression).ok()?.due(
+                s.cursor,
                 timezone.as_deref().unwrap_or("UTC"),
-                now,
+                until,
             );
-            if missed == 0 {
-                return None;
-            }
-            let stale = matches!(schedule.action, ScheduleAction::ResumeSession { .. })
-                && now - schedule.created_at > SCHEDULE_STALE_MS;
-            Some(fire(missed, stale))
+            (n, last, until)
         }
-    }
+    };
+    let done = matches!(s.timing, ScheduleTiming::At { .. })
+        || s.policy
+            .max_fires
+            .is_some_and(|n| s.fire_count.saturating_add(1) >= n)
+        || s.policy
+            .end_at
+            .is_some_and(|end| next_slot(&s.timing, cursor).is_none_or(|t| t > end));
+    Some(Fire {
+        schedule_id: s.id.clone(),
+        expected_last_fired_at: s.last_fired_at,
+        revision: s.revision,
+        fired_at: now,
+        scheduled_at,
+        cursor,
+        coalesced_count: count,
+        status_after: if done {
+            ScheduleStatus::Done
+        } else {
+            ScheduleStatus::Active
+        },
+    })
 }
 
-/// The turn a `resume_session` fire queues.
-pub fn schedule_fire_text(
-    schedule_id: &str,
-    coalesced_count: u32,
-    stale: bool,
-    prompt: &str,
-) -> String {
+pub fn schedule_fire_text(schedule_id: &str, coalesced_count: u32, prompt: &str) -> String {
     format!(
-        "<schedule-fire scheduleId=\"{schedule_id}\" coalescedCount=\"{coalesced_count}\" \
-         stale=\"{stale}\">\n{prompt}\n</schedule-fire>"
+        "<schedule-fire scheduleId=\"{schedule_id}\" coalescedCount=\"{coalesced_count}\">\n{prompt}\n</schedule-fire>"
     )
 }
 
@@ -167,6 +207,13 @@ mod tests {
             created_by_user_id: "u".to_owned(),
             created_at,
             last_fired_at: None,
+            policy: Default::default(),
+            revision: 0,
+            owner_session_id: None,
+            fire_count: 0,
+            cursor: created_at,
+            last_outcome: None,
+            last_scheduled_at: None,
         }
     }
 
@@ -201,11 +248,11 @@ mod tests {
         assert_eq!(
             (
                 fire.coalesced_count,
-                fire.stale,
+                fire.scheduled_at,
                 fire.status_after,
                 fire.fired_at
             ),
-            (1, false, ScheduleStatus::Done, 9_000)
+            (1, 5000, ScheduleStatus::Done, 9_000)
         );
         assert_eq!(next_fire_at(&s), Some(5_000));
     }
@@ -220,16 +267,37 @@ mod tests {
     }
 
     #[test]
-    fn a_recurring_wake_up_past_seven_days_fires_a_last_stale_time() {
-        let s = schedule(hourly(), wake_action(), 0);
-        let fire = due_fire(&s, 7 * DAY + 3_600_000 * 2).unwrap();
-        assert!(fire.stale);
-        assert_eq!(fire.status_after, ScheduleStatus::Done);
-        // A recurring ticket schedule never goes stale.
-        let ticket = schedule(hourly(), ticket_action(), 0);
-        let fire = due_fire(&ticket, 8 * DAY).unwrap();
-        assert!(!fire.stale);
-        assert_eq!(fire.status_after, ScheduleStatus::Active);
+    fn one_shot_limits_can_only_restate_the_single_remaining_fire() {
+        let timing = ScheduleTiming::At { at: 1_000 };
+        let policy = |n| SchedulePolicy {
+            max_fires: Some(n),
+            ..Default::default()
+        };
+        assert!(validate_policy(policy(1), &timing, 0, 0).is_ok());
+        assert!(validate_policy(policy(2), &timing, 0, 0).is_err());
+        assert!(validate_policy(policy(4), &timing, 3, 0).is_ok());
+    }
+
+    #[test]
+    fn long_running_wakeups_follow_explicit_limits_only() {
+        let mut s = schedule(hourly(), wake_action(), 0);
+        assert_eq!(
+            due_fire(&s, 16 * DAY).unwrap().status_after,
+            ScheduleStatus::Active
+        );
+        s.policy.end_at = Some(16 * DAY);
+        assert_eq!(
+            due_fire(&s, 16 * DAY).unwrap().status_after,
+            ScheduleStatus::Done
+        );
+        s.timing = ScheduleTiming::Interval { seconds: 90 };
+        let f = due_fire(&s, 191_000).unwrap();
+        assert_eq!((f.coalesced_count, f.cursor), (2, 180_000));
+        s.policy.max_fires = Some(1);
+        assert_eq!(
+            due_fire(&s, 191_000).unwrap().status_after,
+            ScheduleStatus::Done
+        );
     }
 
     #[test]
@@ -292,8 +360,8 @@ mod tests {
     #[test]
     fn the_wake_up_text_carries_its_provenance() {
         assert_eq!(
-            schedule_fire_text("sch_1", 3, false, "check"),
-            "<schedule-fire scheduleId=\"sch_1\" coalescedCount=\"3\" stale=\"false\">\ncheck\n</schedule-fire>"
+            schedule_fire_text("sch_1", 3, "check"),
+            "<schedule-fire scheduleId=\"sch_1\" coalescedCount=\"3\">\ncheck\n</schedule-fire>"
         );
     }
 }

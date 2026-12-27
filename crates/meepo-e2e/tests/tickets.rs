@@ -94,7 +94,7 @@ mod attempts {
         assert!(
             !declarations
                 .iter()
-                .any(|tool| tool.name == "schedule_create")
+                .any(|tool| tool.name == "schedule_followup")
         );
         let first = models.seen.lock().unwrap()[0].clone();
         let meepo_agent::Message::User { parts } = &first[0] else {
@@ -486,14 +486,14 @@ mod agent_tools {
         let models = ScriptedModels::new(vec![
             reply(vec![call(
                 "c1",
-                "schedule_create",
-                json!({"prompt": "check the deploy",
+                "schedule_followup",
+                json!({"instruction": "check the deploy", "maxFires":1,
                        "timing": {"kind": "at", "at": "1970-01-01T01:00:00+00:00"}}),
             )]),
             reply(vec![call(
                 "c2",
-                "ticket_create",
-                json!({"objective": "write the report"}),
+                "create_background_task",
+                json!({"objective": "write the report","timing":{"kind":"now"}}),
             )]),
             reply(vec![call("c3", "schedule_list", json!({}))]),
             reply(vec![text("scheduled")]),
@@ -516,6 +516,7 @@ mod agent_tools {
         assert_eq!(schedules[0]["action"]["kind"], "resume_session");
         assert_eq!(schedules[0]["action"]["sessionId"], space.session_id);
         assert_eq!(schedules[0]["nextFireAt"], 3_600_000);
+        assert_eq!(schedules[0]["policy"]["maxFires"], 1);
 
         let tickets = stack
             .console
@@ -537,8 +538,8 @@ mod agent_tools {
         let models = ScriptedModels::new(vec![
             reply(vec![call(
                 "c1",
-                "schedule_create",
-                json!({"prompt": "late", "timing": {"kind": "at", "at": "1969-12-31T00:00:00Z"}}),
+                "schedule_followup",
+                json!({"instruction": "late", "timing": {"kind": "at", "at": "1969-12-31T00:00:00Z"}}),
             )]),
             reply(vec![text("noted")]),
         ]);
@@ -596,4 +597,150 @@ mod agent_tools {
         })
         .await;
     }
+}
+
+#[tokio::test]
+async fn scheduled_background_work_is_managed_only_by_its_creator_and_can_finish_quietly() {
+    let stack = Stack::start().await;
+    let space = stack.space().await;
+    let c = &stack.console;
+    let list = format!("/api/schedules?spaceId={}", space.id);
+    let models = ScriptedModels::new(vec![
+        reply(vec![call(
+            "schedule",
+            "create_background_task",
+            json!({"objective":"Check service","notification":"when_needed","timing":{"kind":"interval","seconds":60},"maxFires":1}),
+        )]),
+        reply(vec![text("scheduled")]),
+    ]);
+    let worker = TestWorker::start(
+        format!("ws://{}", stack.addr()),
+        &space.token,
+        models.provider(),
+    );
+    worker.connected().await;
+    let run = c.send(&space.session_id, "set a check").await;
+    c.wait_for_status(&run, "completed").await;
+    let rule = c.get(&list).await[0].clone();
+    let id = rule["id"].as_str().unwrap();
+    assert_eq!(rule["ownerSessionId"], space.session_id);
+    let url = format!("/api/schedules/{id}");
+    let pause = json!({"revision":0,"change":{"kind":"pause"}});
+    assert_eq!(c.patch(&url, pause.clone()).await["status"], "paused");
+    assert_eq!(c.attempt(Method::PATCH, &url, pause).await.0, 409);
+    stack.clock.advance(Duration::from_secs(180));
+    assert_eq!(c.get(&list).await[0]["nextFireAt"], Value::Null);
+    models.extend(vec![
+        reply(vec![call(
+            "foreign",
+            "schedule_delete",
+            json!({"scheduleId":id}),
+        )]),
+        reply(vec![text("denied")]),
+        reply(vec![call(
+            "edit",
+            "schedule_update",
+            json!({"scheduleId":id,"instruction":"Check status"}),
+        )]),
+        reply(vec![call(
+            "resume",
+            "schedule_resume",
+            json!({"scheduleId":id}),
+        )]),
+        reply(vec![text("ready")]),
+        reply(vec![call(
+            "quiet",
+            "finish_silently",
+            json!({"summary":"unchanged"}),
+        )]),
+    ]);
+    let other = c.open_session(&space.id).await;
+    let run = c.send(other["id"].as_str().unwrap(), "cancel it").await;
+    c.wait_for_status(&run, "completed").await;
+    assert_eq!(c.get(&list).await[0]["status"], "paused");
+    let run = c.send(&space.session_id, "edit and resume").await;
+    c.wait_for_status(&run, "completed").await;
+    let edited = c.get(&list).await[0].clone();
+    assert_eq!(edited["action"]["objective"], "Check status");
+    assert_eq!(edited["nextFireAt"], 1_240_000);
+    let before = c.transcript(&space.session_id).await;
+    stack.clock.advance(Duration::from_secs(61));
+    eventually("silent ticket", || async {
+        c.get(&format!("/api/tickets?spaceId={}", space.id)).await[0]["status"] == "completed"
+    })
+    .await;
+    assert_eq!(c.get(&list).await[0]["status"], "done");
+    assert_eq!(c.transcript(&space.session_id).await, before);
+    assert_eq!(models.seen.lock().unwrap().len(), 8);
+}
+
+#[tokio::test]
+async fn a_silent_finish_must_be_alone_and_never_swallows_a_later_turn() {
+    let stack = Stack::start().await;
+    let space = stack.space().await;
+    let c = &stack.console;
+    let models = ScriptedModels::new(vec![
+        reply(vec![
+            call("quiet", "finish_silently", json!({"summary":"unchanged"})),
+            call(
+                "extra",
+                "create_background_task",
+                json!({"objective":"must not run","timing":{"kind":"now"}}),
+            ),
+        ]),
+        reply(vec![call(
+            "empty",
+            "finish_silently",
+            json!({"summary":" "}),
+        )]),
+        reply(vec![call(
+            "valid",
+            "finish_silently",
+            json!({"summary":"unchanged"}),
+        )]),
+        reply(vec![text("still here")]),
+    ]);
+    let worker = TestWorker::start(
+        format!("ws://{}", stack.addr()),
+        &space.token,
+        models.provider(),
+    );
+    worker.connected().await;
+    let rule = c
+        .post(
+            "/api/schedules",
+            json!({
+                "spaceId":space.id,"timing":{"kind":"at","at":1_030_000},
+                "policy":{"notification":"when_needed"},
+                "action":{"kind":"resume_session","sessionId":space.session_id,"prompt":"check"}
+            }),
+        )
+        .await;
+    assert_eq!(rule["ownerSessionId"], Value::Null);
+    stack.clock.advance(Duration::from_secs(31));
+    eventually("conditional turn settlement", || async {
+        c.transcript(&space.session_id)
+            .await
+            .iter()
+            .any(|e| e["type"] == "run_completed")
+    })
+    .await;
+    assert_eq!(models.seen.lock().unwrap().len(), 3);
+    assert_eq!(
+        c.get(&format!("/api/tickets?spaceId={}", space.id)).await,
+        json!([])
+    );
+    let run = c.send(&space.session_id, "hello").await;
+    c.wait_for_status(&run, "completed").await;
+    let declarations = models.declarations.lock().unwrap();
+    assert!(
+        declarations[0]
+            .iter()
+            .any(|tool| tool.name == "finish_silently")
+    );
+    assert!(
+        !declarations[3]
+            .iter()
+            .any(|tool| tool.name == "finish_silently")
+    );
 }

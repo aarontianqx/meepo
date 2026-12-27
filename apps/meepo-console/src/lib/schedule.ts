@@ -5,9 +5,19 @@ import { describeCron } from './cron';
 import { absoluteTime } from './format';
 
 export function timingLabel(timing: Schedule['timing']): string {
-  return timing.kind === 'at'
-    ? `Once, ${absoluteTime(timing.at)}`
-    : describeCron(timing.expression);
+  if (timing.kind === 'cron') return describeCron(timing.expression);
+  if (timing.kind === 'at') return `Once, ${absoluteTime(timing.at)}`;
+  for (const [size, unit] of [
+    [86400, 'day'],
+    [3600, 'hour'],
+    [60, 'minute'],
+  ] as const) {
+    if (timing.seconds % size === 0) {
+      const count = timing.seconds / size;
+      return count === 1 ? `Every ${unit}` : `Every ${count} ${unit}s`;
+    }
+  }
+  return `Every ${timing.seconds} seconds`;
 }
 
 /** What the schedule does when it fires. */

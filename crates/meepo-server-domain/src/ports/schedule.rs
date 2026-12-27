@@ -11,6 +11,7 @@ pub struct NewSchedule {
     pub space_id: String,
     pub timing: ScheduleTiming,
     pub action: ScheduleAction,
+    pub policy: meepo_core::SchedulePolicy,
     pub created_by_user_id: String,
 }
 
@@ -24,9 +25,9 @@ pub struct Fire {
     pub fired_at: i64,
     /// How many due instants this fire stands for.
     pub coalesced_count: u32,
-    /// The final delivery of a schedule past its staleness limit.
-    pub stale: bool,
-    /// The status after the fire: `done` for a one-shot or a stale schedule.
+    pub revision: u32,
+    pub scheduled_at: i64,
+    pub cursor: i64,
     pub status_after: ScheduleStatus,
 }
 
@@ -35,8 +36,7 @@ pub struct Fire {
 pub enum Fired {
     Ticket(Ticket),
     Turn(Run),
-    /// Nothing: another fire won, the schedule ended, or its session was closed (which deletes
-    /// the schedule).
+    /// The busy policy suppressed work, or the observed schedule was no longer current.
     Skipped,
 }
 
@@ -64,7 +64,14 @@ pub trait ScheduleStore: Send + Sync {
     /// The schedules of the space in every status, oldest first.
     async fn list_schedules(&self, space_id: &str) -> Result<Vec<Schedule>, DomainError>;
 
-    /// The active `resume_session` schedules of a session, oldest first.
+    /// Changes only editable fields under a revision fence.
+    async fn revise_schedule(
+        &self,
+        schedule: Schedule,
+        editor: Option<super::Initiator>,
+    ) -> Result<Schedule, DomainError>;
+
+    /// Active and paused schedules owned by this session.
     async fn session_schedules(&self, session_id: &str) -> Result<Vec<Schedule>, DomainError>;
 
     /// Every active schedule, for the scheduler's tick.

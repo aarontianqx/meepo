@@ -64,6 +64,11 @@ impl ScriptedModels {
 }
 
 impl ScriptedModels {
+    /// Add responses that depend on identifiers returned by earlier calls.
+    pub fn extend(&self, steps: Vec<Step>) {
+        self.steps.lock().unwrap().extend(steps);
+    }
+
     /// This script as a worker's model provider.
     pub fn provider(self: &Arc<Self>) -> Arc<dyn ModelProvider> {
         Arc::new(Provider(self.clone()))

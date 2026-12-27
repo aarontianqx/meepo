@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use meepo_core::{Clock, DomainError, Schedule, ScheduleAction, ScheduleItem, ScheduleTiming};
+use meepo_core::{
+    Clock, DomainError, Schedule, ScheduleAction, ScheduleChange, ScheduleItem, SchedulePolicy,
+    ScheduleStatus, ScheduleTiming,
+};
 
 use crate::ports::{Fired, NewSchedule, Store};
 use crate::schedule_rules::{due_fire, next_fire_at, normalize_action, normalize_timing};
@@ -36,40 +39,29 @@ impl ScheduleService {
     }
 
     /// Creates a schedule for the space; a cron timezone defaults to the space's.
-    pub async fn create(
-        &self,
-        space_id: &str,
-        timing: ScheduleTiming,
-        action: ScheduleAction,
-        created_by_user_id: &str,
-    ) -> Result<Schedule, DomainError> {
-        self.create_as(
-            space_id,
-            timing,
-            action,
-            created_by_user_id,
-            crate::Initiator::Console(created_by_user_id.to_owned()),
-        )
-        .await
-    }
     pub async fn create_as(
         &self,
         space_id: &str,
         timing: ScheduleTiming,
         action: ScheduleAction,
+        policy: SchedulePolicy,
         created_by_user_id: &str,
         actor: crate::Initiator,
     ) -> Result<Schedule, DomainError> {
         let space = self.store.get_space(space_id).await?;
+        let now = self.clock.now_ms();
+        let timing = normalize_timing(timing, &space.timezone)?;
+        crate::schedule_rules::validate_policy(policy, &timing, 0, now)?;
         self.store
             .create_schedule_as(
                 NewSchedule {
                     space_id: space.id,
-                    timing: normalize_timing(timing, &space.timezone)?,
+                    timing,
+                    policy,
                     action: normalize_action(action)?,
                     created_by_user_id: created_by_user_id.to_owned(),
                 },
-                self.clock.now_ms(),
+                now,
                 actor,
             )
             .await
@@ -86,7 +78,7 @@ impl ScheduleService {
             .collect())
     }
 
-    /// The active wake-ups of a session.
+    /// Active and paused rules managed by a session.
     pub async fn session_schedules(
         &self,
         session_id: &str,
@@ -108,26 +100,75 @@ impl ScheduleService {
         self.store.cancel_schedule(schedule_id).await
     }
 
-    /// Cancels a wake-up of `session_id`; any other schedule is reported as not found, so a
-    /// session cannot probe or delete the schedules of others.
-    pub async fn cancel_in_session(
-        &self,
-        session_id: &str,
-        schedule_id: &str,
-    ) -> Result<(), DomainError> {
-        let owned = self
-            .store
+    pub async fn owned(&self, session_id: &str, id: &str) -> Result<Schedule, DomainError> {
+        self.store
             .session_schedules(session_id)
             .await?
-            .iter()
-            .any(|schedule| schedule.id == schedule_id);
-        if !owned {
-            return Err(DomainError::NotFound(format!(
-                "schedule {schedule_id} in session {session_id}"
-            )));
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| DomainError::NotFound("Schedule not found in this session".into()))
+    }
+
+    pub async fn change(
+        &self,
+        mut s: Schedule,
+        change: ScheduleChange,
+        actor: crate::Initiator,
+    ) -> Result<Schedule, DomainError> {
+        let now = self.clock.now_ms();
+        use ScheduleStatus::{Active, Paused};
+        let mut editor = None;
+        match (s.status, change) {
+            (Active, ScheduleChange::Pause) => s.status = Paused,
+            (Paused, ScheduleChange::Resume) => {
+                s.cursor = now;
+                s.status = Active;
+            }
+            (
+                Active | Paused,
+                ScheduleChange::Update {
+                    timing,
+                    instruction,
+                    policy,
+                },
+            ) => {
+                if timing.is_none() && instruction.is_none() && policy.is_none() {
+                    return Err(DomainError::Validation(
+                        "Supply at least one field to update".into(),
+                    ));
+                }
+                if let Some(timing) = timing {
+                    let zone = self.store.get_space(&s.space_id).await?.timezone;
+                    let timing = normalize_timing(timing, &zone)?;
+                    if s.timing != timing {
+                        s.cursor = now;
+                        s.timing = timing;
+                    }
+                }
+                if let Some(text) = instruction {
+                    let previous = s.action.clone();
+                    match &mut s.action {
+                        ScheduleAction::CreateTicket { objective, .. } => *objective = text,
+                        ScheduleAction::ResumeSession { prompt, .. } => *prompt = text,
+                    }
+                    s.action = normalize_action(s.action)?;
+                    if s.action != previous {
+                        editor = Some(actor);
+                    }
+                }
+                if let Some(policy) = policy {
+                    if policy.end_at != s.policy.end_at
+                        && policy.end_at.is_some_and(|end| end <= now)
+                    {
+                        return Err(DomainError::Validation("Choose a future end time".into()));
+                    }
+                    s.policy = policy;
+                }
+            }
+            _ => return Err(DomainError::Conflict("Invalid schedule transition".into())),
         }
-        self.store.cancel_schedule(schedule_id).await?;
-        Ok(())
+        crate::schedule_rules::validate_policy(s.policy, &s.timing, s.fire_count, s.cursor)?;
+        self.store.revise_schedule(s, editor).await
     }
 
     /// Fires every schedule that is due. Each fire is its own transaction, so one failing

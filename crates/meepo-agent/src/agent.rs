@@ -135,6 +135,7 @@ pub struct Agent {
     effective_window: u64,
     steer: mpsc::UnboundedReceiver<String>,
     final_answer: Option<String>,
+    terminal_tool: bool,
     /// Indices of the current goal and steering, distinct from tool pictures.
     pinned: Vec<usize>,
     stagnant: u8,
@@ -226,6 +227,7 @@ impl Agent {
             effective_window: context_window_tokens,
             steer,
             final_answer: None,
+            terminal_tool: false,
             pinned: Vec::new(),
             stagnant: 0,
             last_step: None,
@@ -243,6 +245,9 @@ impl Agent {
         self.usage
     }
 
+    pub fn ended_by_tool(&self) -> bool {
+        self.terminal_tool
+    }
     pub fn final_answer(&self) -> Option<&str> {
         self.final_answer.as_deref()
     }
@@ -286,6 +291,7 @@ impl Agent {
         self.stagnant = 0;
         self.last_step = None;
         self.final_answer = None;
+        self.terminal_tool = false;
         let mut message = message;
         if let Some(system) = self.refresh(crate::Boundary::Turn, &mut message).await {
             self.settings.system = system;
@@ -412,6 +418,9 @@ impl Agent {
             if cancel.is_cancelled() {
                 return Outcome::Cancelled;
             }
+            if self.terminal_tool {
+                return Outcome::Completed;
+            }
         }
     }
 
@@ -446,6 +455,10 @@ impl Agent {
         for key in keys.iter().flatten() {
             *counts.entry(key).or_insert(0usize) += 1;
         }
+        let terminal = calls
+            .iter()
+            .any(|(_, name, _)| self.tools.get(name).is_some_and(|t| t.terminal()));
+        let mixed = terminal && calls.len() != 1;
         let running = calls.iter().zip(&keys).map(|((id, name, args), keys)| {
             let conflict = keys
                 .iter()
@@ -462,6 +475,11 @@ impl Agent {
                     };
                 }
                 match tool {
+                    Some(_) if mixed => ToolOutput {
+                        text: "A terminal tool must be called alone. No calls ran.".into(),
+                        is_error: true,
+                        ..Default::default()
+                    },
                     Some(_) if conflict => ToolOutput {
                         text: "Conflicting operations on one agent. Issue them in separate steps."
                             .into(),
@@ -478,6 +496,10 @@ impl Agent {
             }
         });
         let outputs = join_all(running).await;
+        self.terminal_tool = terminal && !mixed && outputs.iter().all(|o| !o.is_error);
+        if self.terminal_tool {
+            self.final_answer = outputs.first().map(|output| output.text.clone());
+        }
         if let Some(search) = &self.discovery {
             search.expand(&mut self.tools, &mut self.tool_specs);
         }

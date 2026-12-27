@@ -6,8 +6,8 @@
 use meepo_protocol::contract::contract;
 use meepo_protocol::delta::{DeltaChannel, RunDelta};
 use meepo_protocol::dispatch::{
-    DeliveryMode, DispatchResult, DispatchSource, DispatchTarget, ModelConfig, ModelKind,
-    RejectReason, RunDispatchParams, SessionKind,
+    DispatchResult, DispatchSource, DispatchTarget, ModelConfig, ModelKind, RejectReason,
+    RunDispatchParams, SessionKind,
 };
 use meepo_protocol::error::ErrorReason;
 use meepo_protocol::events::{AppendParams, AppendResult, CanonicalEvent, SequencedEvent};
@@ -185,6 +185,8 @@ mod golden {
         );
         assert_wire(
             &PrepareResult {
+                window: None,
+                conditional: false,
                 base: "You are Meepo.".into(),
                 timezone: "Asia/Shanghai".into(),
                 skill: None,
@@ -271,7 +273,6 @@ mod golden {
             source: DispatchSource::UserMessage {
                 message_id: "m1".to_owned(),
             },
-            delivery: DeliveryMode::Wait,
             current_time: 1_700_000_000_000,
             model: ModelConfig {
                 kind: ModelKind::OpenaiResp,
@@ -342,6 +343,7 @@ mod tolerance {
     #[test]
     fn only_completions_failures_merges_and_drops_end_a_run() {
         let completed = CanonicalEvent::RunCompleted {
+            silent: false,
             result_summary: None,
             usage: None,
         };

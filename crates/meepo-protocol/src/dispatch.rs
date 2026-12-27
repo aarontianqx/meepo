@@ -16,27 +16,8 @@ use crate::tool::ServerToolSpec;
     rename_all_fields = "camelCase"
 )]
 pub enum DispatchSource {
-    UserMessage {
-        message_id: String,
-    },
-    Schedule {
-        schedule_id: String,
-        coalesced_count: u32,
-        stale: bool,
-    },
-    Webhook {
-        event: String,
-    },
+    UserMessage { message_id: String },
     System,
-}
-
-/// What the server wants done when the session is busy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveryMode {
-    Urgent,
-    Wait,
-    IfIdle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -183,7 +164,6 @@ pub struct RunDispatchParams {
     pub space_id: String,
     pub target: DispatchTarget,
     pub source: DispatchSource,
-    pub delivery: DeliveryMode,
     /// Server wall clock in milliseconds, for prompts that mention the time.
     pub current_time: i64,
     pub model: ModelConfig,

@@ -22,7 +22,7 @@ fn fingerprint(dir: &Path, hash: &mut Sha256) -> io::Result<()> {
         } else if kind.is_file()
             && path
                 .extension()
-                .is_some_and(|x| x == "rs" || x == "toml" || x == "sql")
+                .is_some_and(|x| x == "rs" || x == "toml" || x == "sql" || x == "md")
         {
             hash.update(file.file_name().as_encoded_bytes());
             hash.update(fs::read_to_string(path)?.replace("\r\n", "\n"));

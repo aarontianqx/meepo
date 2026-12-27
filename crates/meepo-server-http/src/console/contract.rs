@@ -16,8 +16,11 @@ use schemars::generate::SchemaSettings;
 use serde_json::{Value, json};
 
 use super::{
-    HealthStatus, admin::Instructions, people::IssueBody, sessions::EVENTS_PAGE,
-    tickets::ScheduleBody,
+    HealthStatus,
+    admin::Instructions,
+    people::IssueBody,
+    sessions::EVENTS_PAGE,
+    tickets::{ScheduleBody, ScheduleChangeBody},
 };
 
 /// Responses use serialization rules (including omitted fields), inputs use deserialization
@@ -84,6 +87,7 @@ pub fn console_contract() -> Value {
         NewTicket,
         meepo_server_domain::RetrievalChange,
         ScheduleBody,
+        ScheduleChangeBody,
         MemoryWriteInput,
         ProviderInput,
         ModelInput,

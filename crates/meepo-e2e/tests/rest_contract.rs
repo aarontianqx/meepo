@@ -400,6 +400,18 @@ async fn the_console_reads_what_the_server_sends() {
         alice.get(&format!("/api/schedules?spaceId={id}")).await,
     );
     seen.add(
+        "pausedSchedule",
+        "Schedule",
+        alice
+            .patch(
+                &format!("/api/schedules/{schedule_id}"),
+                json!({
+                    "revision":0,"change":{"kind":"pause"}
+                }),
+            )
+            .await,
+    );
+    seen.add(
         "cancelledSchedule",
         "Schedule",
         alice

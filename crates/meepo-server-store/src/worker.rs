@@ -462,7 +462,17 @@ impl WorkerStore for SqliteStore {
                             params![run_id, int(input), int(m.output)],
                         )?;
                     }
-                    CanonicalEvent::RunCompleted { usage, result_summary } => {
+                    CanonicalEvent::RunCompleted { usage, result_summary, silent } => {
+                        if *silent {
+                            if !crate::schedules::conditional(tx, &run)? {
+                                return Err(DomainError::Validation("Run does not allow silent completion".into()).into())
+                            }
+                            tx.execute(
+                                "UPDATE runs SET silent=1,
+                                 delivery=CASE WHEN delivery IS NOT NULL THEN 'silent' END WHERE id=?",
+                                [&run_id],
+                            )?;
+                        }
                         if let Some(usage) = usage {
                             tx.execute(
                                 "UPDATE runs SET input_tokens = ?2, output_tokens = ?3 WHERE id = ?1",
@@ -597,9 +607,23 @@ impl WorkerStore for SqliteStore {
         self.read(move |conn| {
             let run = load_run(conn, &run_id)?;
             let mut space = load_space(conn, &run.space_id)?;
+            let mut window = None;
             let origin = match &run.session_id {
                 Some(session_id) => {
                     let session = load_session(conn, session_id)?;
+                    if session.channel_id.is_some() && !session.chat_id.is_empty() {
+                        let current: Option<String> = conn.query_row(
+                            "SELECT json_extract(payload,'$.externalMessageId') FROM session_events
+                             WHERE run_id=? AND type='user_message' ORDER BY seq LIMIT 1",
+                            [&run_id], |r| r.get(0),
+                        ).optional()?.flatten();
+                        window = Some(meepo_protocol::prompt::ChatWindow {
+                            chat_id: session.chat_id,
+                            thread_id: (session.kind == meepo_core::SessionKind::Thread)
+                                .then_some(session.thread_id),
+                            reply_message_id: current.or(session.anchor_message_id),
+                        });
+                    }
                     let identity = stored_identity(conn, session_id)?;
                     if let Some(i) = &identity {
                         space.timezone.clone_from(&i.timezone);
@@ -622,6 +646,8 @@ impl WorkerStore for SqliteStore {
                 .optional()?
                 .filter(|text| !text.is_empty());
             Ok(PromptSource {
+                window,
+                conditional: crate::schedules::conditional(conn, &run)?,
                 skill: skill_command(conn, &run)?,
                 space,
                 global_instructions,
@@ -1063,6 +1089,16 @@ fn claim_tickets(
             .flat_map(|json| serde_json::from_str::<Vec<String>>(json).unwrap_or_default())
             .collect::<Vec<_>>();
         if !required.iter().all(|tag| worker_tags.contains(tag)) {
+            continue;
+        }
+        // Independent rules can overlap. Serialize successive attempts of one periodic job.
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schedule_fires mine JOIN schedule_fires other
+            ON mine.schedule_id=other.schedule_id JOIN tickets t ON t.id=other.work_id
+            WHERE mine.work_id=? AND t.status IN ('claimed','running'))",
+            [&ticket_id],
+            |r| r.get::<_, bool>(0),
+        )? {
             continue;
         }
         let ticket = load_ticket(tx, &ticket_id)?;

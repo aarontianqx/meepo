@@ -64,22 +64,22 @@ Any code change that alters an observable contract or invariant must update its 
 
 Every specification uses these terms with strict, non-overlapping meanings:
 
-| Term                | Definition                                                                                                                                                           |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Space**           | Tenant and business boundary owning configuration, memberships, channels, memory entries, sessions, tickets, and schedules. Never shares data across spaces.         |
-| **Space member**    | An owner, operator or ordinary member. Only owners and operators are Space managers with Console access.                                                             |
-| **Channel**         | One registered IM bot application (e.g., a Feishu app) bound to exactly one Space. A Space may own multiple Channels.                                                |
-| **Window**          | A concrete conversation address under a Channel (`{channelId}:{chatId}:{subId}`) — a private chat, a group main stream, or a group thread.                           |
-| **Session**         | Durable conversation container bound at most 1:1 (while active) to a Window, pinned to a single Worker (`main` or `thread` kind).                                    |
-| **Turn**            | One in-session execution unit (`turnRef = {sessionId, sourceId}`) continuing an existing Session's context on its bound Worker.                                      |
-| **Subagent**        | A session-local collaborator with a private journal whose execution belongs to the current parent Run.                                                               |
-| **Ticket**          | An independent, self-contained asynchronous work unit with an explicit objective, executed in a fresh neutral directory on any eligible Worker.                      |
-| **Schedule**        | Durable server-side trigger (`at` one-shot or `cron` recurring) whose firing atomically produces either a `Ticket` (`create_ticket`) or a `Turn` (`resume_session`). |
-| **Run**             | A single execution attempt of either a `Ticket` or a `Turn` on a Worker, owning lease state, sequenced stream events, token usage, and terminal status.              |
-| **Worker**          | Self-hosted execution daemon connecting outbound to the server, managing isolated per-task directories, local/MCP tools, and an execution slot semaphore.            |
-| **Slot**            | Concurrency unit on a Worker bounding simultaneously executing Runs across both interactive Turns and asynchronous Tickets.                                          |
-| **Memory Entry**    | Curated, space-scoped knowledge document (`path`, `description`, `keywords`, `content`, monotonic `revision`) guarded by optimistic locking and tombstones.          |
-| **Canonical Event** | Durable, monotonically sequenced record in a Session transcript (`seq`) or Run execution journal (`clientSeq`), excluding transient streaming deltas.                |
+| Term                | Definition                                                                                                                                                                        |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Space**           | Tenant and business boundary owning configuration, memberships, channels, memory entries, sessions, tickets, and schedules. Never shares data across spaces.                      |
+| **Space member**    | An owner, operator or ordinary member. Only owners and operators are Space managers with Console access.                                                                          |
+| **Channel**         | One registered IM bot application (e.g., a Feishu app) bound to exactly one Space. A Space may own multiple Channels.                                                             |
+| **Window**          | A concrete conversation address under a Channel (`{channelId}:{chatId}:{subId}`) — a private chat, a group main stream, or a group thread.                                        |
+| **Session**         | Durable conversation container bound at most 1:1 (while active) to a Window, pinned to a single Worker (`main` or `thread` kind).                                                 |
+| **Turn**            | One in-session execution unit (`turnRef = {sessionId, sourceId}`) continuing an existing Session's context on its bound Worker.                                                   |
+| **Subagent**        | A session-local collaborator with a private journal whose execution belongs to the current parent Run.                                                                            |
+| **Ticket**          | An independent, self-contained asynchronous work unit with an explicit objective, executed in a fresh neutral directory on any eligible Worker.                                   |
+| **Schedule**        | Durable server-side trigger (`at` one-shot or `interval` / `cron` recurring) whose firing atomically produces either a `Ticket` (`create_ticket`) or a `Turn` (`resume_session`). |
+| **Run**             | A single execution attempt of either a `Ticket` or a `Turn` on a Worker, owning lease state, sequenced stream events, token usage, and terminal status.                           |
+| **Worker**          | Self-hosted execution daemon connecting outbound to the server, managing isolated per-task directories, local/MCP tools, and an execution slot semaphore.                         |
+| **Slot**            | Concurrency unit on a Worker bounding simultaneously executing Runs across both interactive Turns and asynchronous Tickets.                                                       |
+| **Memory Entry**    | Curated, space-scoped knowledge document (`path`, `description`, `keywords`, `content`, monotonic `revision`) guarded by optimistic locking and tombstones.                       |
+| **Canonical Event** | Durable, monotonically sequenced record in a Session transcript (`seq`) or Run execution journal (`clientSeq`), excluding transient streaming deltas.                             |
 
 ## 4. Reading Map
 
@@ -103,7 +103,7 @@ Read these to understand domain workflows, user-facing behavior, and state machi
 2. [**Interactive Session**](features/interactive-session.md) — Window session lifecycles, inbound decision chain, turn merging, `/new` and rebind transitions, and card streaming.
 3. [**Prompt and Context Assembly**](features/prompt-and-context.md) — Two-stage system prompt rendering, refresh timing, turn message framing, and cold-start event rehydration.
 4. [**Ticket Pipeline**](features/ticket-pipeline.md) — Asynchronous task state machine, conservative retry policy, idempotency keys, cancellation, and origin receipts.
-5. [**Triggers and Scheduling**](features/triggers-and-scheduling.md) — Unified `Schedule → Ticket | Turn | Run` execution model, cron/jitter/coalescing rules, and agent scheduling tools.
+5. [**Triggers and Scheduling**](features/triggers-and-scheduling.md) — Unified `Schedule → Ticket | Turn | Run` execution model, timing, concurrency and reporting policies, and agent scheduling tools.
 6. [**Space Memory**](features/memory.md) — Entry constraints, tombstone-backed revisions, paginated retrieval, trigram search, and memory tools.
 7. [**Management Console**](features/console.md) — Administrative and observational UI capabilities, role matrix, live transcript viewing, mailbox injection, and manual review.
 8. [**Session Subagents**](features/subagents.md) — Delegation, profiles, execution limits and local recovery.

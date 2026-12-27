@@ -195,6 +195,7 @@ mod attempts {
         );
 
         let done = CanonicalEvent::RunCompleted {
+            silent: false,
             result_summary: Some("all done".to_owned()),
             usage: None,
         };
@@ -380,6 +381,7 @@ mod attempts {
         assert_eq!(fallout.interrupted[0].run_id, run.0);
 
         let late = CanonicalEvent::RunCompleted {
+            silent: false,
             result_summary: Some("late".to_owned()),
             usage: None,
         };
@@ -405,6 +407,7 @@ mod attempts {
         let run = claim(&f, 2).await;
         start(&f, &created.id, &run, 3).await;
         let done = CanonicalEvent::RunCompleted {
+            silent: false,
             result_summary: None,
             usage: None,
         };
@@ -504,6 +507,7 @@ mod schedules {
 
     fn cron() -> NewSchedule {
         NewSchedule {
+            policy: Default::default(),
             space_id: String::new(),
             timing: ScheduleTiming::At { at: 1_000 },
             action: ScheduleAction::CreateTicket {
@@ -522,8 +526,67 @@ mod schedules {
             expected_last_fired_at: expected,
             fired_at: at,
             coalesced_count: 1,
-            stale: false,
+            revision: 0,
+            scheduled_at: 1000,
+            cursor: 1000,
             status_after: ScheduleStatus::Done,
+        }
+    }
+
+    #[tokio::test]
+    async fn busy_decisions_are_recorded_and_tickets_of_one_rule_are_serial() {
+        use meepo_core::BusyPolicy;
+        use meepo_server_domain::due_fire;
+        for (policy, outcome, total) in [
+            (BusyPolicy::Wait, "created", 2),
+            (BusyPolicy::IfIdle, "skipped_busy", 1),
+            (BusyPolicy::Coalesce, "coalesced", 1),
+        ] {
+            let f = fixture().await;
+            let mut input = cron();
+            input.space_id = f.space.id.clone();
+            input.timing = ScheduleTiming::Interval { seconds: 60 };
+            input.policy.busy_policy = Some(policy);
+            input.policy.max_fires = Some(2);
+            let rule = f.store.create_schedule(input, 0).await.unwrap();
+            let stale = due_fire(&rule, 60_000).unwrap();
+            let mut edit = rule.clone();
+            edit.status = ScheduleStatus::Paused;
+            let paused = f.store.revise_schedule(edit, None).await.unwrap();
+            assert_eq!(f.store.fire_schedule(stale).await.unwrap(), Fired::Skipped);
+            assert!(matches!(
+                f.store.revise_schedule(rule, None).await,
+                Err(DomainError::Conflict(_))
+            ));
+            let mut active = paused;
+            active.status = ScheduleStatus::Active;
+            let mut rule = f.store.revise_schedule(active, None).await.unwrap();
+            for at in [60_000, 120_000] {
+                f.store
+                    .fire_schedule(due_fire(&rule, at).unwrap())
+                    .await
+                    .unwrap();
+                rule = f.store.get_schedule(&rule.id).await.unwrap();
+            }
+            assert_eq!(rule.status, ScheduleStatus::Done);
+            assert_eq!(rule.last_outcome.as_deref(), Some(outcome));
+            assert_eq!(rule.fire_count, 2);
+            assert_eq!(
+                f.store
+                    .list_tickets(std::slice::from_ref(&f.space.id))
+                    .await
+                    .unwrap()
+                    .len(),
+                total
+            );
+            claim(&f, 120_000).await;
+            assert!(
+                f.store
+                    .claim_runs("w1", LEASE, 120_001)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
         }
     }
 
@@ -752,6 +815,7 @@ mod retrieval_authority {
             .store
             .create_schedule_as(
                 NewSchedule {
+                    policy: Default::default(),
                     space_id: f.space.id.clone(),
                     timing: ScheduleTiming::At { at: 1_000 },
                     action: ScheduleAction::CreateTicket {
@@ -774,7 +838,9 @@ mod retrieval_authority {
                 expected_last_fired_at: None,
                 fired_at: 1000,
                 coalesced_count: 1,
-                stale: false,
+                revision: 0,
+                scheduled_at: 1000,
+                cursor: 1000,
                 status_after: ScheduleStatus::Done,
             })
             .await

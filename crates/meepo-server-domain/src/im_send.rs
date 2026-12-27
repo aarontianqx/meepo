@@ -73,7 +73,7 @@ impl ServerTool for ImSend {
             description: "Send either a text notification or one file (1 byte to 10 MiB). \
                 Use filePath to deliver an attachment and set asImage=true for a native picture. \
                 Your final text answer already reaches the current conversation automatically. \
-                Omit targetChatId for this conversation. A session may also address another \
+                Omit targetChatId to stay in this conversation, including its thread, even for mentions. Only on explicit request address another \
                 bound group by targetChatId. At most 20 posts per hour."
                 .to_owned(),
             parameters: json!({
@@ -82,7 +82,7 @@ impl ServerTool for ImSend {
                 "properties": {
                     "filePath":{"type":"string","description":"Relative path of one regular file in this task directory. Omit text."},
                     "asImage":{"type":"boolean","description":"Only with filePath. Defaults to false."},
-                    "text": {"type": "string", "description": "The message text"},
+                    "text": {"type": "string", "description": "Message text. For Feishu mentions, use verified IDs in <at user_id=\"...\">name</at>."},
                     "targetChatId": {"type": "string", "description": "Another bound group chat to post into; omit for the current conversation"},
                 },
             }),

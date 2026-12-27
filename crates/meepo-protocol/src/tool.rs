@@ -83,9 +83,13 @@ pub fn reserved(name: &str) -> bool {
         || matches!(
             name,
             "im_send"
-                | "ticket_create"
+                | "create_background_task"
                 | "ask_user_question"
-                | "schedule_create"
+                | "schedule_followup"
+                | "schedule_update"
+                | "schedule_resume"
+                | "schedule_pause"
+                | "finish_silently"
                 | "schedule_list"
                 | "schedule_delete"
                 | "memory_read"

@@ -3,6 +3,7 @@
  * Incremental accounting stays on the Run even if the caller stops it.
  */
 export type Activity = 'model' | 'summary' | 'summary_request' | 'rebuild' | 'retry' | 'repeating';
+export type BusyPolicy = 'wait' | 'if_idle' | 'coalesce';
 export type ChannelKind = 'feishu';
 /**
  * A child's explicit assessment is distinct from successful execution.
@@ -32,6 +33,7 @@ export type ReasoningEffort = 'low' | 'high' | 'max';
  * Wire protocol family of a model endpoint.
  */
 export type ModelKind = 'openai' | 'openai_resp' | 'anthropic' | 'gemini';
+export type Notification = 'always' | 'when_needed';
 /**
  * Where a run is in its life.
  */
@@ -89,16 +91,33 @@ export type ScheduleAction =
       prompt: string;
       sessionId: string;
     };
-export type ScheduleStatus = ('active' | 'deleted') | 'done';
+export type ScheduleStatus = 'active' | 'paused' | 'done' | 'deleted';
 export type ScheduleTiming =
   | {
       at: number;
       kind: 'at';
     }
   | {
+      kind: 'interval';
+      seconds: number;
+    }
+  | {
       expression: string;
       kind: 'cron';
       timezone?: string | null;
+    };
+export type ScheduleChange =
+  | {
+      kind: 'pause';
+    }
+  | {
+      kind: 'resume';
+    }
+  | {
+      instruction?: string | null;
+      kind: 'update';
+      policy?: SchedulePolicy | null;
+      timing?: ScheduleTiming | null;
     };
 /**
  * `main` sessions follow the space's bound worker; `thread` sessions stay on the worker they
@@ -578,16 +597,34 @@ export interface Schedule {
    * The creating user, or `agent` when a machine turn created it.
    */
   createdByUserId: string;
+  cursor: number;
+  fireCount: number;
   id: string;
   lastFiredAt?: number | null;
+  lastOutcome: string | null;
+  lastScheduledAt: number | null;
+  ownerSessionId: string | null;
+  policy: SchedulePolicy;
+  revision: number;
   spaceId: string;
   status: ScheduleStatus;
   timing: ScheduleTiming;
 }
+export interface SchedulePolicy {
+  busyPolicy: BusyPolicy | null;
+  endAt: number | null;
+  maxFires: number | null;
+  notification: 'always' | 'when_needed';
+}
 export interface ScheduleBody {
   action: ScheduleAction;
+  policy?: SchedulePolicy | null;
   spaceId: string;
   timing: ScheduleTiming;
+}
+export interface ScheduleChangeBody {
+  change: ScheduleChange;
+  revision: number;
 }
 /**
  * A schedule with the instant it fires next, as the console lists it.
@@ -599,12 +636,19 @@ export interface ScheduleItem {
    * The creating user, or `agent` when a machine turn created it.
    */
   createdByUserId: string;
+  cursor: number;
+  fireCount: number;
   id: string;
   lastFiredAt?: number | null;
+  lastOutcome: string | null;
+  lastScheduledAt: number | null;
   /**
    * Null once the schedule is not active.
    */
   nextFireAt: number | null;
+  ownerSessionId: string | null;
+  policy: SchedulePolicy;
+  revision: number;
   spaceId: string;
   status: ScheduleStatus;
   timing: ScheduleTiming;

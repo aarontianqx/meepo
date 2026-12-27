@@ -412,6 +412,9 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
         "read_instructions".into(),
         Arc::new(prompt::Instructions(prepared.clone())),
     );
+    if prepared.conditional {
+        tools.insert("finish_silently".into(), Arc::new(prompt::FinishSilently));
+    }
     let resumed = Agent::resume(
         run.model.clone(),
         tools,
@@ -479,6 +482,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             &idempotency_key(ticket_id, *attempt),
         ),
     };
+    let text = prompt::context(&prepared, &text);
     let input = frame(
         &text,
         run.current_time,
@@ -499,6 +503,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             let mut spent = agent.usage();
             spent += additional_usage;
             CanonicalEvent::RunCompleted {
+                silent: agent.ended_by_tool(),
                 result_summary: summary,
                 usage: Some(Usage {
                     // Cached tokens are input too; the protocol has no finer breakdown yet.

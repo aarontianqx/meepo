@@ -36,6 +36,7 @@ import type {
   RunActivity,
   Schedule,
   ScheduleBody,
+  ScheduleChangeBody,
   ScheduleItem,
   Session,
   SessionEvent,
@@ -160,6 +161,8 @@ export const api = {
   listSchedules: (spaceId: string) =>
     request<ScheduleItem[]>('GET', `/api/schedules?spaceId=${enc(spaceId)}`),
   createSchedule: (input: ScheduleBody) => request<Schedule>('POST', '/api/schedules', input),
+  changeSchedule: (id: string, input: ScheduleChangeBody) =>
+    request<Schedule>('PATCH', '/api/schedules/' + enc(id), input),
   cancelSchedule: (id: string) => request<Schedule>('POST', `/api/schedules/${enc(id)}/cancel`),
 
   // Memory

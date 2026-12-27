@@ -25,8 +25,8 @@ pub use memory::{MemoryActor, MemoryEntry, MemoryMetadata, MemorySearchHit};
 pub use question::{Question, QuestionAnswer, QuestionOption, QuestionStatus};
 pub use run_view::{RunUsage, RunView, RunWork, TurnRef};
 pub use schedule::{
-    MAX_SCHEDULES_PER_SESSION, SCHEDULE_STALE_MS, Schedule, ScheduleAction, ScheduleItem,
-    ScheduleStatus, ScheduleTiming,
+    BusyPolicy, MAX_SCHEDULES_PER_SESSION, Notification, Schedule, ScheduleAction, ScheduleChange,
+    ScheduleItem, SchedulePolicy, ScheduleStatus, ScheduleTiming,
 };
 pub use session::{Session, SessionEvent, SessionKind, SessionStatus};
 pub use speaker::{QuotedMessage, Speaker, format_quoted_message, format_user_message};

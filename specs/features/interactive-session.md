@@ -72,11 +72,7 @@ While dispatch is paused, leave new inputs queued and continue accepting control
 
 ### Delivery Modes
 
-| Mode      | Behavior                                                                                           | Current Producers                                                         |
-| --------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `wait`    | Queue behind active execution. Only compatible consecutive inputs merge.                           | All active sources: IM messages, HTTP turns, mailbox, receipts, schedules |
-| `urgent`  | Abort active run immediately (`failed(interrupted)`) and start a new turn ahead of queued `wait`s. | Protocol-reserved (`400` on HTTP `/turns`)                                |
-| `if_idle` | Execute if idle; drop immediately as `dropped` if the session is busy.                             | Protocol-reserved (`400` on HTTP `/turns`)                                |
+Turns queue behind active execution. Only compatible consecutive inputs merge. System wakeups remain separate from user messages. A [schedule](triggers-and-scheduling.md) checks its busy policy before creating any Turn or Ticket. Skipping or coalescing a trigger produces a scheduling record without creating a Run. Only explicit interruption controls stop an active Run.
 
 ### Space Rebind and `/new` Transitions
 
@@ -137,7 +133,7 @@ The `im_send` tool lets an agent send a text notification, a file or a native im
   ```
 - **Destination**: Without `targetChatId`, the message goes to the caller's own window (under the thread's anchor message for a `thread` session, to the chat otherwise). An explicit current chat keeps that window. With another `targetChatId`, it goes to that chat's main stream, and the chat MUST be listed in `boundChatIds` of the caller's channel. A ticket run posts only to the window of its origin session and must omit `targetChatId`.
 - **Authorization**: The call needs the same running-run lease and resource match as the other tools (see the worker protocol); a run cannot post on behalf of a session or ticket it does not own.
-- **Prompt discipline**: The tool description tells the agent that its final answer already reaches the current conversation and `im_send` is not for delivering it.
+- **Prompt discipline**. The final answer returns automatically. For an extra post, keep the current chat and topic unless the user explicitly authorizes a different destination. Mentioning someone changes the recipients of notifications only. This guidance also covers external tools. In a Feishu topic, reply to the supplied message anchor in thread. If the anchor fails, avoid posting to the main chat as a fallback. These rules guide the model and do not restrict the host CLI.
 - **Rate limit**: A session or ticket may post at most **20** messages per hour; further calls fail with a validation error.
 - **Idempotency**: The tool call supplies a retry key derived from the run and the tool call. A retried call returns the recorded result without posting again, and the key is also passed to the platform as the message's dedup id.
 

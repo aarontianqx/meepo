@@ -1,4 +1,4 @@
-//! Cron timing: 5-field expressions in an IANA timezone, deterministic jitter, and the count of
+//! Cron timing: 5-field expressions in an IANA timezone, and the count of
 //! fires a schedule missed while the server was away.
 
 use jiff::Timestamp;
@@ -8,9 +8,6 @@ use meepo_core::DomainError;
 
 /// Missed fires are counted up to this many, so a long outage cannot stall a tick.
 const MAX_COALESCED: u32 = 10_000;
-
-/// Jitter never exceeds this, whatever the period.
-const MAX_JITTER_MS: i64 = 15 * 60_000;
 
 /// Days searched for the next match; the rarest valid expression (`0 0 29 2 *`) recurs within
 /// eight years.
@@ -110,49 +107,18 @@ impl CronExpr {
         }
     }
 
-    /// The first jittered fire after `base_ms`, the later of a schedule's creation and last fire.
-    pub fn next_fire(&self, schedule_id: &str, base_ms: i64, timezone: &str) -> Option<i64> {
-        let jitter = self.jitter_ms(schedule_id, base_ms, timezone);
-        // Ideal instants are compared before the jitter is added, so an instant whose jittered
-        // fire still lies ahead of `base_ms` is not skipped.
-        Some(self.next_after(base_ms - jitter, timezone)? + jitter)
-    }
-
-    /// How many jittered fires fall in `(base_ms, now]`, capped; they collapse into one fire.
-    pub fn missed_fires(&self, schedule_id: &str, base_ms: i64, timezone: &str, now: i64) -> u32 {
-        let jitter = self.jitter_ms(schedule_id, base_ms, timezone);
-        let mut cursor = base_ms - jitter;
+    /// Count missed slots and return the last represented one. Bound recovery work.
+    pub fn due(&self, base: i64, timezone: &str, now: i64) -> (u32, i64) {
+        let mut last = base;
         let mut count = 0;
         while count < MAX_COALESCED {
-            let Some(next) = self.next_after(cursor, timezone) else {
+            let Some(next) = self.next_after(last, timezone).filter(|t| *t <= now) else {
                 break;
             };
-            if next + jitter > now {
-                break;
-            }
+            last = next;
             count += 1;
-            cursor = next;
         }
-        count
-    }
-
-    /// A fixed offset per schedule, below a tenth of its period and 15 minutes, so schedules
-    /// written as `0 9 * * *` do not all fire in the same second yet stay predictable.
-    fn jitter_ms(&self, schedule_id: &str, base_ms: i64, timezone: &str) -> i64 {
-        let Some(first) = self.next_after(base_ms, timezone) else {
-            return 0;
-        };
-        let Some(second) = self.next_after(first, timezone) else {
-            return 0;
-        };
-        let cap = ((second - first) / 10).min(MAX_JITTER_MS);
-        if cap < 1 {
-            return 0;
-        }
-        let hash = schedule_id.bytes().fold(0u32, |hash, byte| {
-            hash.wrapping_mul(31).wrapping_add(u32::from(byte))
-        });
-        i64::from(hash) % cap
+        (count, last)
     }
 }
 
@@ -331,55 +297,12 @@ mod tests {
     }
 
     #[test]
-    fn jitter_is_stable_and_below_a_tenth_of_the_period() {
-        let expr = CronExpr::parse("0 9 * * *").unwrap();
+    fn calendar_slots_have_no_offset() {
+        let expr = CronExpr::parse("0 10 * * *").unwrap();
         let base = at("2026-12-12T00:00:00Z");
-        let first = expr.jitter_ms("sch_a", base, "UTC");
-        assert_eq!(first, expr.jitter_ms("sch_a", base, "UTC"));
-        // A daily period caps the jitter at 15 minutes.
-        for id in ["sch_a", "sch_b", "sch_c", "a-much-longer-schedule-id"] {
-            let jitter = expr.jitter_ms(id, base, "UTC");
-            assert!((0..MAX_JITTER_MS).contains(&jitter), "{id}: {jitter}");
-        }
-        // Different ids spread out.
-        let spread: std::collections::BTreeSet<i64> = (0..20)
-            .map(|n| expr.jitter_ms(&format!("sch_{n}"), base, "UTC"))
-            .collect();
-        assert!(spread.len() > 10);
-        // A minute-level expression has a 6s cap: jitter stays below it.
-        let every_minute = CronExpr::parse("* * * * *").unwrap();
-        assert!(every_minute.jitter_ms("sch_a", base, "UTC") < 6_000);
-    }
-
-    #[test]
-    fn missed_fires_are_counted_behind_the_jitter() {
-        let expr = CronExpr::parse("0 * * * *").unwrap();
-        let base = at("2026-12-12T00:00:00Z");
-        let jitter = expr.jitter_ms("sch_a", base, "UTC");
-        let hour = 3_600_000;
-        // The 00:00 slot fires at `jitter` after `base`, so it counts as the first miss.
-        assert!(jitter > 0);
-        let now = base + 3 * hour + jitter - 1;
-        assert_eq!(expr.missed_fires("sch_a", base, "UTC", now), 3);
-        assert_eq!(expr.missed_fires("sch_a", base, "UTC", now + 1), 4);
-        assert_eq!(expr.missed_fires("sch_a", base, "UTC", base), 0);
-    }
-
-    #[test]
-    fn the_next_fire_includes_the_jitter() {
-        let expr = CronExpr::parse("0 9 * * *").unwrap();
-        let base = at("2026-12-12T00:00:00Z");
-        let jitter = expr.jitter_ms("sch_a", base, "UTC");
-        assert_eq!(
-            expr.next_fire("sch_a", base, "UTC"),
-            Some(at("2026-12-12T09:00:00Z") + jitter)
-        );
-        // A base inside the jitter window of the 09:00 instant still sees that fire ahead.
-        assert!(jitter > 1);
-        let inside = at("2026-12-12T09:00:00Z") + jitter / 2;
-        assert_eq!(
-            expr.next_fire("sch_a", inside, "UTC"),
-            Some(at("2026-12-12T09:00:00Z") + jitter)
-        );
+        let ten = at("2026-12-12T02:00:00Z");
+        assert_eq!(expr.next_after(base, "Asia/Shanghai"), Some(ten));
+        assert_eq!(expr.due(base, "Asia/Shanghai", ten - 1).0, 0);
+        assert_eq!(expr.due(base, "Asia/Shanghai", ten), (1, ten));
     }
 }

@@ -87,7 +87,7 @@ The landing page of a Space answers "is everything fine, and what should I do ne
 
 ### 4.5 Schedules
 
-Lists **Active** schedules (soonest `nextFireAt` first, with a plain-English timing such as "Weekdays at 09:00 (Asia/Shanghai)") and **Finished** ones (`done`), and cancels active schedules (`POST /api/schedules/:id/cancel`). The creation dialog offers _once at a time_ or _repeating_ (presets for common cron shapes plus a raw 5-field expression, interpreted in the Space timezone) and an action of _create a ticket_ or _send a prompt to a conversation_ (`resume_session`).
+Show active schedules in next-fire order, paused rules and completed rules separately. Show timing, management scope, destination, busy and reporting policies, limits, fire count and last outcome. The last trigger distinguishes due time from processing time. Create a follow-up or independent Ticket on a future date, fixed interval or five-field calendar schedule in the selected timezone. Edit timing, instructions or policy, pause, resume or cancel future triggers. Concurrent changes require a refresh. Work already created remains independent.
 
 ### 4.6 Memory & Conflict Recovery
 

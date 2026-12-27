@@ -15,6 +15,10 @@ pub struct PrepareParams {
 #[serde(rename_all = "camelCase")]
 pub struct PrepareResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<ChatWindow>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conditional: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<String>,
     pub base: String,
     pub timezone: String,
@@ -22,4 +26,13 @@ pub struct PrepareResult {
     pub global: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+}
+
+/// The platform message address for the current input, not a grant to send elsewhere.
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatWindow {
+    pub chat_id: String,
+    pub thread_id: Option<String>,
+    pub reply_message_id: Option<String>,
 }

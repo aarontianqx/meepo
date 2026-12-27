@@ -615,6 +615,18 @@ export const fixtures = {
       "objective": "nightly audit"
     },
     "status": "active",
+    "policy": {
+      "busyPolicy": null,
+      "notification": "always",
+      "endAt": null,
+      "maxFires": null
+    },
+    "ownerSessionId": null,
+    "revision": 0,
+    "fireCount": 0,
+    "cursor": 1000000,
+    "lastScheduledAt": null,
+    "lastOutcome": null,
     "createdByUserId": "alice",
     "createdAt": 1000000
   } satisfies Contract.Schedule,
@@ -632,11 +644,51 @@ export const fixtures = {
         "objective": "nightly audit"
       },
       "status": "active",
+      "policy": {
+        "busyPolicy": null,
+        "notification": "always",
+        "endAt": null,
+        "maxFires": null
+      },
+      "ownerSessionId": null,
+      "revision": 0,
+      "fireCount": 0,
+      "cursor": 1000000,
+      "lastScheduledAt": null,
+      "lastOutcome": null,
       "createdByUserId": "alice",
       "createdAt": 1000000,
       "nextFireAt": 0
     }
   ] satisfies Contract.ScheduleItem[],
+  pausedSchedule: {
+    "id": "sch_12",
+    "spaceId": "sp_1",
+    "timing": {
+      "kind": "cron",
+      "expression": "0 9 * * *",
+      "timezone": "UTC"
+    },
+    "action": {
+      "kind": "create_ticket",
+      "objective": "nightly audit"
+    },
+    "status": "paused",
+    "policy": {
+      "busyPolicy": null,
+      "notification": "always",
+      "endAt": null,
+      "maxFires": null
+    },
+    "ownerSessionId": null,
+    "revision": 1,
+    "fireCount": 0,
+    "cursor": 1000000,
+    "lastScheduledAt": null,
+    "lastOutcome": null,
+    "createdByUserId": "alice",
+    "createdAt": 1000000
+  } satisfies Contract.Schedule,
   cancelledSchedule: {
     "id": "sch_12",
     "spaceId": "sp_1",
@@ -650,6 +702,18 @@ export const fixtures = {
       "objective": "nightly audit"
     },
     "status": "deleted",
+    "policy": {
+      "busyPolicy": null,
+      "notification": "always",
+      "endAt": null,
+      "maxFires": null
+    },
+    "ownerSessionId": null,
+    "revision": 2,
+    "fireCount": 0,
+    "cursor": 1000000,
+    "lastScheduledAt": null,
+    "lastOutcome": null,
     "createdByUserId": "alice",
     "createdAt": 1000000
   } satisfies Contract.Schedule,

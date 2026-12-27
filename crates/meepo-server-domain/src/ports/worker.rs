@@ -57,6 +57,8 @@ pub enum PromptOrigin {
 /// What `prompt.prepare` renders from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PromptSource {
+    pub window: Option<meepo_protocol::prompt::ChatWindow>,
+    pub conditional: bool,
     pub skill: Option<String>,
     pub space: Space,
     /// The administrators' instructions for every space, when set.

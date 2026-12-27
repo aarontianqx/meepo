@@ -30,6 +30,11 @@ pub struct ToolImage {
 /// It must stop promptly when `cancel` fires; the loop waits for it.
 #[async_trait]
 pub trait Tool: Send + Sync {
+    /// A successful call ends this turn. Such tools must be invoked alone.
+    fn terminal(&self) -> bool {
+        false
+    }
+
     /// Keys which must not also appear in another call of the same parallel batch.
     fn exclusive(&self, _args: &Value) -> Vec<String> {
         vec![]

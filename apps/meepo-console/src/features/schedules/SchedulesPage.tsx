@@ -27,7 +27,7 @@ import {
 } from '../../ui/Misc';
 import { useConfirm } from '../../ui/Modal';
 import { useAction } from '../../ui/useAction';
-import { NewScheduleModal } from './NewScheduleModal';
+import { ScheduleModal } from './ScheduleModal';
 
 export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
   const space = useSpace();
@@ -37,6 +37,7 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
     interval: 10_000,
   });
   const sessions = useSessions(space.id, { closed: false, source: 'all', search: '' });
+  const [editing, setEditing] = useState<ScheduleItem>();
   const [creating, setCreating] = useState(Boolean(query.get('new')));
 
   useEffect(() => {
@@ -49,6 +50,21 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
   const active = visible
     .filter((s) => s.status === 'active')
     .sort((a, b) => (a.nextFireAt ?? Infinity) - (b.nextFireAt ?? Infinity));
+  const paused = visible.filter((s) => s.status === 'paused');
+  const toggle = async (s: ScheduleItem) => {
+    const pause = s.status === 'active';
+    if (
+      await run(
+        () =>
+          api.changeSchedule(s.id, {
+            revision: s.revision,
+            change: { kind: pause ? 'pause' : 'resume' },
+          }),
+        { success: pause ? 'Schedule paused' : 'Schedule resumed', key: s.id }
+      )
+    )
+      invalidate(keys.schedules(space.id));
+  };
   const finished = visible
     .filter((s) => s.status === 'done')
     .sort((a, b) => (b.lastFiredAt ?? 0) - (a.lastFiredAt ?? 0));
@@ -97,6 +113,27 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
               </>
             ) : null}
           </span>
+          {schedule.action.kind === 'create_ticket' && schedule.action.originSessionId && (
+            <a href={spaceHref(space.id, 'conversations', schedule.action.originSessionId)}>
+              Result destination
+            </a>
+          )}
+        </div>
+        <div className='sched-sub'>
+          <span>
+            {
+              { wait: 'Queue', if_idle: 'Skip if busy', coalesce: 'Keep one pending' }[
+                schedule.policy.busyPolicy ?? (schedule.timing.kind === 'at' ? 'wait' : 'coalesce')
+              ]
+            }
+          </span>
+          <span>{schedule.ownerSessionId ? 'Conversation rule' : 'Console rule'}</span>
+          {schedule.policy.notification === 'when_needed' && <span>Only report when needed</span>}
+          <span>
+            {schedule.fireCount}
+            {schedule.policy.maxFires ? '/' + schedule.policy.maxFires : ''} triggers
+          </span>
+          {schedule.policy.endAt && <span>Ends {absoluteTime(schedule.policy.endAt)}</span>}
         </div>
       </div>
       <div className='sched-when'>
@@ -105,15 +142,20 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
             Next <Time at={schedule.nextFireAt} />
           </Badge>
         ) : (
-          <Badge>Finished</Badge>
+          <Badge>{schedule.status === 'paused' ? 'Paused' : 'Finished'}</Badge>
         )}
         {schedule.lastFiredAt ? (
           <span
             className='faint'
             style={{ fontSize: 12 }}
-            title={absoluteTime(schedule.lastFiredAt)}
+            title={
+              'Processed ' +
+              absoluteTime(schedule.lastFiredAt) +
+              (schedule.lastScheduledAt ? ' · Due ' + absoluteTime(schedule.lastScheduledAt) : '')
+            }
           >
-            Last ran <Time at={schedule.lastFiredAt} />
+            {schedule.lastOutcome?.replaceAll('_', ' ') ?? 'Triggered'}{' '}
+            <Time at={schedule.lastFiredAt} />
           </span>
         ) : (
           <span className='faint' style={{ fontSize: 12 }}>
@@ -122,15 +164,27 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
         )}
       </div>
       {canCancel ? (
-        <Button
-          variant='ghost'
-          size='sm'
-          icon='x'
-          aria-label='Cancel schedule'
-          title='Cancel schedule'
-          loading={pendingKey === schedule.id}
-          onClick={() => void cancel(schedule)}
-        />
+        <div className='row'>
+          <Button size='sm' onClick={() => setEditing(schedule)}>
+            Edit
+          </Button>
+          <Button
+            size='sm'
+            disabled={pendingKey === schedule.id}
+            onClick={() => void toggle(schedule)}
+          >
+            {schedule.status === 'paused' ? 'Resume' : 'Pause'}
+          </Button>
+          <Button
+            variant='ghost'
+            size='sm'
+            icon='x'
+            aria-label='Cancel schedule'
+            title='Cancel schedule'
+            loading={pendingKey === schedule.id}
+            onClick={() => void cancel(schedule)}
+          />
+        </div>
       ) : null}
     </li>
   );
@@ -175,6 +229,12 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
                 <ul className='card sched-list'>{active.map((s) => row(s, true))}</ul>
               )}
             </section>
+            {paused.length > 0 && (
+              <section>
+                <SectionTitle>Paused ({paused.length})</SectionTitle>
+                <ul className='card sched-list'>{paused.map((s) => row(s, true))}</ul>
+              </section>
+            )}
             {finished.length > 0 ? (
               <section>
                 <SectionTitle>Finished ({finished.length})</SectionTitle>
@@ -184,9 +244,13 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
           </>
         )}
       </Page>
-      {creating ? (
-        <NewScheduleModal
-          onClose={() => setCreating(false)}
+      {creating || editing ? (
+        <ScheduleModal
+          existing={editing}
+          onClose={() => {
+            setCreating(false);
+            setEditing(undefined);
+          }}
           sessions={sessions.rows}
           more={!!sessions.more}
           load={() => void sessions.load()}

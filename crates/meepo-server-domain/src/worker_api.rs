@@ -349,7 +349,9 @@ impl WorkerApi {
             }
         };
         Ok(PrepareResult {
-            base,
+            window: source.window,
+            conditional: source.conditional,
+            base: format!("{base}\n{}", include_str!("../prompts/behavior.md").trim()),
             timezone,
             skill: source.skill,
             global: source.global_instructions,

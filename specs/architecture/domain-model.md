@@ -230,12 +230,12 @@ At most one question per session is `open`: opening a question supersedes the pr
 
 ### Schedule & ScheduleFire
 
-- **Schedule**:
-  - `id`, `spaceId`, `createdByUserId` (initiating user ID, or `'agent'` for machine turns), `createdAt`, `lastFiredAt?`.
-  - `timing`: `{ kind: 'at', at: integer }` or `{ kind: 'cron', expression: string, timezone?: string }`.
-  - `action`: `{ kind: 'create_ticket', objective, contextSummary?, requiredTags?, originSessionId? }` or `{ kind: 'resume_session', sessionId, prompt }` (capped at **50** active `resume_session` schedules per session).
-  - `status`: `'active' | 'done' | 'deleted'`.
-- **ScheduleFire**: `{ id ('<scheduleId>:<timestamp>'), scheduleId, workId, createdAt }`, recorded atomically with the materialized Ticket or Turn.
+- **Schedule** stores `id`, `spaceId`, `createdByUserId`, `createdAt`, `ownerSessionId?`, `revision` and `status` (`active`, `paused`, `done` or `deleted`).
+  - `timing` is `{kind: "at", at}`, `{kind: "interval", seconds}` or `{kind: "cron", expression, timezone?}`.
+  - `action` is `{kind: "create_ticket", objective, contextSummary?, requiredTags?, originSessionId?}` or `{kind: "resume_session", sessionId, prompt}`.
+  - `policy` contains `busyPolicy?` (`wait`, `coalesce` or `if_idle`), `notification` (`always` or `when_needed`), `endAt?` and `maxFires?`. Time fields use Unix milliseconds.
+  - `cursor` anchors the next search. `fireCount`, `lastFiredAt?`, `lastScheduledAt?` and `lastOutcome?` record decisions separately from execution results.
+- **ScheduleFire** records `scheduleId`, `scheduledAt`, `firedAt`, `coalescedCount`, `conditional`, `outcome` (`queued`, `created`, `coalesced` or `skipped_busy`) and `workId?` for the emitted Run or Ticket. See [scheduling rules](../features/triggers-and-scheduling.md).
 
 ### Run & RunEvent
 

@@ -296,10 +296,11 @@ impl Team {
             "For public research use only the provided web_search and fetch_url tools, never shell or other routes. Report the URLs actually read. If a requested source fails, explain the gap and mark a substitute or snippet as partial."
         };
         let system = format!(
-            "You are a delegated {} agent. Shared working directory: {}. {} {access} {network} Follow the parent's instructions. Verify files again on follow-up. Report concise findings, evidence, tests and uncertainty to the parent only. Never assume an interrupted action succeeded. If materials are unavailable, stop guessing and tell the parent exactly what is missing. Start the final report with one line OUTCOME done, OUTCOME partial or OUTCOME blocked. Follow with findings and limitations.",
+            "You are a delegated {} agent. Shared working directory: {}. {} {access} {network} {}",
             profile.name(),
             ctx.dir.display(),
-            role
+            role,
+            include_str!("../../prompts/delegation.md").trim()
         );
         let mut prepared = ctx.prepared.clone();
         prepared.skill = None;

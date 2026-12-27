@@ -6,6 +6,7 @@
   "scripts": {
     "prepare": "simple-git-hooks",
     "check": "moon run :lint :typecheck :test && node scripts/check-specs.mjs && node scripts/gen-types.mjs --check",
+    "prompt:preview": "node scripts/prompt-preview.mjs",
     "gen:types": "node scripts/gen-types.mjs",
     "check:specs": "node scripts/check-specs.mjs",
     "build": "moon run meepo-console:build",

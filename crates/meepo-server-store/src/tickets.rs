@@ -369,6 +369,15 @@ fn report(conn: &Connection, ticket_id: &str, now: i64) -> Result<Ticket, StoreE
     if fresh == 0 {
         return Ok(ticket);
     }
+    if ticket.status == TicketStatus::Completed
+        && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE ticket_id=?1 AND attempt=?2 AND silent=1)",
+            params![ticket.id, ticket.attempt],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Ok(ticket);
+    }
     let session = load_session(conn, origin)?;
     let text = receipt_text(&ticket);
     if session.status == SessionStatus::Closed {

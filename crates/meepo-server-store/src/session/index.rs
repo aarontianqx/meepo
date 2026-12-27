@@ -59,7 +59,7 @@ pub(super) fn items(
         "SELECT {SESSION_COLUMNS},title,chat_label,author,revision,
         (SELECT count(*) FROM runs WHERE session_id=sessions.id AND status='queued'),
         (SELECT count(*) FROM runs WHERE session_id=sessions.id AND status IN ('running','dispatched')),
-        (SELECT count(*) FROM schedules WHERE session_id=sessions.id AND status='active')
+        (SELECT count(*) FROM schedules WHERE (owner_session_id=sessions.id OR session_id=sessions.id) AND status='active')
         FROM sessions WHERE {condition}"))?;
     Ok(stmt
         .query_map(params, |r| {

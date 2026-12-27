@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use meepo_core::{
-    Clock, DomainError, ScheduleAction, ScheduleItem, ScheduleTiming, format_time, parse_instant,
+    BusyPolicy, Clock, DomainError, Notification, ScheduleAction, ScheduleChange, ScheduleItem,
+    SchedulePolicy, ScheduleTiming, format_time, parse_instant,
 };
 use meepo_protocol::tool::{ServerToolSpec, ToolAvailability, ToolEffect};
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::ports::{NewTicket, RunContext, Store};
@@ -38,30 +38,35 @@ impl Orchestration {
     }
 }
 
-/// The four tools over one `Orchestration`.
-pub fn orchestration_tools(orchestration: Arc<Orchestration>) -> Vec<Arc<dyn ServerTool>> {
-    [
-        Op::CronCreate,
-        Op::CronList,
-        Op::CronDelete,
-        Op::TicketCreate,
-    ]
-    .into_iter()
-    .map(|op| {
-        Arc::new(OrchestrationTool {
-            op,
-            orchestration: orchestration.clone(),
-        }) as Arc<dyn ServerTool>
-    })
-    .collect()
-}
-
 #[derive(Debug, Clone, Copy)]
 enum Op {
-    CronCreate,
-    CronList,
-    CronDelete,
-    TicketCreate,
+    Followup,
+    Background,
+    List,
+    Update,
+    Pause,
+    Resume,
+    Delete,
+}
+const OPS: [Op; 7] = [
+    Op::Followup,
+    Op::Background,
+    Op::List,
+    Op::Update,
+    Op::Pause,
+    Op::Resume,
+    Op::Delete,
+];
+
+pub fn orchestration_tools(orchestration: Arc<Orchestration>) -> Vec<Arc<dyn ServerTool>> {
+    OPS.into_iter()
+        .map(|op| {
+            Arc::new(OrchestrationTool {
+                op,
+                orchestration: orchestration.clone(),
+            }) as Arc<dyn ServerTool>
+        })
+        .collect()
 }
 
 struct OrchestrationTool {
@@ -69,13 +74,18 @@ struct OrchestrationTool {
     orchestration: Arc<Orchestration>,
 }
 
-/// When to fire: an ISO 8601 time with an offset (or epoch milliseconds) once, or a cron
-/// expression repeatedly.
 #[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum TimingArg {
+    Now,
+    After {
+        seconds: u32,
+    },
     At {
-        at: AtArg,
+        at: String,
+    },
+    Interval {
+        seconds: u32,
     },
     Cron {
         expression: String,
@@ -83,101 +93,181 @@ enum TimingArg {
     },
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum AtArg {
-    Iso(String),
-    Millis(f64),
-}
-
-#[derive(Deserialize)]
-struct CronCreateArgs {
-    prompt: String,
-    timing: TimingArg,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CronDeleteArgs {
-    schedule_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TicketCreateArgs {
-    objective: String,
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Args {
+    timing: Option<TimingArg>,
+    instruction: Option<String>,
+    objective: Option<String>,
     context_summary: Option<String>,
     required_tags: Option<Vec<String>>,
-    timing: Option<TimingArg>,
+    schedule_id: Option<String>,
+    notification: Option<Notification>,
+    busy_policy: Option<BusyPolicy>,
+    end_at: Option<String>,
+    max_fires: Option<u32>,
 }
 
-fn args<T: DeserializeOwned>(value: Value) -> Result<T, DomainError> {
-    serde_json::from_value(value).map_err(|e| DomainError::Validation(format!("arguments: {e}")))
+impl Args {
+    fn policy(&self, mut p: SchedulePolicy) -> Result<SchedulePolicy, DomainError> {
+        if let Some(v) = self.busy_policy {
+            p.busy_policy = Some(v)
+        }
+        if let Some(v) = self.notification {
+            p.notification = v
+        }
+        if let Some(v) = &self.end_at {
+            p.end_at = if v.is_empty() {
+                None
+            } else {
+                Some(parse_instant(v)?)
+            }
+        }
+        if let Some(v) = self.max_fires {
+            p.max_fires = (v > 0).then_some(v);
+        }
+        Ok(p)
+    }
+}
+
+fn schedule_fields(immediate: bool) -> Value {
+    let seconds = |kind: &str, minimum: u32| {
+        json!({
+            "type": "object", "required": ["kind", "seconds"],
+            "properties": {"kind":{"const":kind},"seconds":{"type":"integer","minimum":minimum}},
+            "additionalProperties":false
+        })
+    };
+    let mut forms = vec![
+        seconds("after", 1),
+        json!({
+            "type":"object","required":["kind","at"],
+            "properties":{
+                "kind":{"const":"at"},
+                "at":{"type":"string","description":"ISO 8601 including UTC offset"}
+            },
+            "additionalProperties":false
+        }),
+        seconds("interval", 60),
+        json!({
+            "type":"object","required":["kind","expression"],
+            "properties":{
+                "kind":{"const":"cron"},
+                "expression":{"type":"string","description":"Five calendar fields: minute hour day month weekday"},
+                "timezone":{"type":"string","description":"IANA timezone, defaults to Space timezone"}
+            },
+            "additionalProperties":false
+        }),
+    ];
+    if immediate {
+        forms.push(json!({
+            "type":"object","required":["kind"],
+            "properties":{"kind":{"const":"now"}},"additionalProperties":false
+        }));
+    }
+    json!({
+        "timing":{
+            "oneOf":forms,
+            "description":"after for a one-time delay, at for a specific instant, interval for elapsed time, cron for recurring wall clock times. For exactly one check prefer after or at."
+        },
+        "notification":{
+            "enum":["always","when_needed"],
+            "description":"Defaults to always. Use when_needed to report changes or exceptions only. Describe the conditions in the task."
+        },
+        "busyPolicy":{
+            "enum":["wait","if_idle","coalesce"],
+            "description":"Queue each (default once), skip if busy, or keep one pending (default recurring)."
+        },
+        "endAt":{
+            "type":"string",
+            "description":"Optional recurring cutoff ISO 8601 with offset. Empty string clears on update."
+        },
+        "maxFires":{
+            "type":"integer","minimum":0,
+            "description":"Set this for every bounded recurrence, even when reporting only changes. Count checks including skips, independently of messages. Omit only for indefinite recurrence or one-shot timing. Zero clears on update."
+        }
+    })
+}
+
+impl Op {
+    fn spec(self) -> ServerToolSpec {
+        let text = json!({"type":"string","minLength":1});
+        let mut props = match self {
+            Self::Background => schedule_fields(true),
+            Self::Followup | Self::Update => schedule_fields(false),
+            _ => json!({}),
+        };
+        if !matches!(self, Self::Background | Self::Followup | Self::List) {
+            props["scheduleId"] = text.clone();
+        }
+        let (name, description, required) = match self {
+            Self::Followup => {
+                props["instruction"] = text;
+                (
+                    "schedule_followup",
+                    include_str!("../prompts/schedule_followup.md").trim(),
+                    vec!["instruction", "timing"],
+                )
+            }
+            Self::Background => {
+                props["objective"] = text;
+                props["contextSummary"] = json!({"type":"string","description":"Any context needed to work independently."});
+                props["requiredTags"] = json!({"type":"array","items":{"type":"string"}});
+                (
+                    "create_background_task",
+                    include_str!("../prompts/create_background_task.md").trim(),
+                    vec!["objective", "timing"],
+                )
+            }
+            Self::List => (
+                "schedule_list",
+                "List active and paused rules owned by this conversation, including scheduled background tasks. List on request or to resolve a missing ID. If given a schedule ID, use the requested operation directly.",
+                vec![],
+            ),
+            Self::Pause => (
+                "schedule_pause",
+                "Pause future triggers of a rule owned by this conversation.",
+                vec!["scheduleId"],
+            ),
+            Self::Resume => (
+                "schedule_resume",
+                "Resume future triggers without replaying paused occurrences.",
+                vec!["scheduleId"],
+            ),
+            Self::Delete => (
+                "schedule_delete",
+                "Cancel future triggers only. Existing work continues.",
+                vec!["scheduleId"],
+            ),
+            Self::Update => {
+                props["instruction"] = json!({"type":"string","description":"Replace the follow-up instruction or background objective."});
+                (
+                    "schedule_update",
+                    "Change supplied fields of this conversation's schedule. Preserve its execution context and target.",
+                    vec!["scheduleId"],
+                )
+            }
+        };
+        ServerToolSpec {
+            binding: None,
+            upload: false,
+            name: name.into(),
+            description: description.into(),
+            parameters: json!({"type":"object","properties":props,"additionalProperties":false,"required":required}),
+            effect: if matches!(self, Self::List) {
+                ToolEffect::Read
+            } else {
+                ToolEffect::Write
+            },
+            availability: ToolAvailability::SessionOnly,
+        }
+    }
 }
 
 #[async_trait]
 impl ServerTool for OrchestrationTool {
     fn spec(&self) -> ServerToolSpec {
-        let timing = json!({
-            "oneOf": [
-                {"type": "object", "required": ["kind", "at"], "properties": {
-                    "kind": {"const": "at"},
-                    "at": {"description": "When to fire once: an ISO 8601 time with a UTC offset, e.g. \"2026-11-17T09:00:00+08:00\" (preferred, use the timezone of the times you were shown), or Unix epoch milliseconds"}}},
-                {"type": "object", "required": ["kind", "expression"], "properties": {
-                    "kind": {"const": "cron"},
-                    "expression": {"type": "string", "description": "5-field cron expression, e.g. \"30 9 * * 1-5\""},
-                    "timezone": {"type": "string", "description": "IANA timezone, e.g. \"Asia/Shanghai\""}}},
-            ]
-        });
-        let (name, description, parameters, effect) = match self.op {
-            Op::CronCreate => (
-                "schedule_create",
-                "Schedule a future wakeup of THIS session with a prompt, preserving this \
-                 conversation's context. Use timing kind \"at\" for a one-shot wakeup and kind \
-                 \"cron\" for a recurring wakeup. For independent background work that does not \
-                 need this context, use ticket_create.",
-                json!({"type": "object", "required": ["prompt", "timing"], "properties": {
-                    "prompt": {"type": "string", "description": "Prompt injected into this session when the schedule fires"},
-                    "timing": timing}}),
-                ToolEffect::Write,
-            ),
-            Op::CronList => (
-                "schedule_list",
-                "List all schedules (wakeups) registered for this session.",
-                json!({"type": "object", "properties": {}}),
-                ToolEffect::Read,
-            ),
-            Op::CronDelete => (
-                "schedule_delete",
-                "Cancel a schedule previously created for this session.",
-                json!({"type": "object", "required": ["scheduleId"], "properties": {
-                    "scheduleId": {"type": "string", "description": "ID of the schedule to cancel"}}}),
-                ToolEffect::Write,
-            ),
-            Op::TicketCreate => (
-                "ticket_create",
-                "Create an independent background task with a self-contained objective \
-                 (optionally scheduled via timing). It runs in a fresh context with no access to \
-                 this conversation. Use for heavy multi-step work, PR-producing changes, or \
-                 recurring audits. In contrast, schedule_create wakes up THIS session and preserves \
-                 its context.",
-                json!({"type": "object", "required": ["objective"], "properties": {
-                    "objective": {"type": "string", "description": "Self-contained objective; the ticket has no access to this conversation"},
-                    "contextSummary": {"type": "string", "description": "Extra context the ticket needs to accomplish the objective"},
-                    "requiredTags": {"type": "array", "items": {"type": "string"}, "description": "Worker tags required to run the ticket"},
-                    "timing": timing}}),
-                ToolEffect::Write,
-            ),
-        };
-        ServerToolSpec {
-            binding: None,
-            upload: false,
-            name: name.to_owned(),
-            description: description.to_owned(),
-            parameters,
-            effect,
-            availability: ToolAvailability::SessionOnly,
-        }
+        self.op.spec()
     }
 
     async fn call(&self, ctx: &RunContext, input: Value) -> Result<Value, DomainError> {
@@ -192,54 +282,57 @@ impl ServerTool for OrchestrationTool {
         let local = Local {
             timezone: &timezone,
         };
-        match self.op {
-            Op::CronCreate => {
-                let a: CronCreateArgs = args(input)?;
-                let timing = o.timing(a.timing, &timezone)?;
-                let schedule = o
-                    .schedules
-                    .create_as(
-                        &ctx.space_id,
-                        timing,
-                        ScheduleAction::ResumeSession {
-                            session_id: session_id.to_owned(),
-                            prompt: a.prompt,
-                        },
-                        author,
-                        crate::Initiator::Run(ctx.run_id.clone()),
-                    )
-                    .await?;
-                Ok(local.view(&crate::scheduler::item(schedule)))
+        let spec = self.op.spec();
+        if input.as_object().is_none_or(|m| {
+            m.keys()
+                .any(|k| spec.parameters["properties"].get(k).is_none())
+        }) {
+            return Err(DomainError::Validation("Unexpected tool arguments".into()));
+        }
+        let mut a: Args = serde_json::from_value(input)
+            .map_err(|e| DomainError::Validation(format!("arguments: {e}")))?;
+        let missing = |key: &str| DomainError::Validation(format!("Missing {key}"));
+        let action = match self.op {
+            Op::List => {
+                return Ok(Value::Array(
+                    o.schedules
+                        .session_schedules(session_id)
+                        .await?
+                        .iter()
+                        .map(|i| local.view(i))
+                        .collect(),
+                ));
             }
-            Op::CronList => {
-                let items = o.schedules.session_schedules(session_id).await?;
-                Ok(Value::Array(items.iter().map(|i| local.view(i)).collect()))
-            }
-            Op::CronDelete => {
-                let a: CronDeleteArgs = args(input)?;
-                o.schedules
-                    .cancel_in_session(session_id, &a.schedule_id)
-                    .await?;
-                Ok(json!({"deleted": true}))
-            }
-            Op::TicketCreate => {
-                let a: TicketCreateArgs = args(input)?;
-                if a.objective.trim().is_empty() {
-                    return Err(DomainError::Validation(
-                        "a ticket objective must not be empty".to_owned(),
-                    ));
-                }
-                let Some(timing) = a.timing else {
+            Op::Followup => ScheduleAction::ResumeSession {
+                session_id: session_id.into(),
+                prompt: a.instruction.take().ok_or_else(|| missing("instruction"))?,
+            },
+            Op::Background => {
+                let objective = a
+                    .objective
+                    .take()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| missing("objective"))?;
+                if matches!(a.timing, Some(TimingArg::Now)) {
+                    if a.notification == Some(Notification::WhenNeeded)
+                        || a.busy_policy.is_some()
+                        || a.end_at.is_some()
+                        || a.max_fires.is_some()
+                    {
+                        return Err(DomainError::Validation(
+                            "Scheduling options require future timing".into(),
+                        ));
+                    }
                     let ticket = o
                         .store
                         .create_ticket_as(
                             NewTicket {
                                 space_id: ctx.space_id.clone(),
-                                title: derived_title(a.objective.trim()),
-                                objective: a.objective,
+                                title: derived_title(&objective),
+                                objective,
                                 context_summary: a.context_summary,
                                 required_tags: a.required_tags,
-                                origin_session_id: Some(session_id.to_owned()),
+                                origin_session_id: Some(session_id.into()),
                                 idempotent: false,
                             },
                             None,
@@ -247,45 +340,81 @@ impl ServerTool for OrchestrationTool {
                             crate::Initiator::Run(ctx.run_id.clone()),
                         )
                         .await?;
-                    return Ok(json!({
-                        "kind": "ticket",
-                        "ticket": {
-                            "id": ticket.id,
-                            "objective": ticket.objective,
-                            "status": ticket.status,
-                        }
-                    }));
-                };
-                let schedule = o
-                    .schedules
-                    .create_as(
-                        &ctx.space_id,
-                        o.timing(timing, &timezone)?,
-                        ScheduleAction::CreateTicket {
-                            objective: a.objective,
-                            context_summary: a.context_summary,
-                            required_tags: a.required_tags,
-                            origin_session_id: Some(session_id.to_owned()),
-                        },
-                        author,
-                        crate::Initiator::Run(ctx.run_id.clone()),
-                    )
-                    .await?;
-                Ok(json!({
-                    "kind": "schedule",
-                    "schedule": local.view(&crate::scheduler::item(schedule)),
-                }))
+                    return Ok(
+                        json!({"kind":"background_task","ticketId":ticket.id,"status":ticket.status}),
+                    );
+                }
+                ScheduleAction::CreateTicket {
+                    objective,
+                    context_summary: a.context_summary.take(),
+                    required_tags: a.required_tags.take(),
+                    origin_session_id: Some(session_id.into()),
+                }
             }
+            op => {
+                let id = a
+                    .schedule_id
+                    .as_deref()
+                    .ok_or_else(|| missing("scheduleId"))?;
+                let s = o.schedules.owned(session_id, id).await?;
+                let change = match op {
+                    Op::Delete => {
+                        o.schedules.cancel(id).await?;
+                        return Ok(json!({"deleted":true}));
+                    }
+                    Op::Resume => ScheduleChange::Resume,
+                    Op::Pause => ScheduleChange::Pause,
+                    _ => ScheduleChange::Update {
+                        policy: (a.busy_policy.is_some()
+                            || a.notification.is_some()
+                            || a.end_at.is_some()
+                            || a.max_fires.is_some())
+                        .then(|| a.policy(s.policy))
+                        .transpose()?,
+                        timing: a
+                            .timing
+                            .take()
+                            .map(|t| o.timing(t, &timezone))
+                            .transpose()?,
+                        instruction: a.instruction,
+                    },
+                };
+                let updated = o
+                    .schedules
+                    .change(s, change, crate::Initiator::Run(ctx.run_id.clone()))
+                    .await?;
+                return Ok(local.view(&crate::scheduler::item(updated)));
+            }
+        };
+        if a.max_fires == Some(0) || a.end_at.as_deref() == Some("") {
+            return Err(DomainError::Validation(
+                "Use positive limits or omit them".into(),
+            ));
         }
+        let policy = a.policy(Default::default())?;
+        let timing = o.timing(a.timing.ok_or_else(|| missing("timing"))?, &timezone)?;
+        let s = o
+            .schedules
+            .create_as(
+                &ctx.space_id,
+                timing,
+                action,
+                policy,
+                author,
+                crate::Initiator::Run(ctx.run_id.clone()),
+            )
+            .await?;
+        Ok(local.view(&crate::scheduler::item(s)))
     }
 }
 
 impl Orchestration {
-    /// The timing an agent asked for, with a one-shot resolved to a future instant: a model
-    /// cannot see the clock, and a silently accepted past time would fire at once and look like
-    /// success.
     fn timing(&self, arg: TimingArg, timezone: &str) -> Result<ScheduleTiming, DomainError> {
+        let now = self.clock.now_ms();
         match arg {
+            TimingArg::Now => Err(DomainError::Validation(
+                "A schedule requires a future timing".into(),
+            )),
             TimingArg::Cron {
                 expression,
                 timezone,
@@ -293,17 +422,15 @@ impl Orchestration {
                 expression,
                 timezone,
             }),
+            TimingArg::Interval { seconds } => Ok(ScheduleTiming::Interval { seconds }),
+            TimingArg::After { seconds } if seconds > 0 => Ok(ScheduleTiming::At {
+                at: now.saturating_add(i64::from(seconds) * 1000),
+            }),
+            TimingArg::After { .. } => {
+                Err(DomainError::Validation("Delay must be positive".into()))
+            }
             TimingArg::At { at } => {
-                let at = match at {
-                    AtArg::Iso(text) => parse_instant(&text)?,
-                    AtArg::Millis(ms) if ms.is_finite() => ms as i64,
-                    AtArg::Millis(_) => {
-                        return Err(DomainError::Validation(
-                            "at must be a finite timestamp".to_owned(),
-                        ));
-                    }
-                };
-                let now = self.clock.now_ms();
+                let at = parse_instant(&at)?;
                 if at <= now {
                     return Err(DomainError::Validation(format!(
                         "the time is not in the future: the server time is {} (epoch ms {now})",
@@ -327,7 +454,20 @@ impl Local<'_> {
         let schedule = &item.schedule;
         let local = |ms: Option<i64>| ms.map(|ms| format_time(ms, self.timezone));
         let mut view = json!({
-            "id": schedule.id,
+            "scheduleId": schedule.id,
+            "status": schedule.status,
+            "busyPolicy": schedule.policy.busy(&schedule.timing),
+            "notification": schedule.policy.notification,
+            // Report the effective limit so the model can verify a one-shot without editing it.
+            "maxFires": if matches!(schedule.timing, ScheduleTiming::At { .. }) {
+                Some(schedule.fire_count.saturating_add(1))
+            } else {
+                schedule.policy.max_fires
+            },
+            "endAt": local(schedule.policy.end_at),
+            "fireCount": schedule.fire_count,
+            "lastOutcome": schedule.last_outcome,
+            "lastScheduledAtLocal": local(schedule.last_scheduled_at),
             "timing": schedule.timing,
             "nextFireAt": item.next_fire_at,
             "nextFireAtLocal": local(item.next_fire_at),
@@ -339,11 +479,11 @@ impl Local<'_> {
         if let Some(fields) = view.as_object_mut() {
             match &schedule.action {
                 ScheduleAction::ResumeSession { prompt, .. } => {
-                    fields.insert("action".to_owned(), json!("resume_session"));
-                    fields.insert("prompt".to_owned(), json!(prompt));
+                    fields.insert("action".to_owned(), json!("followup"));
+                    fields.insert("instruction".to_owned(), json!(prompt));
                 }
                 ScheduleAction::CreateTicket { objective, .. } => {
-                    fields.insert("action".to_owned(), json!("create_ticket"));
+                    fields.insert("action".to_owned(), json!("background_task"));
                     fields.insert("objective".to_owned(), json!(objective));
                 }
             }

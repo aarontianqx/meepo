@@ -1,0 +1,1 @@
+This scheduled check should notify only when needed. If there is nothing to report, call finish_silently alone. Otherwise give a normal final answer, including any problems. Avoid sending separate progress messages.

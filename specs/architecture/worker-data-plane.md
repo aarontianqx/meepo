@@ -103,7 +103,7 @@ _Rationale: appending to the conversation tail keeps the cached prefix intact an
 The server declares the tools a run may call in its dispatch (name, description, parameter schema); the worker exposes them next to the local tools and forwards each call as `tool.call` with the run's id and an idempotency key, so the server enforces lease validity and space ownership and a retried write returns its first result. A duplicate name rejects the dispatch as invalid before any tool runs.
 
 - **Memory tools** (`memory_list`, `memory_search`, `memory_read`, `memory_write`, `memory_delete`): Available identically in both sessions and tickets.
-- **Orchestration tools** (`schedule_create`, `schedule_list`, `schedule_delete`, `ticket_create`): Provided **only to interactive sessions** — tickets have no conversational session to wake up and cannot recursively spawn tickets or schedules.
+- **Orchestration tools**. Only Sessions can use `schedule_followup`, `create_background_task` and `schedule_list`, `schedule_update`, `schedule_pause`, `schedule_resume` or `schedule_delete`. The local `finish_silently` tool is available only during a conditional check. See [Triggers and Scheduling](../features/triggers-and-scheduling.md).
 - **IM tools**: `im_send` (sessions and tickets) posts a message on the agent's own initiative and `ask_user_question` (sessions only) asks the people in the conversation a structured question; both are performed by the server so channel credentials never reach a worker (see [Interactive Session](../features/interactive-session.md)).
 
 ### Web access

@@ -205,7 +205,7 @@ curl -X POST http://127.0.0.1:8080/api/sessions \
 # Enqueue a session turn
 curl -X POST http://127.0.0.1:8080/api/sessions/<session-id>/turns \
   -H 'content-type: application/json' -H 'x-meepo-user-id: aaron' \
-  -d '{"prompt":"Summarize open work","delivery":"wait"}'
+  -d '{"prompt":"Summarize open work"}'
 
 # Trigger an asynchronous ticket via space webhook
 curl -X POST http://127.0.0.1:8080/api/webhooks/<space-id>/tickets \

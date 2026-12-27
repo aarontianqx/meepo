@@ -140,6 +140,7 @@ fn completed(seq: u64) -> SequencedEvent {
     SequencedEvent {
         seq,
         event: CanonicalEvent::RunCompleted {
+            silent: false,
             result_summary: None,
             usage: None,
         },

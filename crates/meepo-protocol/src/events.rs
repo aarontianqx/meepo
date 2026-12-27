@@ -124,6 +124,8 @@ pub enum CanonicalEvent {
     },
     RunDropped {},
     RunCompleted {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        silent: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result_summary: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

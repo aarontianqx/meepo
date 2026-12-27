@@ -57,8 +57,8 @@ A global pause clears prior idle confirmation. A subsequent heartbeat must repor
 
 ### 1.6 Scheduler
 
-- Evaluates active `Schedule` entries (`at` one-shot and 5-field IANA-timezone `cron`) on a 1-second tick loop.
-- Applies deterministic per-schedule jitter (`≤ min(10% of period, 15 minutes)`), coalesces missed recurring ticks into one delivery carrying `coalescedCount`, enforces a 7-day staleness cutoff on recurring `resume_session` schedules, and commits due fires atomically via `TxFire` (see [Triggers and Scheduling](../features/triggers-and-scheduling.md)).
+- Evaluate active one-shots, fixed intervals and calendar schedules once per second. Use the intended calendar time directly. Collapse missed ticks, apply the busy policy and record skips and work atomically. See [Triggers and Scheduling](../features/triggers-and-scheduling.md).
+- Withhold automatic IM delivery on conditional checks until settlement. A successful silent result suppresses the card or Ticket wakeup.
 
 ### 1.7 Authentication, Authorization & Secret Protection
 
@@ -92,7 +92,7 @@ Domain services compute state transitions, while persistence ports commit multi-
 | `TxAppend`              | Validates worker ownership, active lease, and contiguous `seq`; records `RunEvent` / `SessionEvent`, advances `Run` (`running` / `completed` / `failed`), settles `Ticket`, and enqueues receipt.                                                                                                               |
 | `TxMaintenance`         | Check the caller and stored enrollment in the same transaction as the pause change or scoped cancellation. End held turns, settle cancelled Tickets and their receipts, fence late events and notify affected workers after commit.                                                                             |
 | `TxExpire`              | Requeue an unstarted turn or fail an unstarted Ticket attempt with `worker_lost`. A started Run fails with `timeout` at its deadline or `lease_lost` on earlier recovery expiry or enrollment loss. Apply Ticket retry and receipt rules atomically.                                                            |
-| `TxFire`                | Checks expected `lastFiredAt`, records `ScheduleFire`, advances `Schedule` cursor/status, and atomically creates either the `pending` `Ticket` or the queued session `Turn` (`Run` + event).                                                                                                                    |
+| `TxFire`                | Check revision and cursor, evaluate busy state, record a decision, advance status and create any resulting work and authority atomically.                                                                                                                                                                       |
 | `TxReset` (`/new`)      | Closes active `main` session, fences its non-terminal runs (`interrupted`) including the queued ones, cancels its `resume_session` schedules, opens replacement session, and dedups the command.                                                                                                                |
 | `TxRebind`              | Interrupts dispatched and running `main` turns held by a different worker, moves queued inputs and session bindings to the new worker, and appends migration `system_note`s. `thread` sessions remain untouched.                                                                                                |
 | `TxClose` / `TxDelete`  | Closes session (or deletes space cascade), fences non-terminal runs including queued turns, and cancels bound `resume_session` schedules.                                                                                                                                                                       |

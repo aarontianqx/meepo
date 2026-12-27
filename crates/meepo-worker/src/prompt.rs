@@ -35,16 +35,73 @@ pub enum Delivery {
 impl Delivery {
     pub fn rule(self) -> &'static str {
         match self {
-            Delivery::Chat => {
-                "Your reply is delivered to this session's chat window automatically; do not \
-                 send it through other tools (messaging CLIs, APIs) unless the user asks you to \
-                 contact somewhere else. Lead with the outcome and next decision. Use short paragraphs, short headings and shallow lists. Link verified sources directly. Avoid wide tables, raw diagnostics, local paths, runtime identifiers and progress recaps. Distinguish observations, assumptions and verification gaps. Keep important details when the user requests depth."
-            }
-            Delivery::TicketResult => {
-                "You work on a background ticket: nobody is chatting with you. Your final \
-                 message is recorded as the ticket's result, so end with a short summary of \
-                 what you did and found."
-            }
+            Delivery::Chat => include_str!("../prompts/chat.md").trim(),
+            Delivery::TicketResult => include_str!("../prompts/ticket.md").trim(),
+        }
+    }
+}
+
+pub fn context(prepared: &PrepareResult, text: &str) -> String {
+    let mut parts = Vec::new();
+    if let Some(window) = &prepared.window {
+        let kind = if window.thread_id.is_some() {
+            "thread"
+        } else {
+            "main"
+        };
+        let anchor = serde_json::json!({
+            "platform": "feishu", "kind": kind,
+            "chat_id": window.chat_id, "thread_id": window.thread_id,
+            "reply_message_id": window.reply_message_id,
+        });
+        parts.push(format!("<current-window>{anchor}</current-window>"));
+        parts.push(include_str!("../prompts/feishu.md").trim().to_owned());
+    }
+    if prepared.conditional {
+        parts.push(include_str!("../prompts/conditional.md").trim().to_owned());
+    }
+    parts.push(text.into());
+    parts.join("\n")
+}
+
+pub struct FinishSilently;
+#[async_trait::async_trait]
+impl meepo_agent::Tool for FinishSilently {
+    fn terminal(&self) -> bool {
+        true
+    }
+    fn spec(&self) -> meepo_agent::ToolSpec {
+        meepo_agent::ToolSpec {
+            name: "finish_silently".into(),
+            description: "End this scheduled check without notifying the chat. \
+                Use alone only when no update is needed. Report problems normally."
+                .into(),
+            parameters: serde_json::json!({
+                "type":"object",
+                "properties":{"summary":{"type":"string","minLength":1,"maxLength":500}},
+                "required":["summary"],"additionalProperties":false
+            }),
+        }
+    }
+    async fn call(
+        &self,
+        _: &str,
+        args: serde_json::Value,
+        _: tokio_util::sync::CancellationToken,
+    ) -> meepo_agent::ToolOutput {
+        match args["summary"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.chars().count() <= 500)
+        {
+            Some(s) => meepo_agent::ToolOutput {
+                text: s.to_owned(),
+                ..Default::default()
+            },
+            None => meepo_agent::ToolOutput {
+                text: "Supply a nonempty summary up to 500 characters.".into(),
+                is_error: true,
+                ..Default::default()
+            },
         }
     }
 }

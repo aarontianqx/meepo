@@ -1,9 +1,7 @@
 //! Building the `run.dispatch` payload from a claimed run.
 
 use meepo_core::DomainError;
-use meepo_protocol::dispatch::{
-    DeliveryMode, DispatchSource, DispatchTarget, RunDispatchParams, SessionKind,
-};
+use meepo_protocol::dispatch::{DispatchSource, DispatchTarget, RunDispatchParams, SessionKind};
 use meepo_protocol::tool::ServerToolSpec;
 
 use crate::ports::{ClaimedRun, TurnBrief};
@@ -63,7 +61,6 @@ pub fn build_dispatch(
         space_id: run.space_id,
         target,
         source: turn.source,
-        delivery: DeliveryMode::Wait,
         current_time: now,
         model,
         server_tools,

@@ -716,10 +716,41 @@ impl ConsoleApi {
         space_id: &str,
         timing: ScheduleTiming,
         action: ScheduleAction,
+        policy: meepo_core::SchedulePolicy,
     ) -> Result<Schedule, DomainError> {
         self.require_manager(space_id, who).await?;
         self.schedules
-            .create(space_id, timing, action, &who.user_id)
+            .create_as(
+                space_id,
+                timing,
+                action,
+                policy,
+                &who.user_id,
+                crate::Initiator::Console(who.user_id.clone()),
+            )
+            .await
+    }
+
+    pub async fn change_schedule(
+        &self,
+        who: &Identity,
+        id: &str,
+        revision: u32,
+        change: meepo_core::ScheduleChange,
+    ) -> Result<Schedule, DomainError> {
+        let schedule = self.schedules.get(id).await?;
+        self.require_manager(&schedule.space_id, who).await?;
+        if revision != schedule.revision {
+            return Err(DomainError::Conflict(
+                "Schedule changed, refresh and retry".into(),
+            ));
+        }
+        self.schedules
+            .change(
+                schedule,
+                change,
+                crate::Initiator::Console(who.user_id.clone()),
+            )
             .await
     }
 

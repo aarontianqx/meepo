@@ -348,6 +348,7 @@ mod tests {
 
     fn completed(seq: u64) -> SequencedEvent {
         let event = CanonicalEvent::RunCompleted {
+            silent: false,
             result_summary: None,
             usage: None,
         };

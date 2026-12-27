@@ -263,7 +263,7 @@ pub(crate) fn close_session_tx(
     )?;
     // A closed session has nobody to wake.
     tx.execute(
-        "UPDATE schedules SET status = 'deleted' WHERE session_id = ?1 AND status = 'active'",
+        "UPDATE schedules SET status = 'deleted', revision=revision+1 WHERE session_id = ?1 AND status IN ('active','paused')",
         [session_id],
     )?;
     Ok((load_session(tx, session_id)?, fallout))
