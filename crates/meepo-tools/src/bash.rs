@@ -14,32 +14,42 @@ use crate::shell_process::{Finished, Invocation, run};
 use crate::truncate::{Limit, MAX_BYTES, MAX_LINES, format_size};
 use crate::workspace::Workspace;
 
-/// Longest timeout a timer can hold, in milliseconds.
-const MAX_TIMEOUT_MS: f64 = 2_147_483_647.0;
+/// One year bounds explicit execution deadlines independently of foreground waits.
+const MAX_TIMEOUT_MS: f64 = 31_536_000_000.0;
 
 /// Runs shell commands.
 pub struct BashTool {
     workspace: Workspace,
+    pub(crate) scope: Option<crate::processes::Scope>,
     env: Vec<(String, String)>,
 }
 
 impl BashTool {
     /// `env` is set on top of the worker's environment, which loses its `MEEPO_*` variables.
     pub fn new(workspace: Workspace, env: Vec<(String, String)>) -> Self {
-        Self { workspace, env }
+        Self {
+            workspace,
+            env,
+            scope: None,
+        }
     }
 }
 
 #[derive(Deserialize)]
-struct Args {
-    command: String,
-    timeout: Option<f64>,
+pub(crate) struct Args {
+    #[serde(default)]
+    pub background: bool,
+    #[serde(default)]
+    pub description: String,
+    pub notify: Option<bool>,
+    pub command: String,
+    pub timeout: Option<f64>,
 }
 
 #[async_trait]
 impl Tool for BashTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
+        let mut spec = ToolSpec {
             name: "bash".to_owned(),
             description: format!(
                 "Run a shell command in the working directory. Inspect files with read. Bash enables pipefail. Run tests separately. If you capture an exit code to print diagnostics, finish with exit \"$rc\" to preserve it. Distinguish no matches or early pipe closure (SIGPIPE) from real failures. \
@@ -57,7 +67,11 @@ impl Tool for BashTool {
                 },
                 "required": ["command", "activity"],
             }),
+        };
+        if let Some(scope) = &self.scope {
+            scope.describe(&mut spec);
         }
+        spec
     }
 
     async fn call(&self, _call_id: &str, args: Value, cancel: CancellationToken) -> ToolOutput {
@@ -67,7 +81,18 @@ impl Tool for BashTool {
 
 impl BashTool {
     async fn execute(&self, args: Value, cancel: CancellationToken) -> Outcome {
-        let Args { command, timeout } = parse_args(args)?;
+        let args: Args = parse_args(args)?;
+        if let Some(scope) = &self.scope {
+            return scope
+                .execute(args, self.workspace.root(), &self.env, cancel)
+                .await;
+        }
+        if args.background {
+            return Err("Background execution is unavailable for this role".into());
+        }
+        let Args {
+            command, timeout, ..
+        } = args;
         let limit = timeout.map(timeout_of).transpose()?;
         if cancel.is_cancelled() {
             return Err("aborted".to_owned());
@@ -85,36 +110,40 @@ impl BashTool {
         )
         .await?;
         let snapshot = output.snapshot();
-        match finished {
-            Finished::Exited(code) => {
-                let text = display(&snapshot, "(no output)");
-                if code == 0 {
-                    Ok(text)
-                } else {
-                    let mut status = format!("Command exited with code {code}");
-                    if code == 141 {
-                        status.push_str(". Possible SIGPIPE: a downstream reader may have closed early. Verify the pipeline before treating the output as complete.");
-                    }
-                    Err(with_status(&text, &status))
+        render(finished, &snapshot, timeout)
+    }
+}
+
+pub(crate) fn render(finished: Finished, snapshot: &Snapshot, timeout: Option<f64>) -> Outcome {
+    match finished {
+        Finished::Exited(code) => {
+            let text = display(snapshot, "(no output)");
+            if code == 0 {
+                Ok(text)
+            } else {
+                let mut status = format!("Command exited with code {code}");
+                if code == 141 {
+                    status.push_str(". Possible SIGPIPE: a downstream reader may have closed early. Verify the pipeline before treating the output as complete.");
                 }
+                Err(with_status(&text, &status))
             }
-            Finished::Aborted => Err(with_status(&display(&snapshot, ""), "Command aborted")),
-            Finished::TimedOut { shell_exit } => {
-                let seconds = timeout.unwrap_or_default();
-                let mut status = format!("Command timed out after {seconds} seconds");
-                if let Some(exit) = shell_exit {
-                    status.push_str(&format!(
+        }
+        Finished::Aborted => Err(with_status(&display(snapshot, ""), "Command aborted")),
+        Finished::TimedOut { shell_exit } => {
+            let seconds = timeout.unwrap_or_default();
+            let mut status = format!("Command timed out after {seconds} seconds");
+            if let Some(exit) = shell_exit {
+                status.push_str(&format!(
                         ". The shell exited with code {} after {} seconds, but background processes it started kept writing output until the timeout.",
                         exit.code, exit.after_seconds
                     ));
-                }
-                Err(with_status(&display(&snapshot, ""), &status))
             }
+            Err(with_status(&display(snapshot, ""), &status))
         }
     }
 }
 
-fn timeout_of(seconds: f64) -> Result<Duration, String> {
+pub(crate) fn timeout_of(seconds: f64) -> Result<Duration, String> {
     if !seconds.is_finite() || seconds <= 0.0 {
         return Err("Invalid timeout: must be a finite number of seconds".to_owned());
     }

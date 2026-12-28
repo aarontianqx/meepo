@@ -36,6 +36,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0028_turn_origin.sql"),
     include_str!("../migrations/0029_scheduling.sql"),
     include_str!("../migrations/0030_prompt_history.sql"),
+    include_str!("../migrations/0031_processes.sql"),
 ];
 
 /// Applies every migration the database has not seen, tracked in `PRAGMA user_version`, and

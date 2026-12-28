@@ -100,7 +100,17 @@ dataDir = "/home/you/.meepo/worker"
 # trustedProjectRoots = ["~/projects"]      # optional project skill discovery
 maxSlots = 4
 tags = ["linux", "dev"]
-sessionTtlMs = 3600000
+thinkingPinTtlMs = 3600000
+
+[processes]
+foregroundSeconds = 60
+timeoutSeconds = 86400
+perSession = 10
+perWorker = 64
+outputBytes = 1048576
+pageBytes = 32768
+retentionSeconds = 86400
+history = 128
 
 [modelDefaults]
 thinkingLevel = "high"
@@ -130,13 +140,14 @@ timeoutSeconds = 60
 | `MEEPO_MAX_MODEL_REQUESTS` (1–1024)                                                  | `maxModelRequests`                                                            | `maxSlots`                 |
 | File only                                                                            | `subagentTools` (array of extra extension names allowed for general children) | `[]`                       |
 | `MEEPO_TAGS` (comma-separated)                                                       | `tags`                                                                        | none                       |
-| `MEEPO_SESSION_TTL_MS` (at least `1000`)                                             | `sessionTtlMs`                                                                | one hour                   |
+| `MEEPO_THINKING_PIN_TTL_MS` (at least `1000`)                                        | `thinkingPinTtlMs`                                                            | one hour                   |
 | `MEEPO_THINKING_LEVEL` (`low`, `high`, `max`)                                        | `[modelDefaults] thinkingLevel`                                               | the model's own            |
 | `MEEPO_PROJECT_INSTRUCTION_FILE_BYTES` / `_TOTAL_BYTES` (project `AGENTS.md` limits) | `projectInstructionFileBytes` / `projectInstructionTotalBytes`                | `16384` / `32768`          |
 
 `MEEPO_MODEL=echo` swaps the model for a model-free echo, for smoke tests.
 
-- **Reload**. Tool changes and server instruction edits apply to the next Run. A warm session keeps its reasoning default. Restart the Worker after changing its identity, connection or configured source paths.
+- **Background commands**. Restart after changing the optional `[processes]` limits. Use **Workers → Maintenance** to check running commands before upgrading. A pause leaves existing commands running. Stop those no longer needed. Use the machine's service manager for applications that must survive a restart. See [command limits](specs/architecture/worker-data-plane.md#managed-commands).
+- **Reload**. Tool changes and server instruction edits apply to the next Run. A warm session keeps its reasoning default until the thinking pin expires. This cache setting does not close conversations or stop commands. Restart the Worker after changing its identity, connection or configured source paths.
 - **Skills**: By default the worker discovers skills under the running account's `~/.agents/skills`. The model sees visible names and short descriptions. Use `/skill <name> [args]` to request one directly. Set `skillDirs` to replace the default, or `[]` to disable Worker skill discovery. The first directory defining a skill name wins. The environment override uses the platform's search path separator (`:` on Unix, `;` on Windows). An empty override disables discovery. Restart the worker after changing directories. Unknown top-level configuration keys are rejected.
 - **Sharing a Worker**. Review the account’s instructions and skills first. The model receives local instructions and loaded skill content. Set `instructionsFile = ""` and `skillDirs = []` for an account that should supply neither. Only enable project skills under directories you trust. These settings control discovery and leave ordinary filesystem access unchanged.
 - **Local environment and retention**: Task directories live at `<dataDir>/sessions/<sessionId>` and `<dataDir>/tickets/<ticketId>/attempt-N`. Workers retain these directories, child data, downloaded originals and model-exact journals (including reasoning) indefinitely, even after close, reset, rebind or failure. Protect the entire data directory, monitor free space and include it in backups. Rebinding restores conversation context from the server transcript. Files stay on the original machine. Returning to a worker can move a conflicting environment under `<dataDir>/archives/`. Oversized tool outputs stay in `<taskDir>/.tool-output/` with bounded previews.

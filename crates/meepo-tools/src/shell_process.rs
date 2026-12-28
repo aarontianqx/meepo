@@ -14,8 +14,7 @@ use tokio::sync::mpsc;
 use tokio::time::Sleep;
 use tokio_util::sync::CancellationToken;
 
-/// After the shell exits, output a background process keeps writing is still read until the
-/// pipes have been quiet this long.
+/// A detached process outside the group may still hold a copy of a pipe.
 const QUIET_AFTER_EXIT: Duration = Duration::from_millis(100);
 
 /// How a command ended.
@@ -56,10 +55,20 @@ pub(crate) async fn run(
             command.cwd.display()
         ));
     }
+
+    let child = spawn(&command)?;
+    monitor(child, command.timeout, cancel, &mut on_data).await
+}
+
+pub(crate) async fn monitor(
+    mut child: Child,
+    timeout: Option<Duration>,
+    cancel: &CancellationToken,
+    mut on_data: impl FnMut(&[u8]),
+) -> Result<Finished, String> {
     let started = Instant::now();
-    let mut child = spawn(&command)?;
     let pid = child.id();
-    let (chunks, mut received) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (chunks, mut received) = mpsc::channel::<Vec<u8>>(16);
     let mut readers = Vec::new();
     if let Some(stdout) = child.stdout.take() {
         readers.push(tokio::spawn(pump(stdout, chunks.clone())));
@@ -69,9 +78,7 @@ pub(crate) async fn run(
     }
     drop(chunks);
 
-    let mut deadline = command
-        .timeout
-        .map(|limit| Box::pin(tokio::time::sleep(limit)));
+    let mut deadline = timeout.map(|limit| Box::pin(tokio::time::sleep(limit)));
     let mut exit: Option<(ExitStatus, Duration)> = None;
     let mut aborted = false;
     let mut timed_out: Option<Option<ShellExit>> = None;
@@ -81,16 +88,21 @@ pub(crate) async fn run(
         tokio::select! {
             () = cancel.cancelled(), if !aborted => {
                 aborted = true;
-                kill_group(pid, &mut child);
+                if exit.is_none() && timed_out.is_none() { kill_group(pid, &mut child); }
             }
             () = deadline_passed(&mut deadline), if timed_out.is_none() => {
                 timed_out = Some(exit.as_ref().map(|(status, at)| ShellExit {
                     code: exit_code(*status),
                     after_seconds: (at.as_secs_f64() * 10.0).round() / 10.0,
                 }));
-                kill_group(pid, &mut child);
+                if exit.is_none() && !aborted { kill_group(pid, &mut child); }
             }
             status = child.wait(), if exit.is_none() => {
+                // A shell can exit successfully with children still running, even
+                // after redirecting both pipes. Reap the group before reporting exit.
+                if !aborted && timed_out.is_none() {
+                    kill_group(pid, &mut child);
+                }
                 let status = status.map_err(|error| error.to_string())?;
                 exit = Some((status, started.elapsed()));
             }
@@ -127,7 +139,7 @@ async fn deadline_passed(deadline: &mut Option<Pin<Box<Sleep>>>) {
     }
 }
 
-fn spawn(command: &Invocation<'_>) -> Result<Child, String> {
+pub(crate) fn spawn(command: &Invocation<'_>) -> Result<Child, String> {
     let executable = shell();
     let mut process = Command::new(executable);
     // Keep ordinary control flow, but preserve failures upstream of tail or tee.
@@ -169,10 +181,10 @@ fn shell() -> &'static str {
     if on_path { "bash" } else { "sh" }
 }
 
-async fn pump(mut stream: impl AsyncReadExt + Unpin, chunks: mpsc::UnboundedSender<Vec<u8>>) {
+async fn pump(mut stream: impl AsyncReadExt + Unpin, chunks: mpsc::Sender<Vec<u8>>) {
     let mut buffer = vec![0u8; 16 * 1024];
     while let Ok(read) = stream.read(&mut buffer).await {
-        if read == 0 || chunks.send(buffer[..read].to_vec()).is_err() {
+        if read == 0 || chunks.send(buffer[..read].to_vec()).await.is_err() {
             break;
         }
     }

@@ -2,6 +2,7 @@
 //! a task directory.
 
 mod bash;
+pub mod processes;
 mod shared;
 pub use shared::SharedFiles;
 mod budget;

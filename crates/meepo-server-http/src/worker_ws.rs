@@ -278,6 +278,16 @@ async fn handle_authenticated(
             state.wake.notify_one();
             encode(&ReadyResult { accepted: true })
         }
+        meepo_protocol::method::ProcessSync::METHOD => {
+            let result = api
+                .sync_processes(worker_id, decode(params)?)
+                .await
+                .map_err(|e| to_rpc(&e))?;
+            if !result.acknowledged.is_empty() {
+                state.wake.notify_one();
+            }
+            encode(&result)
+        }
         Heartbeat::METHOD => encode(
             &api.heartbeat(worker_id, decode(params)?)
                 .await

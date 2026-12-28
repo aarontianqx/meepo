@@ -96,3 +96,11 @@ request!(
 notification!(RunAbort, "run.abort", RunAbortParams);
 
 notification!(SessionClose, "session.close", SessionCloseParams);
+
+request!(
+    ProcessSync,
+    "process.sync",
+    crate::process::Report,
+    crate::process::Verdict
+);
+request!(ProcessStop, "process.stop", crate::process::Stop, bool);

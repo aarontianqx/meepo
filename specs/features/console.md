@@ -103,6 +103,7 @@ Worker rows report prolonged workspace waits since process start and sanitized e
 - **Join tokens**: Table with state _Waiting for a worker_ / _In use_ / _Expired_ / _Revoked_, creator, created and last-used times, and **Revoke**. A token binds permanently to the first worker that uses it, and an expired token also blocks reconnect — the dialog states both.
 - **All workers** shows the machines the caller can inspect. Show build mismatch separately from connectivity with both identifiers and the required installation step. A token binding alone cannot prove that the worker connected.
 - **Maintenance** shows pause sources, affected Spaces, held tasks, their phase and elapsed time. Global controls appear under All workers and Space controls on that Space’s Workers page. Show draining until an idle heartbeat confirms a machine-wide pause. Waiting has no time limit. Allow lifting the caller’s pause or confirming cancellation of one or all held tasks in its scope. Explain the impact on Tickets and possible external effects. Installation and restart remain local operations.
+- **Background processes**. Show live and recently finished commands in Maintenance with Space, owner reference, elapsed time, remaining deadline or exit status. The Worker row shows the live count separately from Slot usage. Process descriptions and Session IDs require Space management rights. Offline status is last reported. Confirm a targeted stop independently of a pause. Cancelling held tasks leaves background processes from earlier successful turns alone.
 
 ### 4.8 Settings
 

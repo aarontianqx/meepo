@@ -38,7 +38,7 @@ Interrupt and Unix `SIGTERM` request the same orderly shutdown. Stop the Server 
 
 Persist independent owner, administrator and per-Space pauses. Exclude a worker from claims for each affected Space and check again before finalizing a session dispatch. A Ticket claimed before the pause drains as held work because the attempt has already been counted. Preserve queued inputs, including new messages during a running turn. Previously consumed input batches remain replayable. Existing Runs and their children retain ordinary leases and deadlines. Pausing has no forced timeout. Resume dispatch only when all applicable pauses are lifted.
 
-A global pause clears prior idle confirmation. A subsequent heartbeat must report zero active slots and no held IDs while the server also holds no work for that worker. Registration clears confirmation. An offline worker cannot confirm readiness for replacement. A local Space pause alone provides no machine-wide guarantee.
+A global pause clears prior idle confirmation. A subsequent heartbeat must report zero active slots, zero active managed commands and no held IDs while the server also holds no work for that worker. Registration clears confirmation. An offline worker cannot confirm readiness for replacement. A local Space pause alone provides no machine-wide guarantee.
 
 - **Work is pulled, in one transaction per worker**: A queued session turn is a `Run` in `queued` and a waiting ticket is `pending`; neither carries credentials at rest. A dispatch loop (woken by new work, and at least every second) visits every connected worker that has sent `worker.ready` and claims for it, in one transaction, as many runs as it has free slots (`maxSlots` minus the runs it holds in `dispatched` or `running`). Each claim fixes the run's lease and `dispatchEpoch`, and resolves the space's model and its key at that moment, so a key rotated while a turn waited is the one used. The claimed runs are then sent as `run.dispatch` requests; a send that gets no answer leaves the run `dispatched` until its lease expires and it returns to the queue.
 - **Placement rules**:
@@ -48,6 +48,10 @@ A global pause clears prior idle confirmation. A subsequent heartbeat must repor
   - **Priority**: queued session turns are claimed before tickets, so tickets only take the slots left over. A session has at most one held run; the next queued turn of a session waits until it ends.
 - **Queueing and coalescing**: The server combines [queued session turns](../features/interactive-session.md) after the claim once the complete frame is known, including when a worker reconnects.
 - **Per-item fault isolation**: A claim that cannot resolve a model fails that run with `no_model_configured`, and one whose key cannot be decrypted with `credentials_unreadable`; neither stalls the other runs or spaces. Periodic sweeps isolate errors per session/ticket/schedule in the same way.
+
+### Process outcomes
+
+For [managed commands](worker-data-plane.md#managed-commands), validate the snapshot and group previously unseen completions by Session. Commit each conditional system Turn, its transcript event and receipts keyed by Worker and process ID atomically with the new snapshot. Only identifiers, status and exit codes enter the wake prompt. Previous delivery or a command launched from a process wake cannot trigger a second wake. The system Turn uses normal routing and queue ordering and carries no new user authorization. Hold its card until settlement and omit delivery for a silent completion.
 
 ### 1.5 Outbound Card Streamer & Replies
 

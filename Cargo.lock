@@ -2019,6 +2019,7 @@ dependencies = [
  "genai",
  "meepo-agent",
  "meepo-core",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",

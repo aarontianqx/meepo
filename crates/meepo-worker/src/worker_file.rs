@@ -12,6 +12,8 @@ use serde::Deserialize;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkerFile {
     #[serde(default)]
+    pub processes: meepo_tools::processes::Limits,
+    #[serde(default)]
     pub web: Web,
     pub server_url: Option<String>,
     pub enrollment_token: Option<String>,
@@ -26,7 +28,7 @@ pub struct WorkerFile {
     pub subagent_tools: Vec<String>,
     pub max_model_requests: Option<u32>,
     pub tags: Option<Vec<String>>,
-    pub session_ttl_ms: Option<u64>,
+    pub thinking_pin_ttl_ms: Option<u64>,
     pub project_instruction_file_bytes: Option<usize>,
     pub project_instruction_total_bytes: Option<usize>,
     #[serde(default)]

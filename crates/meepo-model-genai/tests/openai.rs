@@ -409,3 +409,52 @@ async fn an_image_in_a_user_message_is_sent_as_a_data_url() {
         "data:image/jpeg;base64,QUJD"
     );
 }
+
+#[tokio::test]
+async fn consecutive_dispatches_reuse_transport_with_separate_authorization() {
+    use axum::{Router, extract::ConnectInfo, http::HeaderMap};
+    use meepo_model_genai::{Endpoint, GenaiClient};
+    use std::net::SocketAddr;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    let app = Router::new().fallback(
+        move |ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap| {
+            let tx = tx.clone();
+            async move {
+                tx.send((peer, headers["authorization"].clone()))
+                    .await
+                    .unwrap();
+                let body = stream(vec![chunk(json!({"content":"ok"}), json!("stop"))]).body;
+                ([("content-type", "text/event-stream")], body)
+            }
+        },
+    );
+    let task = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let mut previous = None;
+    for key in ["first", "second"] {
+        let client = GenaiClient::new(&Endpoint {
+            protocol: Protocol::Openai,
+            base_url: base_url.clone(),
+            api_key: key.into(),
+            model: "example".into(),
+        })
+        .unwrap();
+        let events = run(&client, request(vec![Message::user_text("test")])).await;
+        done(&events);
+        let (peer, header) = rx.recv().await.unwrap();
+        assert_eq!(header, format!("Bearer {key}"));
+        if let Some(last) = previous {
+            assert_eq!(peer, last);
+        }
+        previous = Some(peer);
+    }
+    task.abort();
+}

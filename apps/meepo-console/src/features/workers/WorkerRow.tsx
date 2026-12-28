@@ -29,6 +29,9 @@ export function WorkerRow({
 }): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const m = worker.maintenance;
+  const live = m.processes.filter(
+    (p) => p.endedAt == null && (!spaceId || p.spaceId === spaceId)
+  ).length;
   const known = worker.spaceIds
     .map((id) => spaces.find((s) => s.id === id))
     .filter((s): s is SpaceView => s !== undefined);
@@ -45,6 +48,11 @@ export function WorkerRow({
           <strong className='truncate'>{label ?? worker.hostname}</strong>
           <StatusBadge status={workerStatus(worker.status)} size='sm' />
           {badge}
+          {!offline && live > 0 && (
+            <Badge size='sm'>
+              {live} background {live === 1 ? 'process' : 'processes'}
+            </Badge>
+          )}
           {worker.version !== worker.serverVersion && (
             <Badge tone='warn' size='sm'>
               Build mismatch

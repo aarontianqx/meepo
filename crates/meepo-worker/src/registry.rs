@@ -68,6 +68,17 @@ impl Registry {
         }
     }
 
+    pub fn processes(&self) -> &Arc<meepo_tools::processes::Manager> {
+        &self.env.processes
+    }
+    pub fn report(&self) -> meepo_protocol::process::Report {
+        let active = self
+            .lock_runs()
+            .values()
+            .filter_map(|r| r.session_id.clone())
+            .collect::<Vec<_>>();
+        self.processes().report(&active)
+    }
     pub fn warnings(&self) -> u32 {
         self.warnings.load(Ordering::Relaxed)
     }
@@ -198,6 +209,7 @@ impl Registry {
     /// Stops the runs the server declared invalid.
     pub fn abort_runs(&self, run_ids: &[String]) {
         let runs = self.lock_runs();
+        self.processes().recheck.notify_one();
         for run in run_ids.iter().filter_map(|id| runs.get(id)) {
             run.abort();
         }
@@ -206,10 +218,12 @@ impl Registry {
     /// Run-specific aborts fence writers. A delayed close must never abort a new owner.
     pub fn close_session(&self, session_id: &str) {
         self.env.live.release(session_id);
+        self.processes().recheck.notify_one();
     }
 
     /// Refuses new dispatches and stops the runs; each reports `cancelled` if it still can.
     pub fn begin_drain(&self) {
+        self.processes().shutdown();
         self.draining.store(true, Ordering::SeqCst);
         for run in self.lock_runs().values() {
             run.cancel.cancel();
@@ -220,6 +234,7 @@ impl Registry {
     pub async fn wait_idle(&self) {
         self.tasks.close();
         self.tasks.wait().await;
+        self.processes().drained().await;
     }
 
     pub fn run_ids(&self) -> Vec<String> {

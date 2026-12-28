@@ -269,6 +269,16 @@ impl Team {
             })
             .map(|t| (t.spec().name, t))
             .collect();
+        if !readonly {
+            let mut scope = ctx.processes.clone();
+            scope.pending = None;
+            scope.install(
+                &mut tools,
+                Workspace::new(ctx.dir.clone()),
+                vec![("TZ".into(), ctx.timezone.clone())],
+                ledger.clone(),
+            );
+        }
         for (name, tool) in &ctx.inherited {
             if profile.permits(name, web) {
                 tools.insert(name.clone(), tool.clone());

@@ -67,7 +67,7 @@ impl meepo_agent::Tool for FinishSilently {
     fn spec(&self) -> meepo_agent::ToolSpec {
         meepo_agent::ToolSpec {
             name: "finish_silently".into(),
-            description: "End this scheduled check without notifying the chat. \
+            description: "End this background update without notifying the chat. \
                 Use alone only when no update is needed. Report problems normally."
                 .into(),
             parameters: serde_json::json!({

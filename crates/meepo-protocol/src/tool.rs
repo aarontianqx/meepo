@@ -55,7 +55,7 @@ pub const FIND: &str = "find";
 pub const LS: &str = "ls";
 pub const GREP: &str = "grep";
 pub const LOCAL_READ_ONLY: [&str; 6] = ["read_instructions", READ, GREP, FIND, LS, "load_skill"];
-pub const LOCAL: [&str; 11] = [
+pub const LOCAL: [&str; 14] = [
     "read_instructions",
     "load_skill",
     "download_attachment",
@@ -66,6 +66,9 @@ pub const LOCAL: [&str; 11] = [
     "write",
     "edit",
     "bash",
+    "process_list",
+    "process_output",
+    "process_stop",
     "fetch_url",
 ];
 pub const RETRIEVAL: [&str; 3] = ["session_list", "session_search", "session_read"];

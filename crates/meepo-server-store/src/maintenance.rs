@@ -56,6 +56,44 @@ pub(crate) fn project(
             [&node.id],
             |r| r.get::<_, bool>(0),
         )?;
+    let raw: String = db.query_row(
+        "SELECT processes FROM workers WHERE id=?1",
+        [&node.id],
+        |r| r.get(0),
+    )?;
+    let processes: Vec<meepo_protocol::process::Process> = serde_json::from_str(&raw)?;
+    let mut managers = std::collections::HashMap::new();
+    for p in processes {
+        view.idle_confirmed &= !p.status.live();
+        if !node.space_ids.contains(&p.space_id) {
+            continue;
+        }
+        let manager = match managers.get(&p.space_id) {
+            Some(v) => *v,
+            None => {
+                let v = is_manager(db, &p.space_id, &viewer.user_id)?;
+                managers.insert(p.space_id.clone(), v);
+                v
+            }
+        };
+        view.processes.push(meepo_core::WorkerProcess {
+            process_id: p.process_id,
+            run_id: p.run_id,
+            space_id: p.space_id,
+            session_id: p.session_id.filter(|_| manager),
+            description: manager.then_some(p.description),
+            started_at: p.started_at,
+            deadline: p.deadline,
+            ended_at: p.ended_at,
+            status: serde_json::to_value(p.status)?
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            exit_code: p.exit_code,
+        });
+    }
+    view.processes
+        .sort_by_key(|p| (p.ended_at.is_some(), std::cmp::Reverse(p.started_at)));
     for run in runs {
         if !node.space_ids.contains(&run.space_id) {
             continue;

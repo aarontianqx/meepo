@@ -116,6 +116,32 @@ impl WorkerApi {
             .await
     }
 
+    pub async fn sync_processes(
+        &self,
+        worker: &str,
+        report: meepo_protocol::process::Report,
+    ) -> Result<meepo_protocol::process::Verdict, DomainError> {
+        if report.processes.len() > 768
+            || report.notify.len() > 768
+            || report.processes.iter().any(|p| {
+                p.description.chars().count() > 120
+                    || p.status.live() != p.ended_at.is_none()
+                    || p.description.chars().any(char::is_control)
+                    || !p.process_id.starts_with("proc_")
+                    || p.process_id.len() > 64
+                    || !p
+                        .process_id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            })
+        {
+            return Err(DomainError::Validation("Invalid process snapshot".into()));
+        }
+        self.store
+            .sync_processes(worker, report, self.clock.now_ms())
+            .await
+    }
+
     pub async fn reconcile(
         &self,
         worker_id: &str,
@@ -168,7 +194,11 @@ impl WorkerApi {
             .heartbeat(
                 worker_id,
                 params.active_slots,
-                (params.cleanup_warnings, failures),
+                crate::WorkerHealth {
+                    active_processes: params.active_processes,
+                    cleanup_warnings: params.cleanup_warnings,
+                    failures,
+                },
                 &params.active_run_ids,
                 self.lease_ms(),
                 self.clock.now_ms(),

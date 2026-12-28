@@ -30,6 +30,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/workers/{id}", get(get_worker))
         .route("/api/workers/{id}/maintenance", post(maintain_worker))
         .route(
+            "/api/workers/{id}/processes/{process}/stop",
+            post(stop_process),
+        )
+        .route(
             "/api/enrollments",
             get(list_enrollments).post(issue_enrollment),
         )
@@ -121,6 +125,9 @@ async fn list_workers(
         .await?;
     for node in &mut workers {
         check_connection(&state, node);
+        if let Some(space) = &query.space_id {
+            node.maintenance.processes.retain(|p| p.space_id == *space);
+        }
     }
     Ok(Json(workers))
 }
@@ -219,4 +226,47 @@ async fn revoke_enrollment(
     let fallout = state.console.revoke_enrollment(&who, &id).await?;
     crate::fallout::tell_workers(&state, &fallout, "revoked");
     Ok(Json(super::response::RevokeResponse { revoked: true }))
+}
+
+async fn stop_process(
+    State(state): Shared,
+    Extension(who): Extension<Identity>,
+    Path((id, process)): Path<(String, String)>,
+    Query(scope): Query<SpaceQuery>,
+) -> Result<Json<WorkerNode>, ApiError> {
+    use meepo_core::DomainError;
+    let node = state.console.get_worker(&who, &id).await?;
+    let item = node
+        .maintenance
+        .processes
+        .iter()
+        .find(|p| p.process_id == process)
+        .ok_or_else(|| DomainError::NotFound("process".into()))?;
+    if let Some(space) = scope.space_id {
+        if space != item.space_id {
+            return Err(DomainError::Validation("Conflicting space".into()).into());
+        }
+        state.console.require_manager(&space, &who).await?;
+    } else if !node.maintenance.admin && !node.maintenance.owner {
+        state.console.require_manager(&item.space_id, &who).await?;
+    }
+    let unavailable =
+        || DomainError::Conflict("Worker or process unavailable. Refresh the worker list.".into());
+    let conn = state
+        .hub
+        .get(&id)
+        .filter(|c| c.is_ready())
+        .ok_or_else(unavailable)?;
+    let stopped = conn
+        .peer
+        .request::<meepo_protocol::method::ProcessStop>(&meepo_protocol::process::Stop {
+            process_id: process,
+            run_id: item.run_id.clone(),
+        })
+        .await
+        .map_err(|_| unavailable())?;
+    if !stopped {
+        return Err(unavailable().into());
+    }
+    get_worker(State(state), Extension(who), Path(id)).await
 }

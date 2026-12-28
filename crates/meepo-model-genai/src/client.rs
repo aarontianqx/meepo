@@ -80,7 +80,20 @@ impl GenaiClient {
                 })
             },
         );
+        // Only transport is shared. A resolver captures credentials for this dispatch.
+        static HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        let transport = match HTTP.get() {
+            Some(http) => http.clone(),
+            None => {
+                let http = genai::WebConfig::default()
+                    .apply_to_builder(reqwest::Client::builder())
+                    .build()
+                    .map_err(|e| format!("cannot build model transport: {e}"))?;
+                HTTP.get_or_init(|| http).clone()
+            }
+        };
         let client = Client::builder()
+            .with_reqwest(transport)
             .with_service_target_resolver(resolver)
             .build()
             .map_err(|error| format!("cannot build the model client: {error}"))?;

@@ -27,6 +27,7 @@ use crate::tickets::{
     attempt_completed, attempt_errored, attempt_started, fail_held_run, load_ticket,
 };
 
+mod processes;
 const HELD: &str = "('dispatched','running')";
 
 /// What the dispatch of a session's run carries: the session's kind, the message that caused the
@@ -254,7 +255,7 @@ impl WorkerStore for SqliteStore {
                 "INSERT INTO workers (id, hostname, os, arch, tags, max_slots, version, last_seen_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
                  ON CONFLICT(id) DO UPDATE SET hostname = ?2, os = ?3, arch = ?4, tags = ?5, \
-                 max_slots = ?6, version = ?7, last_seen_at = ?8,idle_confirmed=0",
+                 max_slots = ?6, version = ?7, last_seen_at = ?8,idle_confirmed=0,processes='[]'",
                 params![
                     info.worker_id,
                     info.hostname,
@@ -301,6 +302,17 @@ impl WorkerStore for SqliteStore {
             Ok(found.is_some())
         })
         .await
+    }
+
+    async fn sync_processes(
+        &self,
+        worker: &str,
+        report: meepo_protocol::process::Report,
+        now: i64,
+    ) -> Result<meepo_protocol::process::Verdict, DomainError> {
+        let worker = worker.to_owned();
+        self.write(move |tx| processes::sync(tx, &worker, report, now))
+            .await
     }
 
     async fn reconcile(
@@ -388,7 +400,7 @@ impl WorkerStore for SqliteStore {
         &self,
         worker_id: &str,
         active_slots: u32,
-        health: (u32, std::collections::BTreeMap<String, String>),
+        health: meepo_server_domain::WorkerHealth,
         run_ids: &[String],
         lease_ms: i64,
         now: i64,
@@ -401,8 +413,8 @@ impl WorkerStore for SqliteStore {
                 "UPDATE workers SET active_slots = ?2, last_seen_at = ?3, cleanup_warnings=?4, extension_failures=?5,
                     idle_confirmed=(?6 AND NOT EXISTS (SELECT 1 FROM runs WHERE worker_id=?1 AND status IN ('dispatched','running'))) WHERE id = ?1",
                 params![
-                    worker_id, active_slots, now, health.0, serde_json::to_string(&health.1)?,
-                    run_ids.is_empty() && active_slots == 0,
+                    worker_id, active_slots, now, health.cleanup_warnings, serde_json::to_string(&health.failures)?,
+                    run_ids.is_empty() && active_slots == 0 && health.active_processes==0,
                 ],
             )?;
             let mut renewed = BTreeMap::new();
@@ -503,11 +515,11 @@ impl WorkerStore for SqliteStore {
             if plan.fresh_from < events.len() {
                 tx.execute(
                     "UPDATE runs SET status = ?2, acked_seq = ?3, error_code = ?4, updated_at = ?5, \
-                     started_at = CASE WHEN ?2 = 'running' AND started_at IS NULL THEN ?5 ELSE started_at END, \
+                     started_at = CASE WHEN ?6 AND started_at IS NULL THEN ?5 ELSE started_at END, \
                      completed_at = CASE WHEN ?2 IN ('completed', 'failed', 'merged', 'dropped') \
                                          THEN ?5 ELSE completed_at END \
                      WHERE id = ?1",
-                    params![run_id, plan.status.as_str(), int(plan.acked_through), plan.error_code, now],
+                    params![run_id, plan.status.as_str(), int(plan.acked_through), plan.error_code, now,events[plan.fresh_from..].iter().any(|e|matches!(e.event,CanonicalEvent::RunStarted{..}))],
                 )?;
             }
             // A replayed start must also return the remaining time without

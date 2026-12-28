@@ -54,6 +54,7 @@ impl ModelClient for Limited {
 }
 
 pub(crate) struct Context {
+    pub processes: meepo_tools::processes::Scope,
     pub parent: Arc<RunHandle>,
     pub interactive: bool,
     pub root: PathBuf,

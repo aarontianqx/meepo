@@ -29,6 +29,7 @@ use crate::turn_input::{frame, ticket_prompt};
 
 /// What a run needs from the worker.
 pub struct RunEnv {
+    pub processes: Arc<meepo_tools::processes::Manager>,
     pub sources: prompt::Sources,
     pub subagent_tools: Vec<String>,
     pub child_pool: Option<meepo_agent::Pool>,
@@ -61,6 +62,7 @@ enum Task {
 
 /// A run the worker has accepted.
 pub struct RunHandle {
+    pub processes: meepo_tools::processes::Scope,
     pub run_id: String,
     /// The session of a session turn; a ticket attempt has none.
     pub session_id: Option<String>,
@@ -189,7 +191,29 @@ pub fn accept(
         owner: dispatch.run_id.clone(),
         endpoint: dispatch.model.base_url.clone(),
     });
+    let processes = meepo_tools::processes::Scope {
+        manager: env.processes.clone(),
+        space: dispatch.space_id,
+        session: session_id.clone(),
+        run: dispatch.run_id.clone(),
+        generation: match &task {
+            Task::Session {
+                workspace_epoch, ..
+            } => *workspace_epoch,
+            _ => 0,
+        },
+        pending: matches!(
+            task,
+            Task::Session {
+                more_queued: false,
+                ..
+            }
+        )
+        .then(|| channel.clone() as Arc<dyn meepo_tools::processes::Pending>),
+        allow_notify: session_id.is_some(),
+    };
     let handle = Arc::new(RunHandle {
+        processes,
         run_id: dispatch.run_id,
         session_id,
         ticket_id,
@@ -260,6 +284,9 @@ pub async fn execute(env: &RunEnv, run: AcceptedRun) {
         }
         result=&mut work=>match result {Some(event)=>event,None=>return}
     };
+    if handle.ticket_id.is_some() || !matches!(terminal, CanonicalEvent::RunCompleted { .. }) {
+        env.processes.settle(&handle.run_id).await;
+    }
     if handle.silenced.load(Ordering::SeqCst) || handle.channel.has_failed() {
         return;
     }
@@ -273,6 +300,16 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     let handle = &run.handle;
     if let Some(share) = &run.private_share {
         return publication::answer(env, run, share).await;
+    }
+    if let Task::Session {
+        session_id,
+        workspace_epoch,
+        ..
+    } = &run.task
+    {
+        env.processes.retire(|p| {
+            p.session_id.as_ref() == Some(session_id) && p.workspace_epoch != *workspace_epoch
+        });
     }
     let place = place(&env.data_dir, &run.task);
     if let Task::Session {
@@ -340,7 +377,17 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
         }
     }
     let files = meepo_tools::SharedFiles::default();
-    let mut tools = tools(env, run, &task_dir, &ledger, &prepared.timezone, &files);
+    let mut scope = handle.processes.clone();
+    scope.allow_notify &= !prepared.conditional;
+    let mut tools = tools(
+        env,
+        run,
+        &task_dir,
+        &ledger,
+        &prepared.timezone,
+        &files,
+        &scope,
+    );
     let interactive = matches!(
         run.task,
         Task::Session {
@@ -351,6 +398,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     let team = if let (Some(pool), Task::Session { .. }) = (&env.child_pool, &run.task) {
         let root = path.with_extension("agents");
         let ctx = crate::team::Context {
+            processes: scope.clone(),
             interactive,
             parent: handle.clone(),
             root,
@@ -438,6 +486,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     agent.set_context(runtime.clone());
 
     let sink = ChannelSink {
+        processes: scope,
         generating: false,
         stats: runtime.stats.clone(),
         interactive,
@@ -545,6 +594,7 @@ fn tools(
     ledger: &Arc<InstructionLedger>,
     timezone: &str,
     files: &meepo_tools::SharedFiles,
+    scope: &meepo_tools::processes::Scope,
 ) -> HashMap<String, Arc<dyn Tool>> {
     // Commands read the clock in the zone the model sees its times in.
     let mut command_env = vec![("TZ".to_owned(), timezone.to_owned())];
@@ -559,14 +609,15 @@ fn tools(
     }
     let workspace = Workspace::new(task_dir.to_path_buf());
     let local = if env.child_pool.is_some() && matches!(run.task, Task::Session { .. }) {
-        files.tools(&workspace, command_env, ledger, run.image_input)
+        files.tools(&workspace, command_env.clone(), ledger, run.image_input)
     } else {
-        local_tools(&workspace, command_env, ledger, run.image_input)
+        local_tools(&workspace, command_env.clone(), ledger, run.image_input)
     };
     let mut tools: HashMap<String, Arc<dyn Tool>> = local
         .into_iter()
         .map(|tool| (tool.spec().name, tool))
         .collect();
+    scope.install(&mut tools, workspace, command_env, ledger.clone());
     if matches!(run.task, Task::Session { .. }) {
         tools.insert(
             "download_attachment".into(),

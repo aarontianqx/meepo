@@ -98,6 +98,11 @@ export const api = {
     request<TransferOwnerResponse>('POST', `${space(id)}/owner`, { userId }),
 
   // Workers and enrollment
+  stopProcess: (id: string, process: string, spaceId?: string) =>
+    request<WorkerNode>(
+      'POST',
+      `/api/workers/${enc(id)}/processes/${enc(process)}/stop${spaceId ? `?spaceId=${enc(spaceId)}` : ''}`
+    ),
   maintainWorker: (id: string, body: MaintenanceChange) =>
     request<WorkerNode>('POST', `/api/workers/${enc(id)}/maintenance`, body),
   listWorkers: (spaceId?: string) =>

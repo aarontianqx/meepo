@@ -69,7 +69,8 @@ pub use ports::{
     SessionPage, SessionRef, SessionStore, SettingsStore, ShareCardUpdate, ShareConfirmation,
     SpaceOverview, SpaceStore, SpaceUpdate, SpaceUsage, Store, StoredCompaction, TicketAttempt,
     TicketBrief, TicketStore, TranscriptPage, Turn, TurnBrief, TurnCursor, WebhookKey,
-    WebhookStore, WindowStop, WorkerGrant, WorkerInfo, WorkerStore, WorkerViewer, window_key,
+    WebhookStore, WindowStop, WorkerGrant, WorkerHealth, WorkerInfo, WorkerStore, WorkerViewer,
+    window_key,
 };
 pub use prompt::{Window, render_base};
 pub use questions::{

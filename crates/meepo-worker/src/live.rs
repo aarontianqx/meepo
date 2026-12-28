@@ -89,24 +89,27 @@ struct Pin {
 pub struct LiveConfig {
     current: Mutex<Arc<Snapshot>>,
     pins: Mutex<HashMap<String, Pin>>,
-    session_ttl: Duration,
+    thinking_pin_ttl: Duration,
 }
 
 impl LiveConfig {
     /// A configuration without MCP servers and with no default thinking level.
-    pub fn empty(session_ttl: Duration) -> LiveConfig {
+    pub fn empty(thinking_pin_ttl: Duration) -> LiveConfig {
         LiveConfig::with(
             Snapshot {
                 settings: Settings::default(),
                 generation: Vec::new(),
                 failures: Default::default(),
             },
-            session_ttl,
+            thinking_pin_ttl,
         )
     }
 
     /// Only required installation failures prevent startup.
-    pub async fn connect(settings: Settings, session_ttl: Duration) -> Result<LiveConfig, Error> {
+    pub async fn connect(
+        settings: Settings,
+        thinking_pin_ttl: Duration,
+    ) -> Result<LiveConfig, Error> {
         let (generation, failures) = settings.load(&[]).await?;
         Ok(LiveConfig::with(
             Snapshot {
@@ -114,15 +117,15 @@ impl LiveConfig {
                 generation,
                 failures,
             },
-            session_ttl,
+            thinking_pin_ttl,
         ))
     }
 
-    fn with(snapshot: Snapshot, session_ttl: Duration) -> LiveConfig {
+    fn with(snapshot: Snapshot, thinking_pin_ttl: Duration) -> LiveConfig {
         LiveConfig {
             current: Mutex::new(Arc::new(snapshot)),
             pins: Mutex::new(HashMap::new()),
-            session_ttl,
+            thinking_pin_ttl,
         }
     }
 
@@ -131,7 +134,7 @@ impl LiveConfig {
         let now = Instant::now();
         if let Some(session_id) = session_id {
             let mut pins = lock(&self.pins);
-            pins.retain(|_, pin| now.duration_since(pin.last_used) < self.session_ttl);
+            pins.retain(|_, pin| now.duration_since(pin.last_used) < self.thinking_pin_ttl);
             if let Some(pin) = pins.get_mut(session_id) {
                 pin.last_used = now;
                 let current = lock(&self.current).clone();

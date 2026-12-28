@@ -37,6 +37,7 @@ function worker(overrides: Partial<WorkerNode>): WorkerNode {
       ownerPaused: false,
       pausedSpaces: [],
       idleConfirmed: false,
+      processes: [],
       tasks: [],
     },
     ...overrides,

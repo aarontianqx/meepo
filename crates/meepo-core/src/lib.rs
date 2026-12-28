@@ -37,5 +37,5 @@ pub use transcript::{
     render_user_turn,
 };
 pub use worker::{
-    EnrollmentRecord, Maintenance, WorkerNode, WorkerPhase, WorkerStatus, WorkerTask,
+    EnrollmentRecord, Maintenance, WorkerNode, WorkerPhase, WorkerProcess, WorkerStatus, WorkerTask,
 };

@@ -1613,3 +1613,78 @@ mod continuity {
         assert_eq!(claim_one(&f, "w1", 11).await.id, other.id);
     }
 }
+
+#[tokio::test]
+async fn process_wakes_are_atomic_scoped_and_not_replayed_after_close() {
+    use meepo_protocol::process::{Process, Report, Status};
+    let f = fixture(true).await;
+    enroll(&f, "w1", 2).await;
+    enroll(&f, "w2", 2).await;
+    post(&f, "work", 1).await;
+    let first = claim_one(&f, "w1", 2).await;
+    f.store
+        .append_events("w1", &first.id, 1, vec![started("w1"), completed(2)], 3)
+        .await
+        .unwrap();
+    let item = Process {
+        process_id: "proc_test".into(),
+        session_id: Some(f.session_id.clone()),
+        run_id: first.id,
+        space_id: f.space_id.clone(),
+        workspace_epoch: 0,
+        status: Status::Failed,
+        description: "not part of the prompt".into(),
+        started_at: 2,
+        deadline: 20,
+        ended_at: Some(4),
+        exit_code: Some(7),
+    };
+    let mut report = Report {
+        processes: vec![item],
+        notify: vec!["proc_test".into()],
+    };
+    assert_eq!(
+        f.store
+            .sync_processes("w2", report.clone(), 5)
+            .await
+            .unwrap()
+            .retire,
+        report.notify
+    );
+    report.processes[0].workspace_epoch = 1;
+    assert_eq!(
+        f.store
+            .sync_processes("w1", report.clone(), 5)
+            .await
+            .unwrap()
+            .retire,
+        report.notify
+    );
+    report.processes[0].workspace_epoch = 0;
+    for _ in 0..2 {
+        assert_eq!(
+            f.store
+                .sync_processes("w1", report.clone(), 5)
+                .await
+                .unwrap()
+                .acknowledged,
+            report.notify
+        );
+    }
+    let wake = claim_one(&f, "w1", 6).await;
+    assert!(wake.prompt.contains("proc_test") && !wake.prompt.contains("not part"));
+    f.store
+        .append_events("w1", &wake.id, 1, vec![started("w1"), completed(2)], 7)
+        .await
+        .unwrap();
+    assert!(f.store.claim_runs("w1", LEASE, 8).await.unwrap().is_empty());
+    f.store.close_session(&f.session_id, 9).await.unwrap();
+    assert_eq!(
+        f.store
+            .sync_processes("w1", report.clone(), 10)
+            .await
+            .unwrap()
+            .retire,
+        report.notify
+    );
+}

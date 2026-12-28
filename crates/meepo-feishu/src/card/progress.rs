@@ -15,6 +15,9 @@ pub(super) fn purpose(tool: &str, activity: Option<&str>) -> &'static str {
         "session_search" | "session_list" | "session_read" => return "检索会话",
         "download_attachment" => return "下载附件",
         "im_send" => return "发送消息",
+        "process_list" => return "查看后台进程",
+        "process_output" => return "读取后台输出",
+        "process_stop" => return "停止后台进程",
         "bash" | "spawn_agent" => {}
         _ => return "调用工具",
     }

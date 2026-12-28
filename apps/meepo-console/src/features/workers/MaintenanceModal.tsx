@@ -6,7 +6,7 @@ import type {
 } from '../../api/contract.generated';
 import { api } from '../../api/endpoints';
 import { invalidate } from '../../api/query';
-import { shortId } from '../../lib/format';
+import { absoluteTime, duration, shortId } from '../../lib/format';
 import { Button } from '../../ui/Button';
 import { Time } from '../../ui/Misc';
 import { Modal, useConfirm } from '../../ui/Modal';
@@ -27,6 +27,20 @@ export function MaintenanceModal({
   const confirm = useConfirm();
   const { run, pending } = useAction();
   const tasks = m.tasks.filter((t) => !spaceId || t.spaceId === spaceId);
+  const processes = m.processes.filter((p) => !spaceId || p.spaceId === spaceId);
+  async function stop(id: string): Promise<void> {
+    if (
+      !(await confirm({
+        title: 'Stop background process?',
+        message:
+          'The command and its child processes will stop. Existing changes will remain. Other commands will continue running.',
+        confirmLabel: 'Stop process',
+        tone: 'danger',
+      }))
+    )
+      return;
+    if (await run(() => api.stopProcess(worker.id, id, spaceId))) invalidate('workers:');
+  }
   const scopes: { scope: PauseScope; label: string; paused: boolean }[] = [];
   if (spaceId)
     scopes.push({ scope: 'space', label: 'This space', paused: m.pausedSpaces.includes(spaceId) });
@@ -99,7 +113,7 @@ export function MaintenanceModal({
                 ? 'Worker confirmed idle. Dispatch stays paused during the upgrade.'
                 : worker.status === 'offline'
                   ? 'Worker offline. Local activity is unconfirmed.'
-                  : 'Draining. Waiting for all tasks to finish and the worker to confirm it is idle.'}
+                  : 'Draining. Waiting for tasks and background processes to finish and the worker to confirm it is idle.'}
             </div>
           )}
         </div>
@@ -176,6 +190,79 @@ export function MaintenanceModal({
             </div>
           )}
         </section>
+        {processes.length > 0 && (
+          <section className='stack-sm'>
+            <strong>
+              Background processes ({processes.filter((p) => p.endedAt == null).length} active)
+            </strong>
+            <p className='hint-text'>
+              {worker.status === 'offline'
+                ? 'Last reported state. Reconnect to manage processes.'
+                : 'Pausing dispatch leaves existing processes running. Stop them before restarting the worker.'}
+            </p>
+            <div className='card table-wrap'>
+              <table className='table'>
+                <thead>
+                  <tr>
+                    <th>Process</th>
+                    <th>Space</th>
+                    <th>Status</th>
+                    <th>Runtime</th>
+                    <th aria-label='Actions' />
+                  </tr>
+                </thead>
+                <tbody>
+                  {processes.map((p) => {
+                    const live = p.endedAt == null;
+                    const now = worker.status === 'offline' ? worker.lastHeartbeatAt : Date.now();
+                    return (
+                      <tr key={p.processId}>
+                        <td>
+                          <div>{p.description ?? 'Background command'}</div>
+                          <span className='hint-text' title={p.processId}>
+                            {shortId(p.processId)} ·{' '}
+                            {p.sessionId
+                              ? 'Session ' + shortId(p.sessionId)
+                              : 'Run ' + shortId(p.runId)}
+                          </span>
+                        </td>
+                        <td>{name(p.spaceId)}</td>
+                        <td>
+                          {p.status.replaceAll('_', ' ')}
+                          {p.exitCode != null && <div className='hint-text'>Exit {p.exitCode}</div>}
+                        </td>
+                        <td title={absoluteTime(p.startedAt)}>
+                          {duration((p.endedAt ?? now) - p.startedAt)}
+                          {live && (
+                            <div className='hint-text' title={absoluteTime(p.deadline)}>
+                              {p.deadline > now
+                                ? duration(p.deadline - now) + ' left'
+                                : 'Deadline reached'}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          {live && (
+                            <Button
+                              variant='danger'
+                              size='sm'
+                              disabled={
+                                pending || worker.status === 'offline' || p.status === 'stopping'
+                              }
+                              onClick={() => void stop(p.processId)}
+                            >
+                              Stop
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
       </div>
     </Modal>
   );

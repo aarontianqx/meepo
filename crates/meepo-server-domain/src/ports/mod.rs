@@ -52,7 +52,7 @@ pub use webhook::WebhookStore;
 pub use worker::{
     ClaimedRun, ExpiredOutcome, ExpiredRun, FrozenIdentity, NewCompaction, PromptOrigin,
     PromptSource, Reconciled, RunContext, StoredCompaction, TicketBrief, TranscriptPage, TurnBrief,
-    WorkerGrant, WorkerInfo, WorkerStore,
+    WorkerGrant, WorkerHealth, WorkerInfo, WorkerStore,
 };
 
 /// Everything the console API reads and writes. One store implements all of it.

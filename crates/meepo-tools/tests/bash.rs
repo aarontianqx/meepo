@@ -134,7 +134,7 @@ async fn an_invalid_timeout_is_refused() {
     let out = fx
         .call("bash", json!({"command": "true", "timeout": 3e9}))
         .await;
-    assert_eq!(out.text, "Invalid timeout: maximum is 2147483.647 seconds");
+    assert_eq!(out.text, "Invalid timeout: maximum is 31536000 seconds");
 }
 
 fn alive(pid: &str) -> bool {

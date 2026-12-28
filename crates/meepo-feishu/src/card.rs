@@ -244,6 +244,27 @@ impl CardState {
                     if pill.name == "spawn_agent" && !failed {
                         self.tasks.label(&event["result"], &pill.purpose);
                     }
+                    if matches!(
+                        pill.name.as_str(),
+                        "bash" | "process_output" | "process_stop"
+                    ) && let Some(body) = event["result"].as_str()
+                        && let Ok(value) = serde_json::from_str::<Value>(body)
+                        && value["processId"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("proc_"))
+                    {
+                        pill.purpose = match value["status"].as_str() {
+                            Some("running") if pill.name == "bash" => "已转入后台",
+                            Some("running") => "后台运行中",
+                            Some("stopping") => "正在停止后台进程",
+                            Some("stopped") => "后台进程已停止",
+                            Some("failed") => "后台执行失败",
+                            Some("timed_out") => "后台执行超时",
+                            Some("completed") => "后台执行完成",
+                            _ => "查看后台进程",
+                        }
+                        .into();
+                    }
                     pill.state = if failed {
                         ToolState::Failed
                     } else {

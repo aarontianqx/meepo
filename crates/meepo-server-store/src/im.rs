@@ -505,7 +505,7 @@ impl ImStore for SqliteStore {
                 "SELECT {RUN_COLUMNS}, EXISTS(SELECT 1 FROM session_events e
                    WHERE e.run_id=runs.id AND e.type='user_message') AS user_initiated
                  FROM runs WHERE session_id IN (SELECT id FROM sessions WHERE channel_id = ?1) \
-                   AND delivery='pending' AND (status NOT IN ('queued','dispatched','running') OR NOT EXISTS (SELECT 1 FROM schedule_fires f WHERE f.work_id=runs.id AND f.conditional=1)) \
+                   AND delivery='pending' AND (status NOT IN ('queued','dispatched','running') OR NOT EXISTS (SELECT 1 FROM schedule_fires f WHERE f.work_id=runs.id AND f.conditional=1 UNION ALL SELECT 1 FROM process_receipts WHERE wake_id=runs.id)) \
                  ORDER BY rowid"
             ))?;
             let runs = statement

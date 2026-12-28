@@ -151,7 +151,7 @@ fn managed_count(conn: &Connection, session_id: &str) -> Result<usize, StoreErro
 /// The notification policy follows the emitted work, even if its rule is edited or cancelled.
 pub(crate) fn conditional(db: &Connection, run: &meepo_core::Run) -> Result<bool, StoreError> {
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schedule_fires WHERE work_id=? AND conditional=1)",
+        "SELECT EXISTS(SELECT 1 FROM schedule_fires WHERE work_id=?1 AND conditional=1 UNION ALL SELECT 1 FROM process_receipts WHERE wake_id=?1)",
         [run.ticket_id.as_ref().unwrap_or(&run.id)],
         |r| r.get(0),
     )?)

@@ -106,6 +106,7 @@ mod framing {
     fn encoders_produce_the_documented_shapes() {
         let id = RequestId::Number(3);
         let params = HeartbeatParams {
+            active_processes: 2,
             cleanup_warnings: 0,
             extension_failures: Default::default(),
             active_slots: 1,
@@ -115,7 +116,7 @@ mod framing {
             serde_json::from_str(&encode_request::<Heartbeat>(&id, &params)).unwrap();
         assert_eq!(
             frame,
-            json!({"jsonrpc":"2.0","id":3,"method":"worker.heartbeat","params":{"cleanupWarnings":0,"extensionFailures":{},"activeSlots":1,"activeRunIds":["r1"]}})
+            json!({"jsonrpc":"2.0","id":3,"method":"worker.heartbeat","params":{"activeProcesses":2,"cleanupWarnings":0,"extensionFailures":{},"activeSlots":1,"activeRunIds":["r1"]}})
         );
         let delta = RunDelta {
             run_id: "r1".to_owned(),

@@ -271,3 +271,107 @@ async fn a_text_only_model_is_told_the_image_was_not_attached() {
     let users = read_a_picture(&stack, &space).await;
     assert_eq!(users.len(), 1, "no picture message for a text-only model");
 }
+
+#[tokio::test]
+async fn a_background_process_survives_turns_and_can_be_stopped_in_the_console() {
+    let stack = Stack::start().await;
+    let space = stack.space().await;
+    let models = ScriptedModels::new(vec![
+        reply(vec![call(
+            "c1",
+            "bash",
+            json!({"command":"printf local-only; sleep 90","description":"Preview","background":true}),
+        )]),
+        reply(vec![text("started")]),
+        reply(vec![call("c2", "process_list", json!({}))]),
+        reply(vec![text("listed")]),
+    ]);
+    let worker = TestWorker::start(
+        format!("ws://{}", stack.addr()),
+        &space.token,
+        models.provider(),
+    );
+    worker.connected().await;
+    for turn in ["start", "list"] {
+        let id = stack.console.send(&space.session_id, turn).await;
+        stack.console.wait_for_status(&id, "completed").await;
+        let events = stack.console.events(&id).await;
+        assert!(
+            events.iter().any(|e| e["event"]["result"]
+                .as_str()
+                .is_some_and(|s| s.contains("proc_") && s.contains("running"))),
+            "{events:?}"
+        );
+    }
+    support::eventually("process snapshot", || async {
+        stack.console.get("/api/workers").await[0]["maintenance"]["processes"][0]["status"]
+            == "running"
+    })
+    .await;
+    let node = &stack.console.get("/api/workers").await[0];
+    let job = &node["maintenance"]["processes"][0];
+    let process = job["processId"].as_str().unwrap();
+    let path = format!(
+        "/api/workers/{}/processes/{process}/stop",
+        node["id"].as_str().unwrap()
+    );
+    models.extend(vec![
+        reply(vec![call(
+            "c3",
+            "process_output",
+            json!({"processId":process}),
+        )]),
+        reply(vec![text("read")]),
+    ]);
+    let id = stack.console.send(&space.session_id, "check").await;
+    stack.console.wait_for_status(&id, "completed").await;
+    assert!(format!("{:?}", models.seen.lock().unwrap().last()).contains("local-only"));
+    assert!(!format!("{:?}", stack.console.events(&id).await).contains("local-only"));
+    assert_ne!(
+        stack
+            .console
+            .as_user("outsider")
+            .attempt(reqwest::Method::POST, &path, json!({}))
+            .await
+            .0,
+        200
+    );
+    stack.console.post(&path, json!({})).await;
+    support::eventually("stop acknowledged", || async {
+        stack.console.get("/api/workers").await[0]["maintenance"]["processes"][0]["status"]
+            == "stopped"
+    })
+    .await;
+    worker.stop().await;
+}
+
+#[tokio::test]
+async fn a_finished_command_wakes_an_idle_session_once() {
+    let stack = Stack::start().await;
+    let space = stack.space().await;
+    let models = ScriptedModels::new(vec![
+        reply(vec![call(
+            "c1",
+            "bash",
+            json!({"command":"sleep 1; exit 7","background":true}),
+        )]),
+        reply(vec![text("started")]),
+        reply(vec![text("finished")]),
+    ]);
+    let worker = TestWorker::start(
+        format!("ws://{}", stack.addr()),
+        &space.token,
+        models.provider(),
+    );
+    worker.connected().await;
+    let id = stack.console.send(&space.session_id, "start").await;
+    stack.console.wait_for_status(&id, "completed").await;
+    support::eventually("process wake", || async {
+        models.seen.lock().unwrap().len() >= 3
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert_eq!(models.seen.lock().unwrap().len(), 3);
+    assert!(format!("{:?}", models.seen.lock().unwrap().last()).contains("<process-update>"));
+    worker.stop().await;
+}

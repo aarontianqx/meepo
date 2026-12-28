@@ -73,6 +73,7 @@ pub enum WorkerPhase {
 #[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Maintenance {
+    pub processes: Vec<WorkerProcess>,
     pub owner: bool,
     pub admin: bool,
     pub owner_paused: bool,
@@ -80,4 +81,19 @@ pub struct Maintenance {
     pub paused_spaces: Vec<String>,
     pub idle_confirmed: bool,
     pub tasks: Vec<WorkerTask>,
+}
+
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerProcess {
+    pub process_id: String,
+    pub run_id: String,
+    pub space_id: String,
+    pub session_id: Option<String>,
+    pub description: Option<String>,
+    pub started_at: i64,
+    pub deadline: i64,
+    pub ended_at: Option<i64>,
+    pub status: String,
+    pub exit_code: Option<i32>,
 }

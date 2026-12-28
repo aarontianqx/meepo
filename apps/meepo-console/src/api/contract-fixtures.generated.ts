@@ -435,6 +435,7 @@ export const fixtures = {
       "version": "dev-test",
       "serverVersion": "dev-test",
       "maintenance": {
+        "processes": [],
         "owner": true,
         "admin": false,
         "ownerPaused": false,

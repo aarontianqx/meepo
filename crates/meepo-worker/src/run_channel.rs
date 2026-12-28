@@ -270,6 +270,13 @@ fn acked_through_of(error: &RpcError) -> u64 {
         .unwrap_or(0)
 }
 
+#[async_trait::async_trait]
+impl meepo_tools::processes::Pending for RunChannel {
+    async fn pending(&self) -> bool {
+        self.input_pending().await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

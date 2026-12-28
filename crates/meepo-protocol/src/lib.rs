@@ -14,6 +14,7 @@ pub mod jsonrpc;
 pub mod limits;
 pub mod method;
 pub mod notice;
+pub mod process;
 pub mod prompt;
 pub mod reasoning;
 pub mod snapshot;

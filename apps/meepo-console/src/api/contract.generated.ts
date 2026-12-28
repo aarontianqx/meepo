@@ -322,7 +322,20 @@ export interface Maintenance {
   owner: boolean;
   ownerPaused: boolean;
   pausedSpaces: string[];
+  processes: WorkerProcess[];
   tasks: WorkerTask[];
+}
+export interface WorkerProcess {
+  deadline: number;
+  description: string | null;
+  endedAt: number | null;
+  exitCode: number | null;
+  processId: string;
+  runId: string;
+  sessionId: string | null;
+  spaceId: string;
+  startedAt: number;
+  status: string;
 }
 /**
  * Operational metadata only. Never include prompts or tool data here.

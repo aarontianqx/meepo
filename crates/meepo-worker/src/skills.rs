@@ -14,6 +14,7 @@ const NAME_LIMIT: usize = 64;
 /// A symlink loop must not walk forever.
 const MAX_DEPTH: usize = 8;
 
+#[derive(Clone)]
 pub struct Skill {
     pub version: String,
     name: String,
@@ -212,7 +213,7 @@ fn discover(
             && permitted(&path)
             && visited.insert(path.clone())
         {
-            skills.extend(load(&path));
+            skills.extend(cached(&path));
         }
     }
 }
@@ -275,6 +276,55 @@ fn read(path: &Path) -> std::io::Result<String> {
 
 fn version(path: &Path, text: &str) -> String {
     digest(&format!("{}\0{text}", path.display()))
+}
+
+// Rewalk directories for additions, removals and trust checks. Cache successful
+// parses only, never the skill body. Activation always verifies the content digest.
+fn cached(path: &Path) -> Option<Skill> {
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::{LazyLock, Mutex, PoisonError};
+    type Stamp = (u64, u64, u64, i64, i64, i64, i64);
+    type Entries = BTreeMap<PathBuf, (Stamp, Skill)>;
+    static CACHE: LazyLock<Mutex<Entries>> = LazyLock::new(Mutex::default);
+    let stamp = || {
+        let m = path.metadata().ok()?;
+        Some((
+            m.dev(),
+            m.ino(),
+            m.len(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec(),
+        ))
+    };
+    let before = stamp()?;
+    // Two same-size writes may share a filesystem timestamp. Only retain
+    // metadata after the file has aged beyond that ambiguity.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    if now.saturating_sub(before.5.max(before.3)) <= 2 {
+        return load(path);
+    }
+    if let Some((key, skill)) = CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(path)
+        && *key == before
+    {
+        return Some(skill.clone());
+    }
+    let skill = load(path)?;
+    if stamp() == Some(before) {
+        let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+        if cache.len() >= 4096 {
+            cache.clear();
+        }
+        cache.insert(path.to_owned(), (before, skill.clone()));
+    }
+    Some(skill)
 }
 
 /// Parse visibility separately from the name used for precedence.
@@ -380,6 +430,34 @@ mod tests {
         let path = dir.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn warm_catalog_observes_replacements_deletions_and_precedence() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        let src = Sources {
+            skill_dirs: vec![first.clone(), second.clone()],
+            ..Default::default()
+        };
+        let write_skill = |dir: &Path, desc: &str| {
+            write(
+                dir,
+                "demo/SKILL.md",
+                &format!("---\nname: demo\ndescription: {desc}\n---\n"),
+            )
+        };
+        write_skill(&second, "fallback");
+        assert_eq!(catalog(&src, None)["demo"].description, "fallback");
+        write_skill(&first, "first");
+        let old = catalog(&src, None);
+        assert_eq!(old["demo"].description, "first");
+        write_skill(&first, "other");
+        assert!(activate(&old, "demo", "", 0, false).is_err());
+        assert_eq!(catalog(&src, None)["demo"].description, "other");
+        std::fs::remove_file(first.join("demo/SKILL.md")).unwrap();
+        assert_eq!(catalog(&src, None)["demo"].description, "fallback");
     }
 
     #[test]

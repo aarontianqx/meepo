@@ -12,9 +12,10 @@ use crate::live::LiveConfig;
 use crate::reload::settings_of;
 use crate::worker_file::{FileError, WorkerFile};
 
-const SESSION_TTL: Duration = Duration::from_secs(3600);
+const THINKING_PIN_TTL: Duration = Duration::from_secs(3600);
 
 pub struct WorkerConfig {
+    pub processes: meepo_tools::processes::Limits,
     /// Base URL of the server, e.g. `ws://host:8080`.
     pub server_url: String,
     /// The enrollment token issued by the server for a space.
@@ -35,8 +36,8 @@ pub struct WorkerConfig {
     pub reconnect_max: Duration,
     /// How much of a project's `AGENTS.md` a tool result and a compaction note may carry.
     pub instruction_limits: InstructionLimits,
-    /// How long an idle session keeps the MCP tools and default thinking level it started with.
-    pub session_ttl: Duration,
+    /// How long an idle session keeps the default thinking level it started with.
+    pub thinking_pin_ttl: Duration,
     /// The settings that change while the worker runs, and who holds which version.
     pub live: Arc<LiveConfig>,
     /// A thinking level fixed by the environment; a reload of the file cannot change it.
@@ -67,6 +68,7 @@ impl WorkerConfig {
         skill_dirs: Vec<PathBuf>,
     ) -> WorkerConfig {
         WorkerConfig {
+            processes: Default::default(),
             server_url,
             token,
             sources: crate::prompt::Sources {
@@ -83,8 +85,8 @@ impl WorkerConfig {
             reconnect_initial: Duration::from_millis(500),
             reconnect_max: Duration::from_secs(10),
             instruction_limits: InstructionLimits::default(),
-            session_ttl: SESSION_TTL,
-            live: Arc::new(LiveConfig::empty(SESSION_TTL)),
+            thinking_pin_ttl: THINKING_PIN_TTL,
+            live: Arc::new(LiveConfig::empty(THINKING_PIN_TTL)),
             thinking_pin: None,
             config_path: None,
         }
@@ -102,8 +104,11 @@ impl WorkerConfig {
         };
         let mut config = WorkerConfig::resolve(env, &file)?;
         config.live = Arc::new(
-            LiveConfig::connect(settings_of(&file, config.thinking_pin), config.session_ttl)
-                .await?,
+            LiveConfig::connect(
+                settings_of(&file, config.thinking_pin),
+                config.thinking_pin_ttl,
+            )
+            .await?,
         );
         config.config_path = path;
         Ok(config)
@@ -160,6 +165,10 @@ impl WorkerConfig {
             }
             config.max_slots = slots;
         }
+        if !file.processes.valid() {
+            return Err(invalid("processes", "invalid process limits"));
+        }
+        config.processes = file.processes.clone();
         config.subagent_tools = file.subagent_tools.clone();
         config.max_subagents = number(env, "MEEPO_MAX_SUBAGENTS")?
             .or(file.max_subagents)
@@ -181,11 +190,16 @@ impl WorkerConfig {
         {
             config.tags = tags.into_iter().filter(|tag| !tag.is_empty()).collect();
         }
-        if let Some(millis) = number::<u64>(env, "MEEPO_SESSION_TTL_MS")?.or(file.session_ttl_ms) {
+        if let Some(millis) =
+            number::<u64>(env, "MEEPO_THINKING_PIN_TTL_MS")?.or(file.thinking_pin_ttl_ms)
+        {
             if millis < 1000 {
-                return Err(invalid("MEEPO_SESSION_TTL_MS", "must be at least 1000"));
+                return Err(invalid(
+                    "MEEPO_THINKING_PIN_TTL_MS",
+                    "must be at least 1000",
+                ));
             }
-            config.session_ttl = Duration::from_millis(millis);
+            config.thinking_pin_ttl = Duration::from_millis(millis);
         }
         config.thinking_pin = env("MEEPO_THINKING_LEVEL")
             .map(|level| match level.as_str() {
@@ -339,7 +353,7 @@ mod tests {
         assert_eq!(config.token, "t-file");
         assert_eq!(config.max_slots, 7);
         assert_eq!(config.tags, ["a"]);
-        assert_eq!(config.session_ttl, SESSION_TTL);
+        assert_eq!(config.thinking_pin_ttl, THINKING_PIN_TTL);
     }
 
     #[test]
@@ -360,7 +374,7 @@ mod tests {
         };
         assert!(with(("MEEPO_MAX_SLOTS", "0")).is_some());
         assert!(with(("MEEPO_MAX_SLOTS", "many")).is_some());
-        assert!(with(("MEEPO_SESSION_TTL_MS", "10")).is_some());
+        assert!(with(("MEEPO_THINKING_PIN_TTL_MS", "10")).is_some());
         assert!(with(("MEEPO_THINKING_LEVEL", "extreme")).is_some());
         assert!(with(("MEEPO_THINKING_LEVEL", "max")).is_none());
     }

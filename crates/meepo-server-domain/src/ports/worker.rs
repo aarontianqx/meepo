@@ -97,6 +97,13 @@ pub struct TicketBrief {
     pub context_summary: Option<String>,
 }
 
+#[derive(Default)]
+pub struct WorkerHealth {
+    pub active_processes: u32,
+    pub cleanup_warnings: u32,
+    pub failures: std::collections::BTreeMap<String, String>,
+}
+
 /// A worker's self-description from `worker.hello`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerInfo {
@@ -214,6 +221,13 @@ pub trait WorkerStore: Send + Sync {
         now: i64,
     ) -> Result<bool, DomainError>;
 
+    async fn sync_processes(
+        &self,
+        worker: &str,
+        report: meepo_protocol::process::Report,
+        now: i64,
+    ) -> Result<meepo_protocol::process::Verdict, DomainError>;
+
     async fn reconcile(
         &self,
         worker_id: &str,
@@ -228,7 +242,7 @@ pub trait WorkerStore: Send + Sync {
         &self,
         worker_id: &str,
         active_slots: u32,
-        health: (u32, std::collections::BTreeMap<String, String>),
+        health: WorkerHealth,
         run_ids: &[String],
         lease_ms: i64,
         now: i64,

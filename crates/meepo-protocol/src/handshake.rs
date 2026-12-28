@@ -102,6 +102,8 @@ pub struct ReadyResult {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct HeartbeatParams {
     #[serde(default)]
+    pub active_processes: u32,
+    #[serde(default)]
     pub cleanup_warnings: u32,
     pub extension_failures: std::collections::BTreeMap<String, String>,
     pub active_slots: u32,

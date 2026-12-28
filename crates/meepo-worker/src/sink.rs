@@ -31,6 +31,7 @@ use crate::run_channel::RunChannel;
 
 /// Makes each announced message durable on the server before the loop goes on.
 pub struct ChannelSink {
+    pub processes: meepo_tools::processes::Scope,
     pub stats: Arc<std::sync::Mutex<Option<meepo_protocol::events::PromptStats>>>,
     pub interactive: bool,
     pub generating: bool,
@@ -47,10 +48,12 @@ impl EventSink for ChannelSink {
         if !self.interactive {
             return vec![];
         }
-        tokio::select! {
+        let mut input = tokio::select! {
             ()=self.cancel.cancelled()=>vec![],
             result=self.channel.take_input()=>result.unwrap_or_else(|_|{self.cancel.cancel();vec![]})
-        }
+        };
+        input.extend(self.processes.take_notices());
+        input
     }
 
     async fn emit(&mut self, event: AgentEvent) {

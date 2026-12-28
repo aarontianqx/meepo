@@ -67,6 +67,7 @@ impl Worker {
         let worker_id = load_or_create_worker_id(&config.data_dir)?;
         let link = Arc::new(Link::new());
         let env = RunEnv {
+            processes: meepo_tools::processes::Manager::new(config.processes.clone()),
             subagent_tools: config.subagent_tools.clone(),
             child_pool: (config.max_subagents > 0)
                 .then(|| meepo_agent::Pool::new(config.max_subagents as usize, 256)),
@@ -202,14 +203,48 @@ impl Worker {
         self.link.connect(peer.clone());
         *delay = self.config.reconnect_initial;
 
+        tokio::select! {
+            r=self.sync_processes(peer)=>r,
+            r=self.heartbeats(peer,hello.heartbeat_sec)=>r,
+        }
+    }
+
+    async fn sync_processes(&self, peer: &Peer) -> Result<(), ConnectionError> {
+        let manager = self.registry.processes();
+        let mut previous = Vec::new();
+        let mut recheck = false;
+        let mut last = tokio::time::Instant::now();
+        loop {
+            let report = self.registry.report();
+            if previous != report.processes
+                || (recheck && !report.processes.is_empty())
+                || !report.notify.is_empty()
+                || (report.processes.iter().any(|p| p.status.live())
+                    && last.elapsed() >= Duration::from_secs(15))
+            {
+                let result = peer
+                    .request::<meepo_protocol::method::ProcessSync>(&report)
+                    .await?;
+                manager.apply(result);
+                previous = report.processes;
+                last = tokio::time::Instant::now();
+            }
+            recheck = tokio::select! {
+                ()=manager.recheck.notified()=>true,
+                ()=tokio::time::sleep(Duration::from_secs(1))=>false,
+            };
+        }
+    }
+    async fn heartbeats(&self, peer: &Peer, heartbeat_sec: u32) -> Result<(), ConnectionError> {
         let mut ticker =
-            tokio::time::interval(Duration::from_secs(u64::from(hello.heartbeat_sec.max(1))));
+            tokio::time::interval(Duration::from_secs(u64::from(heartbeat_sec.max(1))));
         loop {
             tokio::select! {
                 () = peer.closed.cancelled() => return Ok(()),
                 _ = ticker.tick() => {}
             }
             let params = HeartbeatParams {
+                active_processes: self.registry.processes().active(),
                 active_slots: self.registry.active_slots(),
                 cleanup_warnings: self.registry.warnings(),
                 extension_failures: self.config.live.failures(),
@@ -299,12 +334,18 @@ async fn read_frames(registry: Arc<Registry>, peer: Arc<Peer>, mut stream: Split
     peer.closed.cancel();
 }
 
-/// Answers a request of the server; only `run.dispatch` exists.
+/// Answers a request of the server; dispatch or stop a specific managed process.
 fn answer(
     registry: &Arc<Registry>,
     method: &str,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, RpcError> {
+    if method == meepo_protocol::method::ProcessStop::METHOD {
+        let stop = Frame::decode_params::<meepo_protocol::process::Stop>(params)?;
+        return Ok(serde_json::Value::Bool(
+            registry.processes().stop(&stop.process_id, &stop.run_id),
+        ));
+    }
     if method != RunDispatch::METHOD {
         return Err(RpcError::method_not_found(method));
     }
