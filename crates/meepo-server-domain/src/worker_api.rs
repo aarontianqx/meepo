@@ -232,6 +232,16 @@ impl WorkerApi {
         self.execute_tool(worker_id, params, None).await
     }
 
+    pub async fn history_target(
+        &self,
+        worker: &str,
+        params: meepo_protocol::tool::HistoryResolveParams,
+    ) -> Result<Option<meepo_protocol::tool::HistoryTarget>, DomainError> {
+        self.store
+            .history_target(worker, params, self.clock.now_ms())
+            .await
+    }
+
     /// Binary im_send uses the same run gate and write receipts as socket tool calls.
     pub async fn send_attachment(
         &self,

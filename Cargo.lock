@@ -2136,6 +2136,7 @@ dependencies = [
  "base64 0.22.1",
  "encoding_rs",
  "globset",
+ "grep-matcher",
  "grep-regex",
  "grep-searcher",
  "html5ever",

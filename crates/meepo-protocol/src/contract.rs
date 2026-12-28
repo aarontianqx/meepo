@@ -48,6 +48,8 @@ pub fn contract() -> Value {
         MediaParams,
         UploadParams,
         ToolCallParams,
+        crate::tool::HistoryResolveParams,
+        crate::tool::HistoryTarget,
         ToolCallResult,
         PrepareParams,
         PrepareResult,

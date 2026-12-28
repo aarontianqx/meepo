@@ -809,3 +809,45 @@ async fn queued_stop_applies_only_to_the_head_and_never_to_later_work() {
         1
     );
 }
+
+#[tokio::test]
+async fn execution_history_requires_a_live_reference_and_the_bound_worker() {
+    use meepo_protocol::tool::HistoryResolveParams;
+    let f = Fixture::new().await;
+    let previous = f.send("a", "other", "alice", "delivery proof").await;
+    let run = f.send("a", "this", "bob", "lookup").await;
+    let hit = f.search(&run, "proof").await.remove(0);
+    let params = |id: &str| HistoryResolveParams {
+        run_id: id.into(),
+        dispatch_epoch: 2,
+        session_ref: Some(hit["sessionRef"].as_str().unwrap().into()),
+    };
+    let resolve = |id: &str| f.store.history_target("w", params(id), 100);
+    assert!(resolve(&previous).await.is_err());
+    assert!(
+        f.store
+            .history_target("other", params(&run), 100)
+            .await
+            .is_err()
+    );
+    assert!(
+        f.store
+            .history_target("w", params(&run), 501)
+            .await
+            .is_err()
+    );
+    let bind = |worker: &str| {
+        f.db.execute("UPDATE sessions SET bound_worker_id=?1, workspace_epoch=7 WHERE id=(SELECT session_id FROM runs WHERE id=?2)",[worker,&previous]).unwrap()
+    };
+    bind("different");
+    assert!(resolve(&run).await.unwrap().is_none());
+    bind("w");
+    let target = resolve(&run).await.unwrap().unwrap();
+    assert_eq!(target.workspace_epoch, 7);
+    f.db.execute(
+        "UPDATE sessions SET closed_at=99 WHERE id=?",
+        [target.session_id],
+    )
+    .unwrap();
+    assert!(resolve(&run).await.is_err());
+}

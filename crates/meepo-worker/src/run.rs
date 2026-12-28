@@ -379,12 +379,27 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     let files = meepo_tools::SharedFiles::default();
     let mut scope = handle.processes.clone();
     scope.allow_notify &= !prepared.conditional;
+    let cli = crate::cli::Context {
+        channel: handle.channel.clone(),
+        journal: path.clone(),
+        child: false,
+        conversation_root: run
+            .server_tools
+            .iter()
+            .any(|t| t.name == "session_read" && t.binding.is_none())
+            .then(|| env.data_dir.clone()),
+    }
+    .start(handle.cancel.clone());
+    let broker = match cli {
+        Ok(cli) => cli,
+        Err(e) => return failed(format!("Cannot prepare execution CLI: {e}"), "workspace"),
+    };
     let mut tools = tools(
         env,
         run,
         &task_dir,
         &ledger,
-        &prepared.timezone,
+        (&prepared.timezone, &broker.env),
         &files,
         &scope,
     );
@@ -592,12 +607,13 @@ fn tools(
     run: &AcceptedRun,
     task_dir: &Path,
     ledger: &Arc<InstructionLedger>,
-    timezone: &str,
+    (timezone, cli_env): (&str, &[(String, String)]),
     files: &meepo_tools::SharedFiles,
     scope: &meepo_tools::processes::Scope,
 ) -> HashMap<String, Arc<dyn Tool>> {
     // Commands read the clock in the zone the model sees its times in.
-    let mut command_env = vec![("TZ".to_owned(), timezone.to_owned())];
+    let mut command_env = cli_env.to_vec();
+    command_env.push(("TZ".to_owned(), timezone.to_owned()));
     if let Task::Ticket {
         ticket_id, attempt, ..
     } = &run.task
@@ -704,7 +720,7 @@ fn place(data_dir: &Path, task: &Task) -> Place {
 }
 
 /// Where a session's conversation journal lives, apart from its working directory so that
-/// neither a tool nor a cleanup of the directory can touch it.
+/// removing task files leaves the journal intact.
 pub fn journal_path(data_dir: &Path, session_id: &str) -> PathBuf {
     data_dir
         .join("journals")

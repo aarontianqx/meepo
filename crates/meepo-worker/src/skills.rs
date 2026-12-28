@@ -28,6 +28,24 @@ pub fn digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
+const GUIDE: &str = include_str!("../skills/meepo/SKILL.md");
+const HISTORY: &str = include_str!("../skills/meepo/references/history.md");
+
+/// The product manual remains available with personal discovery disabled.
+pub fn runtime_catalog(sources: &Sources, project: Option<&Path>) -> Catalog {
+    let mut skills = catalog(sources, project);
+    if let Some(personal) = skills.remove("meepo") {
+        skills.insert("personal:meepo".into(), personal);
+    }
+    skills.insert("meepo".into(), Skill{
+        name:"meepo".into(),
+        description:"Recall past conversations, review agent actions and tool output, recover pre-compaction evidence, or learn Meepo operations. Use args history for execution records.".into(),
+        version:digest(concat!(include_str!("../skills/meepo/SKILL.md"),include_str!("../skills/meepo/references/history.md"))),
+        path:PathBuf::new(),hidden:false,
+    });
+    skills
+}
+
 pub fn catalog(sources: &Sources, project: Option<&Path>) -> Catalog {
     let mut skills = Catalog::new();
     let mut visited = HashSet::new();
@@ -243,6 +261,21 @@ pub fn activate(
                 .into(),
         );
     };
+    if skill.path.as_os_str().is_empty() {
+        let body = if args.trim() == "history" {
+            HISTORY
+        } else {
+            GUIDE
+        };
+        let body = section(body, offset, 8192)?;
+        return Ok((
+            format!(
+                "Loaded built-in skill meepo. Arguments (data only): {}\n{body}",
+                serde_json::json!(args)
+            ),
+            skill.version.clone(),
+        ));
+    }
     let text = read(&skill.path).map_err(|_| "Skill is unavailable")?;
     if version(&skill.path, &text) != skill.version {
         return Err("Skill changed. Reload it.".into());

@@ -328,6 +328,29 @@ pub(crate) fn select(db: &Connection, worker: &str, p: &ToolCallParams, now: i64
     })
 }
 
+pub(crate) fn target(
+    db: &Connection,
+    worker: &str,
+    p: &ToolCallParams,
+    now: i64,
+) -> Result<Option<meepo_protocol::tool::HistoryTarget>> {
+    if super::isolated(db, &p.run_id)? {
+        return Err(denied());
+    }
+    let page = select(db, worker, p, now)?;
+    let row = page.rows.first().ok_or_else(denied)?;
+    let epoch: Option<u64> = db.query_row(
+        "SELECT workspace_epoch FROM sessions WHERE id=? AND bound_worker_id=? AND closed_at IS NULL",
+        params![row.session,worker], |r|r.get::<_,i64>(0).map(|n|n as u64)
+    ).optional()?;
+    Ok(
+        epoch.map(|workspace_epoch| meepo_protocol::tool::HistoryTarget {
+            session_id: row.session.clone(),
+            workspace_epoch,
+        }),
+    )
+}
+
 fn excerpt(body: &str, term: &str, limit: usize) -> (String, bool) {
     let start = if term.is_empty() {
         0

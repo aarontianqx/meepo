@@ -539,6 +539,35 @@ impl WorkerStore for SqliteStore {
         .await
     }
 
+    async fn history_target(
+        &self,
+        worker: &str,
+        params: meepo_protocol::tool::HistoryResolveParams,
+        now: i64,
+    ) -> Result<Option<meepo_protocol::tool::HistoryTarget>, DomainError> {
+        let Some(reference) = params.session_ref else {
+            self.run_gate(worker, &params.run_id, params.dispatch_epoch, now)
+                .await?;
+            return Ok(None);
+        };
+        let worker = worker.to_owned();
+        self.read(move |db| {
+            let tx = db.unchecked_transaction()?;
+            // Project one visible row using exactly the same authority and source
+            // checks as session_read. No message text crosses this RPC.
+            let request = meepo_protocol::tool::ToolCallParams {
+                binding_id: None,
+                run_id: params.run_id,
+                dispatch_epoch: params.dispatch_epoch,
+                name: "session_read".into(),
+                args: serde_json::json!({"sessionRef": reference, "limit": 1}),
+                idempotency_key: String::new(),
+            };
+            crate::retrieval::target(&tx, &worker, &request, now)
+        })
+        .await
+    }
+
     async fn session_lookup(
         &self,
         worker: &str,

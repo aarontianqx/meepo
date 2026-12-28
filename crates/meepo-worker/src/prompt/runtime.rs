@@ -210,6 +210,9 @@ impl Runtime {
             &mut sections,
             &mut notes,
         );
+        if at == Boundary::Compact {
+            notes.push("Earlier execution records may remain on this Worker. For exact pre-compaction evidence load_skill with name meepo and args history, then use meepo history with --here.".into());
+        }
         let truncated = global.len() > SECTION
             || space.len() > SECTION
             || worker.len() > SECTION
@@ -291,7 +294,7 @@ impl Runtime {
             || checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
         {
             *checked = Some(Instant::now());
-            let catalog = skills::catalog(&self.sources, project);
+            let catalog = skills::runtime_catalog(&self.sources, project);
             let latest = skills::visible(&catalog);
             let mut explicit = self.explicit.lock().unwrap_or_else(PoisonError::into_inner);
             if at != Boundary::Step
@@ -374,7 +377,7 @@ impl Runtime {
             query: Option<String>,
         }
         let req: Request = serde_json::from_value(args).map_err(|_| "Invalid skill arguments")?;
-        let catalog = skills::catalog(&self.sources, self.ledger.active_root().as_deref());
+        let catalog = skills::runtime_catalog(&self.sources, self.ledger.active_root().as_deref());
         let Some(name) = req.name else {
             if req.query.as_ref().is_some_and(|q| q.len() > 1024) {
                 return Err("Search query exceeds 1024 bytes".into());

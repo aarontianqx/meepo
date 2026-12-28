@@ -162,3 +162,20 @@ pub struct ToolCallParams {
 pub struct ToolCallResult {
     pub result: Value,
 }
+
+/// Resolve a live conversation reference for local execution-history reads.
+/// Without a reference only the calling Run's lease is checked.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryResolveParams {
+    pub run_id: String,
+    pub dispatch_epoch: u32,
+    pub session_ref: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryTarget {
+    pub session_id: String,
+    pub workspace_epoch: u64,
+}

@@ -199,6 +199,13 @@ pub trait WorkerStore: Send + Sync {
         now: i64,
     ) -> Result<Vec<String>, DomainError>;
 
+    async fn history_target(
+        &self,
+        worker: &str,
+        params: meepo_protocol::tool::HistoryResolveParams,
+        now: i64,
+    ) -> Result<Option<meepo_protocol::tool::HistoryTarget>, DomainError>;
+
     async fn session_lookup(
         &self,
         worker: &str,

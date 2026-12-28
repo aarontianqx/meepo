@@ -159,3 +159,16 @@ async fn a_missing_path_and_a_bad_pattern_are_errors() {
     assert!(bad.is_error);
     assert!(bad.text.contains("regex parse error"), "{}", bad.text);
 }
+
+#[tokio::test]
+async fn a_late_match_is_visible_on_a_long_multibyte_line() {
+    let fx = Fixture::new();
+    fx.write_file(
+        "log.jsonl",
+        &format!("{}needle{}\n", "数".repeat(950), "🔭".repeat(800)),
+    );
+    let out = fx.call("grep", json!({"pattern":"needle"})).await;
+    assert!(out.text.starts_with("log.jsonl:1: … "));
+    assert!(out.text.contains("needle"));
+    assert!(out.text.contains("truncated"));
+}

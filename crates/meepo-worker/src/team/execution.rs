@@ -250,12 +250,24 @@ impl Team {
         }
         let ctx = &self.ctx;
         let readonly = profile != Profile::General;
+        let cli = crate::cli::Context {
+            channel: ctx.parent.channel.clone(),
+            journal: self.journal(id),
+            conversation_root: None,
+            child: true,
+        }
+        .start(report.cancel.clone());
+        let Ok(broker) = cli else {
+            return (Err("Cannot prepare child CLI".into()), seq);
+        };
+        let mut command_env = broker.env.clone();
+        command_env.push(("TZ".into(), ctx.timezone.clone()));
         let ledger = InstructionLedger::new(ctx.limits);
         let mut tools: Tools = ctx
             .files
             .tools(
                 &Workspace::new(ctx.dir.clone()),
-                vec![("TZ".into(), ctx.timezone.clone())],
+                command_env.clone(),
                 &ledger,
                 ctx.image_input,
             )
@@ -275,7 +287,7 @@ impl Team {
             scope.install(
                 &mut tools,
                 Workspace::new(ctx.dir.clone()),
-                vec![("TZ".into(), ctx.timezone.clone())],
+                command_env.clone(),
                 ledger.clone(),
             );
         }

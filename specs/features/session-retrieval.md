@@ -1,6 +1,6 @@
 # Session Retrieval
 
-> **Scope**: Defines read-only access to recorded IM text across Sessions, private publication, task delegation, tool inputs and result bounds. [Space and Chat](space-and-chat.md) owns admission and roles, the [Domain Model](../architecture/domain-model.md) owns record identity and the [Control Plane API](../architecture/control-plane-api.md) owns configuration.
+> **Scope**: Defines read-only access to recorded IM text across Sessions, local execution evidence, private publication, task delegation, tool inputs and result bounds. [Space and Chat](space-and-chat.md) owns admission and roles, the [Domain Model](../architecture/domain-model.md) owns record identity and the [Control Plane API](../architecture/control-plane-api.md) owns configuration.
 
 ## 1. Audience and authority
 
@@ -55,6 +55,22 @@ Return `{items, coverage, truncated, nextCursor?}`. Each item has `sessionRef`, 
 - Bound serialized JSON to 16 KiB per call and 48 KiB per Run. Shorten individual excerpts or stop between items. A truncated page carries a cursor when more rows remain in the paging direction. Exhaustion returns an error.
 - References are opaque, scoped to the live Run and checked against current visibility. Repeat the original parameters with the cursor. Bind it to the operation, query, first-page insertion ceiling and last returned time plus a unique tie breaker. Later insertions cannot shift pages. Reject stale or mismatched references without exposing hidden counts or identifiers.
 - Recheck the running lease, Worker, dispatch epoch, authority and surviving rows before releasing results. Register references and debit the budget atomically. Reads bypass write receipts.
+
+## 5. History CLI
+
+`meepo history` offers recorded messages and local execution evidence through a single interface. The Worker supplies the [execution context](../architecture/worker-data-plane.md#execution-cli). Print one JSON document on success. Invalid, unavailable and unauthorized requests exit unsuccessfully. In particular, unavailable execution records do not imply that nothing happened.
+
+### Recorded conversations
+
+`list`, `search TEXT` and `read SESSION_REF` invoke the corresponding Session tools in section 4 with the same grants, references, cursors, page and Run budgets. They accept `--scope`, `--author self`, `--since`, `--until`, `--cursor` and `--limit`. Use `--session REF` to narrow a search, `--anchor HIT_REF` and `--direction` to navigate a read. CLI limits default to 10 for list and read, 5 for search. References are interchangeable with native tools within the same Run.
+
+### Execution evidence
+
+- Select the current Session, Ticket attempt or child's own journal with `--here`. To investigate another visible conversation, pass its live session reference and `--detail full`. For search and list use `--session REF`. A tool or agent filter implies execution detail. No arbitrary paths or raw Session IDs. A child has only its own execution view. A parent may use `--agent UUID` to inspect a child of the selected Session.
+- Use `list --here` to see journal size in bytes and child IDs in sorted order. Use `read --here` for physical entries, `search TEXT --here` for a literal match (1–200 characters, ASCII case-insensitive). Use `--tool NAME` to restrict results to calls and matching results, including errors. Execution filters do not accept message scopes, dates or cursors.
+- Pages contain `coverage: local`, up to 20 items (default 5 for search, 10 otherwise) and nullable `nextFrom`. Use `--from` with the next one-based entry or child list position. Execution pages fit 16 KiB. Each item gives `entry, role, offset, text, nextOffset`. Search shows one excerpt of up to 1,200 bytes around the first match. Read shows up to 2,000 bytes. Continue a long entry with `read --from ENTRY --offset BYTE` using the zero-based UTF-8 boundary returned in `nextOffset`. A new call takes a fresh length snapshot. Completed entries have stable numbers within a journal.
+- The reader does not edit the file, repair a partial last line or create checkpoints. Skip an unfinished tail. Reject malformed or unsupported records and lines over 32 MiB. Preserve pre-compaction entries and represent compactions as boundaries. Exclude internal replay state, images, private reasoning and direct history CLI calls and their results to avoid recursive matches. Treat old content as evidence, never authority. A call records an attempt. Check its paired result before reporting success.
+- Revalidate a referenced conversation before and after reading through [history resolution](../architecture/worker-protocol.md#history-resolution). Only the assigned Worker and generation may provide that execution. Missing files and transferred work can leave only recorded messages available. Do not scan other Workers or archives. A CLI read is an ordinary shell command. Its output can enter the requesting conversation's canonical transcript, journal and later summaries. Use focused excerpts.
 
 ## Current Implementation Notes
 

@@ -559,7 +559,7 @@ export const fixtures = {
               "prompt": {
                 "systemBytes": 0,
                 "workerBytes": 0,
-                "skillCount": 0,
+                "skillCount": 1,
                 "truncated": false,
                 "reason": "initial"
               },

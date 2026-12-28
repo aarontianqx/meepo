@@ -197,6 +197,7 @@ async fn compaction_carries_project_instructions_into_the_note() {
         "{text}"
     );
     assert!(text.contains("be brief"));
+    assert!(text.contains("meepo history with --here"));
 
     let events = stack.console.events(&runs[1]).await;
     assert!(

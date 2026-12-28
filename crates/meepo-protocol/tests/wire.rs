@@ -413,3 +413,33 @@ mod secrets_and_contract {
         }
     }
 }
+
+#[test]
+fn history_resolution_binds_references_to_one_dispatch() {
+    use meepo_protocol::{
+        method::HistoryResolve,
+        tool::{HistoryResolveParams, HistoryTarget},
+    };
+    assert_eq!(HistoryResolve::METHOD, "history.resolve");
+    assert_wire(
+        &HistoryResolveParams {
+            run_id: "run".into(),
+            dispatch_epoch: 2,
+            session_ref: Some("ref".into()),
+        },
+        json!({"runId":"run","dispatchEpoch":2,"sessionRef":"ref"}),
+    );
+    assert_wire(
+        &HistoryTarget {
+            session_id: "session".into(),
+            workspace_epoch: 4,
+        },
+        json!({"sessionId":"session","workspaceEpoch":4}),
+    );
+    assert!(
+        serde_json::from_value::<HistoryResolveParams>(
+            json!({"runId":"run","dispatchEpoch":2,"sessionId":"other"})
+        )
+        .is_err()
+    );
+}

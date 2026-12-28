@@ -62,7 +62,7 @@ impl Tool for Operation {
                 vec![],
             ),
             "wait_agent" => (
-                "Wait for specific instruction sequences. Default all, 60 seconds. Timeout or inputPending leaves work running. Handle new user input before resuming the wait. Check outcome and summary. For long reports jump to relevant sections using their offset, or continue with offset=nextOffset, even after close. Do not assume unseen content. Ask focused follow-ups for gaps. Never inspect journals. Do not send or close the same agent in this step.",
+                "Wait for specific instruction sequences. Default all, 60 seconds. Timeout or inputPending leaves work running. Handle new user input before resuming the wait. Check outcome and summary. For long reports jump to relevant sections using their offset, or continue with offset=nextOffset, even after close. Do not assume unseen content. Ask focused follow-ups for gaps. Use the meepo history guide for targeted verification if the handoff is insufficient. Do not send or close the same agent in this step.",
                 json!({
                     "targets": {
                         "type":"array", "minItems":1, "maxItems":32, "uniqueItems":true,

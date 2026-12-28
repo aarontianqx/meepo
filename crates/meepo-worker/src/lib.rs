@@ -4,6 +4,8 @@
 //! acknowledges them, and a run that loses the link waits for the next connection and resends.
 
 mod attachment_file;
+mod cli;
+pub use cli::client;
 mod cold_summary;
 mod config;
 mod identity;

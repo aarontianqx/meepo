@@ -80,6 +80,51 @@ impl Journal {
             entries: 0,
         }
     }
+    /// Visit complete physical entries from a fixed length snapshot. Unlike
+    /// opening a writer this never repairs a tail or publishes checkpoints.
+    /// Compactions are boundaries, not a second copy of their input.
+    pub fn scan(
+        path: &Path,
+        mut visit: impl FnMut(usize, Option<Message>) -> bool,
+    ) -> Result<(), JournalError> {
+        use std::io::Read;
+        let file = File::open(path)?;
+        let size = file.metadata()?.len();
+        let mut reader = BufReader::new(file.take(size));
+        let mut bytes = Vec::new();
+        for line in 1.. {
+            bytes.clear();
+            let n = (&mut reader)
+                .take(32 * 1024 * 1024)
+                .read_until(b'\n', &mut bytes)?;
+            if n == 0 {
+                break;
+            }
+            if bytes.last() != Some(&b'\n') {
+                if n == 32 * 1024 * 1024 {
+                    return Err(JournalError::InvalidBoundary { line });
+                }
+                break;
+            }
+            let record: Line = serde_json::from_slice(&bytes)
+                .map_err(|source| JournalError::Corrupt { line, source })?;
+            if record.v != FORMAT_VERSION {
+                return Err(JournalError::UnsupportedVersion {
+                    line,
+                    found: record.v,
+                });
+            }
+            let message = match record.entry {
+                Entry::Message { message, .. } => Some(message),
+                Entry::Compaction { .. } => None,
+            };
+            if !visit(line, message) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// Only a complete first line can prove this is a usable local generation.
     pub fn current(path: &Path) -> Result<bool, JournalError> {
         use std::io::{BufRead, BufReader};

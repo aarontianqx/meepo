@@ -18,6 +18,10 @@ use tokio::sync::Mutex;
 const RETRY_DELAY: Duration = Duration::from_millis(200);
 
 use crate::link::Link;
+use meepo_protocol::{
+    method::{HistoryResolve, ToolCall},
+    tool::{HistoryResolveParams, HistoryTarget, ToolCallParams},
+};
 
 /// Why events could not be made durable.
 #[derive(Debug, PartialEq, Eq)]
@@ -92,6 +96,39 @@ impl RunChannel {
                 false
             }
         });
+    }
+
+    pub async fn resolve_history(
+        &self,
+        reference: Option<String>,
+    ) -> Result<Option<HistoryTarget>, String> {
+        self.link
+            .request_durable::<HistoryResolve>(&HistoryResolveParams {
+                run_id: self.run_id.clone(),
+                dispatch_epoch: self.epoch,
+                session_ref: reference,
+            })
+            .await
+            .map_err(|e| e.message)
+    }
+
+    pub async fn recorded_history(
+        &self,
+        name: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        self.link
+            .request_durable::<ToolCall>(&ToolCallParams {
+                run_id: self.run_id.clone(),
+                dispatch_epoch: self.epoch,
+                name: name.into(),
+                args,
+                binding_id: None,
+                idempotency_key: uuid::Uuid::new_v4().to_string(),
+            })
+            .await
+            .map(|r| r.result)
+            .map_err(|e| e.message)
     }
 
     pub async fn input_pending(&self) -> bool {

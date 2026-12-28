@@ -309,6 +309,11 @@ async fn handle_authenticated(
                 .await
                 .map_err(|e| to_rpc(&e))?,
         ),
+        meepo_protocol::method::HistoryResolve::METHOD => encode(
+            &api.history_target(worker_id, decode(params)?)
+                .await
+                .map_err(|e| to_rpc(&e))?,
+        ),
         ToolCall::METHOD => encode(
             &api.tool_call(worker_id, decode(params)?)
                 .await

@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use grep_matcher::Matcher;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use ignore::overrides::OverrideBuilder;
@@ -194,6 +195,7 @@ impl Search {
         let label = self.label(file);
         let mut sink = FileSink {
             hits,
+            matcher,
             label: &label,
         };
         // A file that cannot be read is skipped, like ripgrep does.
@@ -299,6 +301,7 @@ impl Hits {
 }
 
 struct FileSink<'a> {
+    matcher: &'a grep_regex::RegexMatcher,
     hits: &'a mut Hits,
     label: &'a str,
 }
@@ -308,7 +311,37 @@ impl Sink for FileSink<'_> {
 
     fn matched(&mut self, _: &Searcher, found: &SinkMatch<'_>) -> Result<bool, io::Error> {
         let number = found.line_number().unwrap_or(0);
-        Ok(self.hits.take(self.label, number, found.bytes(), true))
+        let mut bytes = found.bytes();
+        // JSONL and minified sources often match far beyond the visible head.
+        let centered;
+        if bytes.len() > MAX_MATCH_LINE
+            && let Ok(Some(hit)) = self.matcher.find(bytes)
+            && hit.end() > MAX_MATCH_LINE
+            && let Ok(text) = std::str::from_utf8(bytes)
+            && let Some(prefix) = text.get(..hit.start())
+            && let Some(matched) = text.get(hit.start()..hit.end())
+        {
+            let span = matched.encode_utf16().take(MAX_MATCH_LINE).count();
+            let before = prefix.encode_utf16().take(MAX_MATCH_LINE + 1).count();
+            if before + span > MAX_MATCH_LINE {
+                // Budget two UTF-16 units for the ellipsis and space.
+                let lead = (MAX_MATCH_LINE.saturating_sub(2 + span) / 2).min(160);
+                let mut kept = 0;
+                let mut start = hit.start();
+                for (at, c) in prefix.char_indices().rev() {
+                    kept += c.len_utf16();
+                    if kept > lead {
+                        break;
+                    }
+                    start = at;
+                }
+                self.hits.lines_cut = true;
+                let end = text.floor_char_boundary(text.len().min(start + MAX_MATCH_LINE * 4 + 4));
+                centered = format!("… {}", &text[start..end]);
+                bytes = centered.as_bytes();
+            }
+        }
+        Ok(self.hits.take(self.label, number, bytes, true))
     }
 
     fn context(&mut self, _: &Searcher, found: &SinkContext<'_>) -> Result<bool, io::Error> {

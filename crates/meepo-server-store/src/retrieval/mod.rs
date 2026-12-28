@@ -10,7 +10,7 @@ use crate::{
     error::StoreError,
     rows::{load_session, queue_publication},
 };
-pub(crate) use query::{release, select};
+pub(crate) use query::{release, select, target};
 type Result<T> = std::result::Result<T, StoreError>;
 
 #[derive(Default, PartialEq)]

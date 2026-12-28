@@ -104,3 +104,10 @@ request!(
     crate::process::Verdict
 );
 request!(ProcessStop, "process.stop", crate::process::Stop, bool);
+
+request!(
+    HistoryResolve,
+    "history.resolve",
+    crate::tool::HistoryResolveParams,
+    Option<crate::tool::HistoryTarget>
+);
