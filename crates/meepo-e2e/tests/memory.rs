@@ -158,6 +158,10 @@ mod console {
         assert_eq!(first["nextOffset"], 3);
         let tail = stack.console.get(&format!("{url}&tail=4")).await;
         assert_eq!(tail["content"], "略");
+        let narrow = stack.console.get(&format!("{url}&tail=1")).await;
+        assert_eq!(narrow["content"], "略");
+        assert_eq!(narrow["offset"], 9);
+        assert_eq!(narrow["nextOffset"], 12);
     }
 }
 

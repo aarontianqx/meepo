@@ -136,7 +136,11 @@ impl MemoryService {
             .ok_or_else(|| DomainError::NotFound("memory entry".to_owned()))?;
         let total = entry.content.len() as u64;
         let offset = match window.tail {
-            Some(_) => total.saturating_sub(limit),
+            Some(_) => {
+                // Rounding an offset inside the last character forward would erase the tail.
+                let last = entry.content.chars().next_back().map_or(0, char::len_utf8);
+                total.saturating_sub(limit.max(last as u64))
+            }
             None => window.offset.unwrap_or(0),
         };
         Ok(cut_window(entry, offset, limit))
