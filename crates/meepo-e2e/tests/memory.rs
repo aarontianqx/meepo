@@ -181,6 +181,32 @@ mod agent {
                        "content": "Alice this week", "keywords": ["pager"], "expected_revision": 0}),
             )]),
             reply(vec![call("c2", "memory_search", json!({"query": "alice"}))]),
+            reply(vec![call(
+                "read",
+                "memory_read",
+                json!({"path":"ops/oncall","limit":32768,"offset":0}),
+            )]),
+            reply(vec![call(
+                "tail",
+                "memory_read",
+                json!({"path":"ops/oncall","tail":128}),
+            )]),
+            reply(vec![call(
+                "too_long",
+                "memory_read",
+                json!({"path":"ops/oncall","limit":32769}),
+            )]),
+            reply(vec![call(
+                "mixed",
+                "memory_read",
+                json!({"path":"ops/oncall","offset":0,"tail":9}),
+            )]),
+            reply(vec![call(
+                "empty",
+                "memory_read",
+                json!({"path":"ops/oncall","limit":0}),
+            )]),
+            reply(vec![call("list", "memory_list", json!({"limit":51}))]),
             reply(vec![text("noted")]),
         ]);
         let worker = TestWorker::start(
@@ -203,7 +229,11 @@ mod agent {
             .filter(|e| e["event"]["type"] == "tool_result")
             .map(|e| &e["event"])
             .collect();
-        assert_eq!(results.len(), 3);
+        assert_eq!(results.len(), 9);
+        for row in &results[3..5] {
+            assert!(row["result"].as_str().unwrap().contains("Alice this week"));
+        }
+        assert!(results[5..].iter().all(|row| row["isError"] == true));
         assert!(
             results[0]["result"]
                 .as_str()
@@ -211,7 +241,7 @@ mod agent {
                 .contains("\"found\":false")
         );
         assert!(
-            results.iter().all(|r| r["isError"] != json!(true)),
+            results[..5].iter().all(|r| r["isError"] != json!(true)),
             "{results:?}"
         );
 

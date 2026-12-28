@@ -239,5 +239,5 @@ async fn pipeline_failures_survive_output_filtering_without_enabling_errexit() {
     assert!(!out.is_error);
     assert_eq!(out.text, "recovered\n");
     let out = fx.call("bash", json!({"command":"yes | head -1"})).await;
-    assert!(out.is_error && out.text.ends_with("code 141"));
+    assert!(out.is_error && out.text.contains("code 141") && out.text.contains("Possible SIGPIPE"));
 }

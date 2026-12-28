@@ -20,7 +20,14 @@ export function UsageDetails({ events: records }: { events: RunActivity[] }): Re
   const summaryCost = events
     .filter((e) => e.activity === 'summary_request' || e.activity === 'summary')
     .reduce((n, e) => n + input(e.measurement) + e.measurement.output, 0);
-  const cache = events.reduce((n, e) => n + e.measurement.cacheRead, 0);
+  const usage = records.flatMap((entry) => {
+    if (entry.type === 'run_metric') return [entry.measurement];
+    if (entry.type === 'subagent' && entry.progress.measurement)
+      return [entry.progress.measurement];
+    return [];
+  });
+  const cacheRead = usage.reduce((n, m) => n + m.cacheRead, 0);
+  const cacheWrite = usage.reduce((n, m) => n + m.cacheWrite, 0);
   return (
     <>
       <div className='run-stats'>
@@ -34,7 +41,7 @@ export function UsageDetails({ events: records }: { events: RunActivity[] }): Re
           </span>
         ) : null}
         <span>
-          Cache reads <b>{compactNumber(cache)}</b>
+          Cache reads <b>{compactNumber(cacheRead)}</b> · writes <b>{compactNumber(cacheWrite)}</b>
         </span>
         <span>
           Compactions <b>{summaries.length}</b> · {compactNumber(summaryCost)} tokens
@@ -67,7 +74,8 @@ export function UsageDetails({ events: records }: { events: RunActivity[] }): Re
                   <b>{s.toolName ?? s.activity}</b>
                   {s.measurement && (
                     <span>
-                      {input(s.measurement)} in · {s.measurement.output} out{' '}
+                      {input(s.measurement)} in · {s.measurement.output} out ·{' '}
+                      {s.measurement.cacheRead}/{s.measurement.cacheWrite} cache R/W{' '}
                       {s.measurement.degraded ? '· Partial context' : ''}
                     </span>
                   )}

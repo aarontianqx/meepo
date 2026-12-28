@@ -44,13 +44,20 @@ async fn main() -> Result<()> {
             .ok()
             .filter(|url| !url.is_empty()),
     };
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .context("registering SIGTERM")?;
     let server = start(config).await?;
     tracing::info!(addr = %server.addr, "meepo-server listening");
-    tokio::signal::ctrl_c()
-        .await
-        .context("waiting for ctrl-c")?;
+    #[cfg(unix)]
+    let signal = tokio::select! {
+        result = tokio::signal::ctrl_c() => result,
+        _ = terminate.recv() => Ok(()),
+    };
+    #[cfg(not(unix))]
+    let signal = tokio::signal::ctrl_c().await;
     server.stop().await;
-    Ok(())
+    signal.context("waiting for shutdown")
 }
 
 /// A boolean switch: `1` or `true`.

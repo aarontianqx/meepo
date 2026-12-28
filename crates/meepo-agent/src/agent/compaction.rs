@@ -452,8 +452,11 @@ pub fn conversation_text(messages: &[Message]) -> String {
                     lines.push(format!("[Assistant tool calls]: {}", calls.join("; ")));
                 }
             }
-            Message::ToolResult { parts, .. } => lines.push(format!(
-                "[Tool result]: {}",
+            Message::ToolResult {
+                parts, is_error, ..
+            } => lines.push(format!(
+                "[Tool {}]: {}",
+                if *is_error { "error" } else { "result" },
                 cut_chars(&texts(parts), SUMMARY_TOOL_RESULT_CHARS)
             )),
         }
@@ -486,15 +489,24 @@ fn reasoning(parts: &[Part]) -> String {
 }
 
 fn cut_chars(text: &str, limit: usize) -> String {
-    let mut chars = text.char_indices();
-    match chars.nth(limit) {
-        None => text.to_owned(),
-        Some((end, _)) => format!(
-            "{}\n[... {} more characters truncated]",
-            &text[..end],
-            text[end..].chars().count()
-        ),
+    let count = text.chars().count();
+    if count <= limit {
+        return text.to_owned();
     }
+    // Keep trailing diagnostics and exit status as well as the beginning of the report.
+    let head = limit.div_ceil(2);
+    let tail = limit - head;
+    let start = text.char_indices().nth(head).map_or(text.len(), |(i, _)| i);
+    let end = text
+        .char_indices()
+        .nth(count - tail)
+        .map_or(text.len(), |(i, _)| i);
+    format!(
+        "{}\n[... {} characters omitted ...]\n{}",
+        &text[..start],
+        count - limit,
+        &text[end..]
+    )
 }
 
 /// The last `limit` bytes of `text`, starting on a character boundary.
@@ -543,10 +555,19 @@ mod tests {
 
     #[test]
     fn long_tool_results_are_cut_by_characters() {
-        let long = "é".repeat(2_500);
+        let long = "é".repeat(2_499) + "终";
         let cut = cut_chars(&long, 2_000);
-        assert!(cut.starts_with(&"é".repeat(2_000)));
-        assert!(cut.ends_with("[... 500 more characters truncated]"));
+        assert!(cut.starts_with(&"é".repeat(1_000)));
+        assert!(cut.contains("[... 500 characters omitted ...]"));
+        assert!(cut.ends_with(&("é".repeat(999) + "终")));
+        assert!(
+            conversation_text(&[Message::ToolResult {
+                call: "c".into(),
+                parts: vec![Part::Text { text: long }],
+                is_error: true
+            }])
+            .starts_with("[Tool error]: ")
+        );
         assert_eq!(cut_chars("short", 2_000), "short");
     }
 

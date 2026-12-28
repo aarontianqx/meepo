@@ -13,6 +13,8 @@ use crate::memory::{MemoryService, MemoryWriteInput, ReadWindow};
 use crate::ports::RunContext;
 use crate::server_tools::ServerTool;
 
+const PAGE_MAX: u64 = 50;
+
 /// The five memory tools over one service.
 pub fn memory_tools(memory: Arc<MemoryService>) -> Vec<Arc<dyn ServerTool>> {
     [Op::List, Op::Search, Op::Read, Op::Write, Op::Delete]
@@ -84,13 +86,13 @@ fn json_of<T: serde::Serialize>(value: &T) -> Result<Value, DomainError> {
     serde_json::to_value(value).map_err(|e| DomainError::Internal(e.to_string()))
 }
 
-#[async_trait]
-impl ServerTool for MemoryTool {
-    fn spec(&self) -> ServerToolSpec {
+impl Op {
+    fn spec(self) -> ServerToolSpec {
         let path = json!({"type": "string", "description": "Memory path, for example project/payment-retries"});
         let prefix = json!({"type": "string"});
-        let limit = json!({"type":"integer","minimum":1,"maximum":50});
-        let (name, description, parameters, effect) = match self.op {
+        let limit = json!({"type":"integer","minimum":1,"maximum":PAGE_MAX});
+        let bytes = json!({"type":"integer","minimum":1,"maximum":crate::memory::WINDOW_MAX_BYTES});
+        let (name, description, parameters, effect) = match self {
             Op::List => (
                 "memory_list",
                 "List metadata in the shared Space notebook when the task depends on saved knowledge. Pass nextCursor as cursor to continue.",
@@ -106,9 +108,9 @@ impl ServerTool for MemoryTool {
             ),
             Op::Read => (
                 "memory_read",
-                "Read current memory and revision. Optional UTF-8 byte offset/limit or tail; maximum 32 KB.",
+                "Read current memory and revision. Use a zero-based UTF-8 byte offset and limit, or tail alone. Default limit and maximum window are 32768 bytes.",
                 json!({"type": "object", "required": ["path"], "properties": {
-                    "path": path, "offset": {"type": "number"}, "cursor":{"type":"integer","minimum":0},"limit": limit, "tail": {"type": "number"}}}),
+                    "path": path, "offset": {"type":"integer","minimum":0}, "limit": bytes, "tail": bytes}}),
                 ToolEffect::Read,
             ),
             Op::Write => (
@@ -121,14 +123,14 @@ impl ServerTool for MemoryTool {
                            "content": {"type": "string"},
                            "keywords": {"type": "array", "items": {"type": "string"}},
                            "pinned": {"type": "boolean"},
-                           "expected_revision": {"type": "number"}}}),
+                           "expected_revision": {"type": "integer","minimum":0}}}),
                 ToolEffect::Write,
             ),
             Op::Delete => (
                 "memory_delete",
                 "Delete obsolete memory using its current revision.",
                 json!({"type": "object", "required": ["path", "expected_revision"],
-                       "properties": {"path": path, "expected_revision": {"type": "number"}}}),
+                       "properties": {"path": path, "expected_revision": {"type": "integer","minimum":1}}}),
                 ToolEffect::Write,
             ),
         };
@@ -141,6 +143,13 @@ impl ServerTool for MemoryTool {
             effect,
             availability: ToolAvailability::SessionAndTicket,
         }
+    }
+}
+
+#[async_trait]
+impl ServerTool for MemoryTool {
+    fn spec(&self) -> ServerToolSpec {
+        self.op.spec()
     }
 
     async fn call(&self, ctx: &RunContext, input: Value) -> Result<Value, DomainError> {
@@ -202,10 +211,10 @@ fn page<T: serde::Serialize>(
     limit: Option<u64>,
 ) -> Result<Value, DomainError> {
     let limit = limit.unwrap_or(10);
-    if !(1..=50).contains(&limit) {
-        return Err(DomainError::Validation(
-            "limit must be between 1 and 50".into(),
-        ));
+    if !(1..=PAGE_MAX).contains(&limit) {
+        return Err(DomainError::Validation(format!(
+            "limit must be between 1 and {PAGE_MAX}"
+        )));
     }
     let start = cursor.unwrap_or_default().min(rows.len());
     let mut bytes = 128;
@@ -229,8 +238,25 @@ fn page<T: serde::Serialize>(
 }
 
 #[cfg(test)]
-mod paging {
+mod tests {
     use super::*;
+    #[test]
+    fn read_windows_are_bytes_and_pages_are_entries() {
+        let read = Op::Read.spec().parameters;
+        let fields = &read["properties"];
+        assert!(fields.get("cursor").is_none());
+        assert_eq!(fields["offset"], json!({"type":"integer","minimum":0}));
+        for key in ["limit", "tail"] {
+            assert_eq!(
+                fields[key],
+                json!({"type":"integer","minimum":1,"maximum":32768})
+            );
+        }
+        for op in [Op::List, Op::Search] {
+            assert_eq!(op.spec().parameters["properties"]["limit"]["maximum"], 50);
+        }
+    }
+
     #[test]
     fn every_entry_is_reachable_within_both_limits() {
         let rows: Vec<_> = (0..500)

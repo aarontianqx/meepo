@@ -53,7 +53,7 @@ impl Tool for BashTool {
                 "properties": {
                     "activity":meepo_protocol::tool::Activity::parameter(),
                     "command": {"type": "string", "description": "Shell command to execute"},
-                    "timeout": {"type": "number", "description": "Timeout in seconds (optional, no default timeout)"},
+                    "timeout": {"type": "number", "exclusiveMinimum":0,"maximum":MAX_TIMEOUT_MS / 1000.0, "description": "Timeout in seconds (optional, no default timeout)"},
                 },
                 "required": ["command", "activity"],
             }),
@@ -91,10 +91,11 @@ impl BashTool {
                 if code == 0 {
                     Ok(text)
                 } else {
-                    Err(with_status(
-                        &text,
-                        &format!("Command exited with code {code}"),
-                    ))
+                    let mut status = format!("Command exited with code {code}");
+                    if code == 141 {
+                        status.push_str(". Possible SIGPIPE: a downstream reader may have closed early. Verify the pipeline before treating the output as complete.");
+                    }
+                    Err(with_status(&text, &status))
                 }
             }
             Finished::Aborted => Err(with_status(&display(&snapshot, ""), "Command aborted")),

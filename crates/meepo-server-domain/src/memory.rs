@@ -16,7 +16,7 @@ const DESCRIPTION_MAX_CHARS: usize = 200;
 const KEYWORDS_MAX: usize = 10;
 const KEYWORD_MAX_CHARS: usize = 32;
 const QUERY_MAX_CHARS: usize = 200;
-const WINDOW_MAX_BYTES: u64 = 32_768;
+pub(crate) const WINDOW_MAX_BYTES: u64 = 32_768;
 const SNIPPETS_MAX: usize = 3;
 const SNIPPET_CHARS: usize = 200;
 const SNIPPET_LEAD_CHARS: usize = 60;
@@ -124,16 +124,16 @@ impl MemoryService {
                 "tail cannot be combined with offset/limit".to_owned(),
             ));
         }
-        let entry = self
-            .store
-            .get_memory(space_id, path)
-            .await?
-            .ok_or_else(|| DomainError::NotFound("memory entry".to_owned()))?;
         let limit = bounded_u64(
             window.tail.or(window.limit),
             WINDOW_MAX_BYTES,
             WINDOW_MAX_BYTES,
         )?;
+        let entry = self
+            .store
+            .get_memory(space_id, path)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("memory entry".to_owned()))?;
         let total = entry.content.len() as u64;
         let offset = match window.tail {
             Some(_) => total.saturating_sub(limit),

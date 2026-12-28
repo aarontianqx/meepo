@@ -4,6 +4,8 @@
 
 ## 1. Core Subsystems
 
+Interrupt and Unix `SIGTERM` request the same orderly shutdown. Stop the Server tasks and await their exit. Worker terminal reports that did not reach storage remain subject to reconciliation and lease expiry after startup.
+
 ### 1.1 Channel Gateway (Inbound IM Ingestion)
 
 - **Dynamic per-channel connections**: Manages one outbound long-lived event stream per registered `Channel` in `ChannelRegistry`. Adding, rotating, or deleting a channel dynamically starts, reconnects, or closes only that channel's connection; all runtime caches (deduplication, window-to-session lookup, thread prewarm state) are partitioned by `channelId` so colliding provider message IDs across bots never interfere.

@@ -38,8 +38,17 @@ async fn main() -> Result<()> {
     let worker = Worker::new(config, models).context("preparing the data directory")?;
     tracing::info!(worker = worker.worker_id(), "meepo-worker starting");
 
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .context("registering SIGTERM")?;
     let stop = shutdown.clone();
     tokio::spawn(async move {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+        #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
         stop.cancel();
     });

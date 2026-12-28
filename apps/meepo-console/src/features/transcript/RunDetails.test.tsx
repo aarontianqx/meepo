@@ -56,5 +56,5 @@ it('distinguishes the last input from cumulative summary and cache costs', () =>
   expect(html).toContain('general');
   expect(html).toContain('completed · 156 tokens');
   expect(html.match(/class="child-run"/g)).toHaveLength(1);
-  expect(html).toContain('Cache reads <b>60</b>');
+  expect(html).toContain('Cache reads <b>90</b> · writes <b>15</b>');
 });

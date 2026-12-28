@@ -52,13 +52,35 @@ fn chat_message(protocol: Protocol, message: Message, calls: &mut CallBook) -> C
                 .collect();
             ChatMessage::assistant(MessageContent::from_parts(parts))
         }
-        Message::ToolResult { call, parts, .. } => {
+        Message::ToolResult {
+            call,
+            parts,
+            is_error,
+            ..
+        } => {
             let (provider_id, name) = calls
                 .by_id
                 .get(&call)
                 .cloned()
                 .unwrap_or_else(|| (call.clone(), String::new()));
-            let mut response = ToolResponse::new(provider_id, texts(parts).join("\n"));
+            let mut content = texts(parts).join("\n");
+            if is_error {
+                // The generic ToolResponse has no status field. Only the Anthropic
+                // adapter accepts a custom tool-result block in the tool role.
+                if matches!(protocol, Protocol::Anthropic) {
+                    return ChatMessage::tool(MessageContent::from_parts(vec![
+                        ContentPart::Custom(genai::chat::CustomPart {
+                            model_iden: None,
+                            data: serde_json::json!({
+                                "type":"tool_result", "tool_use_id":provider_id,
+                                "is_error":true, "content":content
+                            }),
+                        }),
+                    ]));
+                }
+                content.insert_str(0, "[Tool error]\n");
+            }
+            let mut response = ToolResponse::new(provider_id, content);
             if !name.is_empty() {
                 response = response.with_fn_name(name);
             }
