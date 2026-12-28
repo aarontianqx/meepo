@@ -55,6 +55,7 @@ impl ModelClient for Limited {
 
 pub(crate) struct Context {
     pub parent: Arc<RunHandle>,
+    pub interactive: bool,
     pub root: PathBuf,
     pub dir: PathBuf,
     pub files: SharedFiles,

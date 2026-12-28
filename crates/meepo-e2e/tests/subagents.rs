@@ -311,7 +311,7 @@ impl ModelClient for Reports {
             if s.child == 1 {
                 assert!(!has("fetch_url") && !has("web_search"));
                 text(&format!(
-                    "OUTCOME partial\n{}private-end",
+                    "OUTCOME partial\n{}\n## private-index\nprivate-end",
                     "文".repeat(9000)
                 ))
             } else {
@@ -339,14 +339,16 @@ impl ModelClient for Reports {
                 3 => {
                     let result = &last(&req)["items"][0]["result"];
                     assert_eq!(result["outcome"], "partial");
-                    assert_eq!(result["nextOffset"], 24576);
-                    assert_eq!(result["totalBytes"], 27011);
+                    assert_eq!(result["nextOffset"], 4095);
+                    assert_eq!(result["sections"][0]["title"], "private-index");
+                    assert_eq!(result["sections"][0]["offset"], 27001);
+                    assert_eq!(result["totalBytes"], 27029);
                     call("close", "close_agent", json!({"agentId":s.agent}))
                 }
                 4 => call(
                     "more",
                     "wait_agent",
-                    json!({"targets":[{"agentId":s.agent,"targetSeq":1,"offset":24576}]}),
+                    json!({"targets":[{"agentId":s.agent,"targetSeq":1,"offset":27001}]}),
                 ),
                 5 => {
                     let item = &last(&req)["items"][0];
@@ -414,8 +416,112 @@ async fn restricted_roles_and_private_report_continuations_survive_close() {
             .any(|e| e["event"]["progress"]["outcome"] == "blocked")
     );
     let durable = serde_json::to_string(&events).unwrap();
-    for private in ["private-end", "private-limitation", "文文文"] {
+    for private in [
+        "private-index",
+        "private-end",
+        "private-limitation",
+        "文文文",
+    ] {
         assert!(!durable.contains(private));
     }
+    worker.stop().await;
+}
+
+/// Keep the child in its model stream until the parent sees the queued correction.
+#[derive(Default, Clone)]
+struct Steering {
+    script: Arc<Mutex<Script>>,
+    release: Arc<tokio::sync::Notify>,
+}
+impl ModelProvider for Steering {
+    fn client(&self, _: &ModelConfig) -> Result<Arc<dyn ModelClient>, String> {
+        Ok(Arc::new(self.clone()))
+    }
+}
+impl ModelClient for Steering {
+    fn stream(&self, req: ModelRequest) -> mpsc::Receiver<ModelEvent> {
+        let (tx, rx) = mpsc::channel(1);
+        let done = |part| ModelEvent::Done {
+            message: Message::Assistant {
+                parts: vec![part],
+                origin: "test".into(),
+            },
+            usage: Usage::default(),
+            stop: Stop::End,
+        };
+        if !req.tools.iter().any(|t| t.name == "spawn_agent") {
+            let release = self.release.clone();
+            tokio::spawn(async move {
+                release.notified().await;
+                let _ = tx.send(done(text("child intact"))).await;
+            });
+            return rx;
+        }
+        let mut s = self.script.lock().unwrap();
+        s.step += 1;
+        let wait = |id: &str, agent: &Value| {
+            call(
+                id,
+                "wait_agent",
+                json!({"targets":[{"agentId":agent,"targetSeq":1}]}),
+            )
+        };
+        let part = match s.step {
+            1 => call("spawn", "spawn_agent", json!({"task":"check"})),
+            2 => {
+                s.agent = last(&req)["agentId"].clone();
+                wait("first", &s.agent)
+            }
+            3 => {
+                assert!(matches!(req.messages.last(), Some(Message::User { .. })));
+                assert!(
+                    matches!(&req.messages[req.messages.len()-2],Message::ToolResult{call,parts,is_error:false}
+                    if call=="first" && matches!(&parts[0],Part::Text{text} if text.contains("\"inputPending\":true") && text.contains("\"waitTimedOut\":false")))
+                );
+                self.release.notify_one();
+                wait("second", &s.agent)
+            }
+            4 => {
+                assert_eq!(
+                    format!("{:?}", req.messages)
+                        .matches("adjust-scope")
+                        .count(),
+                    1
+                );
+                assert_eq!(last(&req)["items"][0]["result"]["summary"], "child intact");
+                text("done")
+            }
+            _ => panic!("unexpected parent request"),
+        };
+        tx.try_send(done(part)).unwrap();
+        rx
+    }
+}
+
+#[tokio::test]
+async fn a_queued_correction_wakes_the_parent_without_cancelling_the_child() {
+    let stack = Stack::start().await;
+    let space = stack.space().await;
+    let model = Steering::default();
+    let worker = TestWorker::start(
+        format!("ws://{}", stack.addr()),
+        &space.token,
+        Arc::new(model.clone()),
+    );
+    worker.connected().await;
+    let run = stack.console.send(&space.session_id, "start").await;
+    support::eventually("parent waiting", || async {
+        stack
+            .console
+            .events(&run)
+            .await
+            .iter()
+            .any(|e| e["event"]["toolName"] == "wait_agent")
+    })
+    .await;
+    let correction = stack.console.send(&space.session_id, "adjust-scope").await;
+    stack.console.wait_for_status(&correction, "merged").await;
+    stack.console.wait_for_status(&run, "completed").await;
+    assert_eq!(model.script.lock().unwrap().step, 4);
     worker.stop().await;
 }

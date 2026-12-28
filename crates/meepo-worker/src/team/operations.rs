@@ -47,7 +47,7 @@ impl Tool for Operation {
         let string = json!({"type":"string","minLength":1});
         let (description, props, required) = match self.name {
             "spawn_agent" => (
-                "Delegate part of this turn asynchronously. Use create_background_task for work that must outlive this turn. Prefer direct tools for small lookups unless delegation was requested. Children share your starting directory and can read assigned absolute paths elsewhere. general can write and run commands. Assign non-overlapping files. explore investigates, plan designs. Both use Bash for read-only inspection including git diff, without edits or tests. Provide paths, base/head and context. Web defaults off. Enable inherit only for necessary public research. Wait and verify outcomes before answering. Preserve source URLs, substitutions and verification gaps in your reply.",
+                "Delegate part of this turn asynchronously. Use create_background_task for work that must outlive this turn. Prefer direct tools for small lookups unless delegation was requested. Children share your starting directory and can read assigned absolute paths elsewhere. general can write and run commands. Assign non-overlapping files. explore investigates, plan designs. Both use Bash for read-only inspection including git diff, without edits or tests. Provide paths, base/head and context. For research, ask for a compact evidence index (usually 3-7 findings with locators). Synthesize the full report yourself. Web defaults off. Enable inherit only for necessary public research. Wait and verify outcomes before answering. Preserve source URLs, substitutions and verification gaps in your reply.",
                 json!({"task":string,"activity":meepo_protocol::tool::Activity::parameter(),"web":{"type":"string","enum":["off","inherit"],"default":"off"},"profile":{"type":"string","enum":["general","explore","plan"]}}),
                 vec!["task", "activity"],
             ),
@@ -62,7 +62,7 @@ impl Tool for Operation {
                 vec![],
             ),
             "wait_agent" => (
-                "Wait for specific instruction sequences. Default all, 60 seconds. Timeout leaves work running. Check outcome and summary. For truncated reports repeat the same target with offset=nextOffset until absent, including after close. Never inspect journals. Do not send or close the same agent in this step.",
+                "Wait for specific instruction sequences. Default all, 60 seconds. Timeout or inputPending leaves work running. Handle new user input before resuming the wait. Check outcome and summary. For long reports jump to relevant sections using their offset, or continue with offset=nextOffset, even after close. Do not assume unseen content. Ask focused follow-ups for gaps. Never inspect journals. Do not send or close the same agent in this step.",
                 json!({
                     "targets": {
                         "type":"array", "minItems":1, "maxItems":32, "uniqueItems":true,
@@ -302,6 +302,18 @@ impl Team {
     }
     async fn wait(&self, targets: Vec<Target>, any: bool, timeout: u64) -> Result<Value> {
         let end = Instant::now() + Duration::from_secs(timeout);
+        // A probe never consumes input. The parent collects it after the whole tool
+        // batch has been journaled, even if completion wins the race.
+        let pending = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                if self.ctx.parent.channel.input_pending().await {
+                    break;
+                }
+            }
+        };
+        tokio::pin!(pending);
+        let mut input_pending = false;
         let mut changes = self.changed.subscribe();
         loop {
             let snapshot = {
@@ -334,7 +346,7 @@ impl Team {
                     items.push((identity(s, t.target_seq), answer));
                 }
                 let ready = if any { done > 0 } else { done == targets.len() };
-                (ready || Instant::now() >= end).then_some((ready, items))
+                (ready || input_pending || Instant::now() >= end).then_some((ready, items))
             };
             if let Some((ready, items)) = snapshot {
                 // Reports cannot change once published. Do disk IO and serialization only
@@ -354,12 +366,16 @@ impl Team {
                             item
                         })
                         .collect();
-                    answers::bounded(json!({"items":rows,"waitTimedOut":!ready}))
+                    answers::bounded(json!({"items":rows,"waitTimedOut":!ready && !input_pending, "inputPending":input_pending}))
                 })
                 .await
                 .map_err(|_| "Could not read agent reports".to_owned());
             }
-            let _ = tokio::time::timeout_at(end, changes.changed()).await;
+            tokio::select! {
+                _ = changes.changed() => {}
+                _ = tokio::time::sleep_until(end) => {}
+                _ = &mut pending, if self.ctx.interactive => input_pending = true,
+            }
         }
     }
     async fn close(&self, id: &str) -> Result<Value> {

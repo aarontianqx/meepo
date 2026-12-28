@@ -12,6 +12,14 @@ pub struct RunAbortParams {
     pub reason: Option<String>,
 }
 
+/// Check for mergeable steering without delivering or reserving a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct InputPendingParams {
+    pub run_id: String,
+    pub dispatch_epoch: u32,
+}
+
 /// Idempotent pull before a model request or a final answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

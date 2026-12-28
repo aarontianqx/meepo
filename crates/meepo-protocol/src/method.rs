@@ -9,7 +9,7 @@ use crate::events::{AppendParams, AppendResult};
 use crate::handshake::{
     HeartbeatParams, HelloParams, HelloResult, ReadyResult, ReconcileParams, ReconcileResult,
 };
-use crate::notice::{RunAbortParams, SessionCloseParams, TakeInputParams};
+use crate::notice::{InputPendingParams, RunAbortParams, SessionCloseParams, TakeInputParams};
 use crate::prompt::{PrepareParams, PrepareResult};
 use crate::snapshot::{SnapshotParams, SnapshotResult};
 use crate::tool::{ToolCallParams, ToolCallResult};
@@ -53,6 +53,7 @@ macro_rules! notification {
 }
 
 // Worker to server.
+request!(InputPending, "run.inputPending", InputPendingParams, bool);
 request!(TakeInput, "run.takeInput", TakeInputParams, Vec<String>);
 request!(Hello, "worker.hello", HelloParams, HelloResult);
 request!(Reconcile, "run.reconcile", ReconcileParams, ReconcileResult);

@@ -4,6 +4,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 
 const PREVIEW: usize = 512;
+const INTRO: usize = 4096;
 const PAGE: usize = 24 * 1024;
 const BATCH: usize = 48 * 1024;
 
@@ -14,6 +15,54 @@ pub(super) struct Answer {
     pub outcome: ChildOutcome,
     preview: String,
     bytes: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sections: Vec<Section>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Section {
+    offset: usize,
+    title: String,
+}
+
+// Sample headings across the whole answer. A verbose introduction should not
+// crowd out later findings. Offsets refer to the original bytes, including CRLF.
+fn sections(body: &str) -> Vec<Section> {
+    if body.len() <= PAGE {
+        return Vec::new();
+    }
+    let stride = (body.len() - INTRO).div_ceil(12);
+    let mut next = INTRO;
+    let mut offset = 0;
+    let mut fence = None;
+    let mut sections = Vec::new();
+    for line in body.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let trimmed = line.trim();
+        if let Some(marker) = fence {
+            if trimmed.starts_with(marker) {
+                fence = None;
+            }
+            continue;
+        }
+        fence = ["```", "~~~"].into_iter().find(|s| trimmed.starts_with(s));
+        if start < next || !line.starts_with('#') {
+            continue;
+        }
+        let Some((level, title)) = line.split_once(' ') else {
+            continue;
+        };
+        if !matches!(level, "#" | "##" | "###") || title.trim().is_empty() {
+            continue;
+        }
+        sections.push(Section {
+            offset: start,
+            title: clip(title.trim(), 96),
+        });
+        next = start + stride;
+    }
+    sections
 }
 
 fn split_report(text: &str) -> (ChildOutcome, &str) {
@@ -45,6 +94,7 @@ impl Record {
             outcome,
             preview: clip(body, PREVIEW),
             bytes: body.len(),
+            sections: sections(body),
         };
         if body.len() > PREVIEW && answer.store(root, &self.id, body).is_err() {
             answer.status = "failed".into();
@@ -52,6 +102,7 @@ impl Record {
             answer.preview =
                 "Could not store the agent report. Verify effects before retrying.".into();
             answer.bytes = answer.preview.len();
+            answer.sections.clear();
         }
         self.answers.push(answer);
     }
@@ -115,7 +166,13 @@ impl Answer {
     }
 
     pub(super) fn page(&self, root: &Path, id: &str, offset: usize) -> Result<Value> {
-        Ok(self.result(offset, &self.read(root, id, offset)?))
+        let text = self.read(root, id, offset)?;
+        if offset == 0 && !self.sections.is_empty() {
+            let mut result = self.result(0, &clip(&text, INTRO));
+            result["sections"] = json!(self.sections);
+            return Ok(result);
+        }
+        Ok(self.result(offset, &text))
     }
 
     pub(super) fn preview(&self) -> Value {
@@ -146,6 +203,21 @@ pub(super) fn bounded(mut response: Value) -> Value {
     let Some(items) = response["items"].as_array_mut() else {
         return response;
     };
+    // Navigation is optional. Keep room for every target's status and a readable excerpt.
+    let mut nav = 0;
+    for item in items.iter_mut() {
+        if let Some(result) = item.get_mut("result").and_then(Value::as_object_mut)
+            && let Some(sections) = result.get("sections")
+        {
+            let cost = sections.to_string().len();
+            if nav + cost > BATCH / 3 {
+                result.remove("sections");
+                size -= cost;
+            } else {
+                nav += cost;
+            }
+        }
+    }
     let mut lengths: Vec<_> = items
         .iter()
         .map(|i| i["result"]["summary"].to_string().len())
@@ -226,9 +298,42 @@ mod tests {
     }
 
     #[test]
+    fn long_reports_offer_direct_section_reads_without_losing_the_continuation() {
+        let root = tempfile::tempdir().unwrap();
+        let mut agent = record();
+        let body = format!(
+            "{}\r\n```sh\n## not a heading\n```\n## 证据\r\n{}",
+            "先".repeat(10_000),
+            "后".repeat(120)
+        );
+        agent.finish(root.path(), 1, "completed", &body);
+        let a = &agent.answers[0];
+        let first = a.page(root.path(), "test", 0).unwrap();
+        assert_eq!(
+            first["sections"],
+            json!([{"title":"证据","offset":body.find("## 证据").unwrap()}])
+        );
+        let offset = first["sections"][0]["offset"].as_u64().unwrap() as usize;
+        let section = a.page(root.path(), "test", offset).unwrap();
+        assert_eq!(section["summary"], body[offset..]);
+        assert!(section.get("sections").is_none());
+        let mut text = first["summary"].as_str().unwrap().to_owned();
+        assert!(text.len() <= INTRO);
+        while text.len() < body.len() {
+            text.push_str(
+                a.page(root.path(), "test", text.len()).unwrap()["summary"]
+                    .as_str()
+                    .unwrap(),
+            );
+        }
+        assert_eq!(text, body);
+        assert!(a.preview().get("sections").is_none());
+    }
+
+    #[test]
     fn batch_preserves_all_cursors_even_with_heavy_escaping() {
         let text = "界\0\"".repeat(4800);
-        let items:Vec<_> = (1..=32).map(|seq|json!({"targetSeq":seq,"result":{"status":"completed","summary":text,"offset":17,"totalBytes":17+text.len()}})).collect();
+        let items:Vec<_> = (1..=32).map(|seq|json!({"targetSeq":seq,"result":{"status":"completed","summary":text,"sections":["界".repeat(500)],"offset":17,"totalBytes":17+text.len()}})).collect();
         let response = bounded(json!({"items":items}));
         assert!(response.to_string().len() <= BATCH);
         for (n, item) in response["items"].as_array().unwrap().iter().enumerate() {

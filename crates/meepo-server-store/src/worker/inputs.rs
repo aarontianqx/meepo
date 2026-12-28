@@ -6,7 +6,7 @@ use meepo_protocol::dispatch::{DispatchTarget, RunDispatchParams};
 use meepo_protocol::jsonrpc::{RequestId, encode_request};
 use meepo_protocol::limits::{FRAME_BYTES, MESSAGE_TEXT_BYTES, TURN_ATTACHMENTS};
 use meepo_protocol::method::RunDispatch;
-use meepo_protocol::notice::TakeInputParams;
+use meepo_protocol::notice::{InputPendingParams, TakeInputParams};
 use meepo_server_domain::compose_prompt;
 
 fn mark(conn: &Connection, run: &Run, survivor: &Run, now: i64) -> Result<(), StoreError> {
@@ -220,6 +220,24 @@ pub(super) fn finish(
     Ok(Some(dispatch))
 }
 
+pub(super) fn input_pending(
+    db: &Connection,
+    worker: &str,
+    request: InputPendingParams,
+    now: i64,
+) -> Result<bool, StoreError> {
+    let run = load_run(db, &request.run_id)?;
+    check_owner(&run, worker, request.dispatch_epoch, now)?;
+    if run.status != RunStatus::Running
+        || run.session_id.is_none()
+        || crate::retrieval::isolated(db, &run.id)?
+        || paused(db, &run)?
+    {
+        return Ok(false);
+    }
+    Ok(!mergeable_prefix(db, &run, true)?.is_empty())
+}
+
 pub(super) fn take(
     db: &Connection,
     worker: &str,
@@ -246,17 +264,40 @@ pub(super) fn take(
     if !result.is_empty() || paused(db, &run)? {
         return Ok(result);
     }
-    let chat = ChatInput::for_run(db, &run)?;
-    let mut left = MESSAGE_TEXT_BYTES;
-    let explicit = skill_command(db, &run)?.is_some();
+    for (next, text) in mergeable_prefix(db, &run, false)? {
+        mark(db, &next, &run, now)?;
+        db.execute(
+            "UPDATE runs SET input_batch=?2, prompt=?3 WHERE id=?1",
+            params![next.id, request.batch_id, text],
+        )?;
+        result.push(text);
+    }
+    Ok(result)
+}
+
+// A hint must respect the same FIFO barriers as delivery. Only take() commits the merge.
+fn mergeable_prefix(
+    db: &Connection,
+    run: &Run,
+    first_only: bool,
+) -> Result<Vec<(Run, String)>, StoreError> {
+    let mut selected = Vec::new();
     let mut queued = pending(db)?;
-    for candidate in queued.query_map([&run.session_id], |row| row.get::<_, String>(0))? {
+    let mut ids = queued
+        .query_map([&run.session_id], |row| row.get::<_, String>(0))?
+        .peekable();
+    if ids.peek().is_none() || skill_command(db, run)?.is_some() {
+        return Ok(selected);
+    }
+    let chat = ChatInput::for_run(db, run)?;
+    let mut left = MESSAGE_TEXT_BYTES;
+    for candidate in ids {
         let id = candidate?;
         if !crate::retrieval::mergeable(db, &run.id, &id)? {
             break;
         }
         let next = load_run(db, &id)?;
-        if explicit || skill_command(db, &next)?.is_some() {
+        if skill_command(db, &next)?.is_some() {
             break;
         }
         let text = match &chat {
@@ -272,12 +313,10 @@ pub(super) fn take(
             break;
         }
         left -= encoded;
-        mark(db, &next, &run, now)?;
-        db.execute(
-            "UPDATE runs SET input_batch=?2, prompt=?3 WHERE id=?1",
-            params![id, request.batch_id, text],
-        )?;
-        result.push(text);
+        selected.push((next, text));
+        if first_only {
+            break;
+        }
     }
-    Ok(result)
+    Ok(selected)
 }

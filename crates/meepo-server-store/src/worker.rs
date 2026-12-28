@@ -174,6 +174,16 @@ impl WorkerStore for SqliteStore {
         self.write(move |tx| inputs::finish(tx, dispatch, now))
             .await
     }
+    async fn input_pending(
+        &self,
+        worker: &str,
+        request: meepo_protocol::notice::InputPendingParams,
+        now: i64,
+    ) -> Result<bool, DomainError> {
+        let worker = worker.to_owned();
+        self.read(move |db| inputs::input_pending(db, &worker, request, now))
+            .await
+    }
     async fn take_input(
         &self,
         worker: &str,

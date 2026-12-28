@@ -25,6 +25,8 @@ Shared guidance keeps private identifiers, repository details, internal addresse
 
 Tool schemas travel separately in stable name order. Changes to the model or tool set can still affect provider caching. Shared [memory](memory.md) is queried on demand. A restricted private publication uses its own prompt and tool allowlist.
 
+For investigations, distinguish direct observations, code evidence and hypotheses. When the subject is a running instance, compare known build and source revisions and state any gap. Verify important claims through the final behavior. In chat, lead with the decision, impact and references. When a full report is needed and file delivery is available, keep the summary and report in the requested conversation.
+
 ### Prompt review
 
 Run `pnpm prompt:preview` to inspect the assembled system, message history and tool definitions. Select one scenario by appending `feishu-thread`, `feishu-dm`, `multi-turn`, `schedule`, `ticket` or `explore`. These synthetic conversations run through a disposable Server and Worker with a local model adapter. Preview byte counts precede identifier and path normalization. Snapshots retain each tool definition's size and digest. After reviewing intentional changes, run `pnpm prompt:preview --update` and inspect the diff. Regular tests compare all six snapshots.

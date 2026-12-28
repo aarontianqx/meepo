@@ -477,8 +477,26 @@ mod claiming {
                 10,
             )
         };
-        post(&f, "correction", 4).await;
+        let pending = |worker: &str| {
+            let worker = worker.to_string();
+            let request = meepo_protocol::notice::InputPendingParams {
+                run_id: first.id.clone(),
+                dispatch_epoch: 1,
+            };
+            let store = &f.store;
+            async move { store.input_pending(&worker, request, 10).await }
+        };
+        assert!(!pending("w1").await.unwrap());
+        let correction = post(&f, "correction", 4).await;
+        assert!(pending("other").await.is_err());
+        assert!(pending("w1").await.unwrap());
+        assert!(pending("w1").await.unwrap());
+        assert_eq!(
+            f.store.get_run(&correction.id).await.unwrap().status,
+            RunStatus::Queued
+        );
         let batch = pull("a").await.unwrap();
+        assert!(!pending("w1").await.unwrap());
         assert_eq!(batch.len(), 1);
         post(&f, "more", 5).await;
         assert_eq!(pull("a").await.unwrap(), batch);
@@ -566,6 +584,19 @@ mod claiming {
             .append_events("w1", &first.id, 1, vec![started("w1")], 4)
             .await
             .unwrap();
+        assert!(
+            !f.store
+                .input_pending(
+                    "w1",
+                    meepo_protocol::notice::InputPendingParams {
+                        run_id: first.id.clone(),
+                        dispatch_epoch: 1,
+                    },
+                    5
+                )
+                .await
+                .unwrap()
+        );
         let request = meepo_protocol::notice::TakeInputParams {
             run_id: first.id,
             dispatch_epoch: 1,

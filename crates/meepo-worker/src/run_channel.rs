@@ -94,6 +94,21 @@ impl RunChannel {
         });
     }
 
+    pub async fn input_pending(&self) -> bool {
+        // A stale hint is worthless. Leave reconnects and retries to the next probe.
+        let Some(peer) = self.link.peer() else {
+            return false;
+        };
+        peer.request::<meepo_protocol::method::InputPending>(
+            &meepo_protocol::notice::InputPendingParams {
+                run_id: self.run_id.clone(),
+                dispatch_epoch: self.epoch,
+            },
+        )
+        .await
+        .unwrap_or(false)
+    }
+
     pub async fn take_input(&self) -> Result<Vec<String>, RpcError> {
         self.link
             .request_durable::<meepo_protocol::method::TakeInput>(

@@ -341,9 +341,17 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     }
     let files = meepo_tools::SharedFiles::default();
     let mut tools = tools(env, run, &task_dir, &ledger, &prepared.timezone, &files);
+    let interactive = matches!(
+        run.task,
+        Task::Session {
+            more_queued: false,
+            ..
+        }
+    );
     let team = if let (Some(pool), Task::Session { .. }) = (&env.child_pool, &run.task) {
         let root = path.with_extension("agents");
         let ctx = crate::team::Context {
+            interactive,
             parent: handle.clone(),
             root,
             dir: task_dir.canonicalize().unwrap_or_else(|_| task_dir.clone()),
@@ -432,13 +440,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     let sink = ChannelSink {
         generating: false,
         stats: runtime.stats.clone(),
-        interactive: matches!(
-            run.task,
-            Task::Session {
-                more_queued: false,
-                ..
-            }
-        ),
+        interactive,
         pending: None,
         started,
 

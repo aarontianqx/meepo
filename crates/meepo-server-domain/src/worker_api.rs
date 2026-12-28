@@ -435,6 +435,15 @@ impl WorkerApi {
             .await
     }
 
+    pub async fn input_pending(
+        &self,
+        worker: &str,
+        request: meepo_protocol::notice::InputPendingParams,
+    ) -> Result<bool, DomainError> {
+        self.store
+            .input_pending(worker, request, self.clock.now_ms())
+            .await
+    }
     pub async fn take_input(
         &self,
         worker: &str,

@@ -179,6 +179,12 @@ pub trait WorkerStore: Send + Sync {
         dispatch: meepo_protocol::dispatch::RunDispatchParams,
         now: i64,
     ) -> Result<Option<meepo_protocol::dispatch::RunDispatchParams>, DomainError>;
+    async fn input_pending(
+        &self,
+        worker: &str,
+        request: meepo_protocol::notice::InputPendingParams,
+        now: i64,
+    ) -> Result<bool, DomainError>;
     async fn take_input(
         &self,
         worker: &str,

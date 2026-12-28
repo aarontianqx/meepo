@@ -283,6 +283,12 @@ async fn handle_authenticated(
                 .await
                 .map_err(|e| to_rpc(&e))?,
         ),
+        meepo_protocol::method::InputPending::METHOD => encode(
+            &api.input_pending(worker_id, decode(params)?)
+                .await
+                .map_err(|e| to_rpc(&e))?,
+        ),
+
         meepo_protocol::method::TakeInput::METHOD => encode(
             &api.take_input(worker_id, decode(params)?)
                 .await
