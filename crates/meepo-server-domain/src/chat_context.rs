@@ -46,7 +46,7 @@ pub struct MainStreamMessage {
     pub timestamp: i64,
     /// A thread was started under the message; its replies are not part of the main stream.
     pub has_thread: bool,
-    pub mentioned_open_ids: Vec<String>,
+    pub is_reset: bool,
 }
 
 /// The messages after the latest one for which `is_reset` holds (that one is dropped too), or all
@@ -54,9 +54,8 @@ pub struct MainStreamMessage {
 /// one, without the bot's answers, would read as unanswered requests.
 pub fn after_last_reset(
     mut oldest_first: Vec<MainStreamMessage>,
-    is_reset: impl Fn(&MainStreamMessage) -> bool,
 ) -> (Vec<MainStreamMessage>, bool) {
-    match oldest_first.iter().rposition(is_reset) {
+    match oldest_first.iter().rposition(|message| message.is_reset) {
         Some(index) => (oldest_first.split_off(index + 1), true),
         None => (oldest_first, false),
     }
@@ -225,7 +224,7 @@ mod tests {
             content: content.to_owned(),
             timestamp: at,
             has_thread: false,
-            mentioned_open_ids: vec![],
+            is_reset: false,
         }
     }
 
@@ -236,11 +235,13 @@ mod tests {
             message("b", 2, "/new"),
             message("c", 3, "two"),
         ];
-        let (kept, reset) = after_last_reset(all.clone(), |m| m.content == "/new");
+        let mut marked = all.clone();
+        marked[1].is_reset = true;
+        let (kept, reset) = after_last_reset(marked);
         assert!(reset);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].message_id, "c");
-        let (kept, reset) = after_last_reset(all, |_| false);
+        let (kept, reset) = after_last_reset(all);
         assert!(!reset);
         assert_eq!(kept.len(), 3);
     }

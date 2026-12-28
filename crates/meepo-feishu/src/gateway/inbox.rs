@@ -4,13 +4,6 @@ use futures::{StreamExt, stream::FuturesUnordered};
 use meepo_server_domain::{InboxEntry, Receipt, WindowStop, window_key};
 use std::collections::HashSet;
 
-pub(super) fn command(msg: &InboundMessage, name: &str) -> bool {
-    msg.text
-        .split_whitespace()
-        .filter(|s| !s.starts_with('@'))
-        .eq([name])
-}
-
 fn thread(msg: &InboundMessage) -> &str {
     match msg.chat_type {
         ChatType::P2p => &msg.sender_open_id,
@@ -38,7 +31,7 @@ impl Gateway {
             id: raw.message_id.clone(),
             window: key,
             body,
-            urgent: raw.message_type == "text" && msg.as_ref().is_some_and(|m| command(m, "/stop")),
+            urgent: msg.is_some() && event.command(&self.bot_open_id) == Some(Command::Stop),
             received_at: now,
             sent_at: raw
                 .create_time
@@ -167,9 +160,10 @@ impl Gateway {
         &self,
         channel: &Channel,
         msg: &InboundMessage,
+        command: Command,
     ) -> Result<(), GatewayError> {
         let sub = thread(msg);
-        let text = if command(msg, "/stop") {
+        let text = if command == Command::Stop {
             let count = self
                 .im
                 .stop(WindowStop {

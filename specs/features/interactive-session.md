@@ -22,6 +22,8 @@ _Note on `kind = 'main'`_: `main` denotes a window's lifecycle and migration beh
 
 ## 2. Inbound Decision Chain
 
+A direct command is exactly one of `/activate`, `/new`, `/info` or `/stop`, optionally preceded by one verified mention of this bot. Each command still requires the addressing and admission checks below. Accept plain text and untitled rich-text posts containing just the mention and text, with optional bold, italic or underline styling. Ignore surrounding whitespace. Where two representations of the post exist, both must agree. Never infer a command from a display name, a quote, a card, forwarded material, a link, a code block or a post containing another node type. Flattening for display can hide additional content. Use the same recognition for urgent Stop handling and history reset boundaries. Reply within the original topic when one exists.
+
 Every normalized inbound IM event passes four sequential gates:
 
 1. **Durable deduplication**: Ignore non-user senders and message IDs already recorded in `ProcessedMessages` for `channelId` (committed atomically with work creation, retained 7 days).

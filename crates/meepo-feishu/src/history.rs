@@ -15,7 +15,11 @@ use meepo_server_domain::{
 };
 
 use crate::api::{Container, FeishuApi, ListQuery};
-use crate::content::{MessageEvent, history_text, is_new_command, mention_refs};
+use crate::content::{
+    MessageEvent,
+    command::{self, Command},
+    history_text, mention_refs,
+};
 use crate::listing::ListedSender;
 
 /// Thread messages read for a thread session's first turn.
@@ -171,18 +175,17 @@ impl ChatHistory {
                 content: content.trim().to_owned(),
                 timestamp: message.created_at,
                 has_thread: message.thread_id.is_some(),
-                mentioned_open_ids: message
-                    .mentions
-                    .iter()
-                    .filter_map(|mention| mention.open_id.clone())
-                    .collect(),
+                is_reset: matches!(message.sender, ListedSender::User { .. })
+                    && !message.mentions.is_empty()
+                    && command::parse(
+                        &message.message_type,
+                        &message.content,
+                        &message.mentions,
+                        &self.bot_open_id,
+                    ) == Some(Command::New),
             });
         }
-        // `@bot /new` starts the conversation over: what came before it is not context.
-        let (messages, reset_found) = after_last_reset(messages, |message| {
-            is_new_command(&message.content)
-                && message.mentioned_open_ids.contains(&self.bot_open_id)
-        });
+        let (messages, reset_found) = after_last_reset(messages);
         let context = select_main_stream_context(messages, listing.more && !reset_found, start);
         if context.messages.is_empty() {
             return;

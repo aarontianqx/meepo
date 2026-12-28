@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::api::{ApiError, CardMatch, FeishuApi, ReplyOptions, ReplyQuery};
 use crate::card::processing_card;
-use crate::content::{CardActionEvent, MessageEvent, is_new_command, normalize};
+use crate::content::{CardActionEvent, MessageEvent, command::Command, normalize};
 use crate::history::ChatHistory;
 use crate::question_card::{ANSWER_ACTION, selection_of_callback};
 use crate::ws::EventHandler;
@@ -106,7 +106,8 @@ impl Gateway {
         let Some(msg) = normalize(event, &self.bot_open_id) else {
             return Ok(());
         };
-        if is_activation(event, &msg, &self.bot_open_id) {
+        let command = event.command(&self.bot_open_id);
+        if command == Some(Command::Activate) {
             let active = self
                 .store
                 .activate_group(&channel, &msg, self.clock.now_ms())
@@ -142,11 +143,7 @@ impl Gateway {
         };
         let addressed =
             msg.chat_type == ChatType::P2p || msg.mentioned_open_ids.contains(&self.bot_open_id);
-        if event.message.message_type == "text"
-            && is_new_command(&msg.text)
-            && addressed
-            && self.admitted(&msg, &routing)
-        {
+        if command == Some(Command::New) && addressed && self.admitted(&msg, &routing) {
             return self.handle_new(&channel, &msg).await;
         }
         let engaged = match &msg.thread_id {
@@ -157,9 +154,8 @@ impl Gateway {
                 .is_some(),
             None => false,
         };
-        if event.message.message_type == "text"
+        if let Some(control @ (Command::Stop | Command::Info)) = command
             && (addressed || engaged && msg.mentioned_open_ids.is_empty())
-            && (inbox::command(&msg, "/stop") || inbox::command(&msg, "/info"))
         {
             if !self.admitted(&msg, &routing) {
                 if msg.chat_type == ChatType::P2p {
@@ -168,7 +164,7 @@ impl Gateway {
                 }
                 return Ok(());
             }
-            return self.control(&channel, &msg).await;
+            return self.control(&channel, &msg, control).await;
         }
         let Decision::Dispatch(dispatch) = decide(&msg, &routing, engaged) else {
             return Ok(());
@@ -399,7 +395,8 @@ impl Gateway {
         purpose: &str,
         text: &str,
     ) -> Result<(), GatewayError> {
-        let options = self.reply_options(channel, msg, purpose, false);
+        let in_thread = msg.chat_type == ChatType::Group && msg.thread_id.is_some();
+        let options = self.reply_options(channel, msg, purpose, in_thread);
         self.api.reply_text(&msg.message_id, text, &options).await?;
         Ok(())
     }
@@ -542,14 +539,6 @@ impl Gateway {
     }
 }
 
-fn is_activation(event: &MessageEvent, msg: &InboundMessage, bot: &str) -> bool {
-    event.message.message_type == "text"
-        && event.sender.as_ref().and_then(|s| s.sender_type.as_deref()) == Some("user")
-        && msg.chat_type == ChatType::Group
-        && msg.mentioned_open_ids.iter().any(|id| id == bot)
-        && msg.text == "/activate"
-}
-
 fn rejection_text(rejection: Rejection) -> String {
     match rejection {
         Rejection::NothingChosen => "请先选择一个选项或填写答案",
@@ -597,34 +586,4 @@ fn idempotency_key(channel_id: &str, message_id: &str, purpose: &str) -> String 
         hex.push_str(&format!("{byte:02x}"));
     }
     hex
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn activation_only_accepts_an_exact_user_command_addressed_to_this_bot_in_a_group() {
-        let mut event: MessageEvent = serde_json::from_value(json!({
-            "sender":{"sender_type":"user","sender_id":{"open_id":"ou_user"}},
-            "message":{"chat_id":"oc_group","chat_type":"group","message_id":"om_request",
-            "message_type":"text","content":json!({"text":"@_user_1 /activate"}).to_string(),
-            "mentions":[{"key":"@_user_1","id":{"open_id":"ou_bot"}}]}
-        }))
-        .expect("message");
-        let mut msg = normalize(&event, "ou_bot").expect("user");
-        assert!(is_activation(&event, &msg, "ou_bot"));
-        assert!(!is_activation(&event, &msg, "ou_else"));
-        msg.chat_type = ChatType::P2p;
-        assert!(!is_activation(&event, &msg, "ou_bot"));
-        msg.chat_type = ChatType::Group;
-        msg.text = "/activate oc_other".into();
-        assert!(!is_activation(&event, &msg, "ou_bot"));
-        msg.text = "/activate".into();
-        event.message.message_type = "post".into();
-        assert!(!is_activation(&event, &msg, "ou_bot"));
-        event.message.message_type = "text".into();
-        event.sender = None;
-        assert!(!is_activation(&event, &msg, "ou_bot"));
-    }
 }

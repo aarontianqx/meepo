@@ -1,5 +1,7 @@
 //! Feishu events as received, and their reduction to what the router decides on.
 
+pub(crate) mod command;
+
 use meepo_protocol::dispatch::{Attachment, MediaKind};
 use meepo_server_domain::{ChatType, InboundMessage};
 use serde::Deserialize;
@@ -225,14 +227,6 @@ pub fn history_text(
         "merge_forward" => ("[合并转发]".into(), Vec::new()),
         other => (format!("[{other}]"), Vec::new()),
     }
-}
-
-/// Whether the text is the `/new` command, ignoring mentions.
-pub fn is_new_command(text: &str) -> bool {
-    text.split_whitespace()
-        .filter(|word| !word.starts_with('@'))
-        .collect::<Vec<_>>()
-        == ["/new"]
 }
 
 /// Reads a message body by type (wire input); `None` when a readable type has an invalid body.
@@ -529,13 +523,5 @@ mod tests {
         let mut broken = event("p2p", "text", json!({}), json!({}));
         broken.message.content = "not json".into();
         assert!(normalize(&broken, BOT).is_none());
-    }
-
-    #[test]
-    fn the_new_command_ignores_mentions() {
-        assert!(is_new_command("/new"));
-        assert!(is_new_command("@Meepo /new"));
-        assert!(!is_new_command("/new thing"));
-        assert!(!is_new_command("please /new"));
     }
 }

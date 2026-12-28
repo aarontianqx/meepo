@@ -491,3 +491,75 @@ mod stop_button {
         worker.stop().await;
     }
 }
+
+#[tokio::test]
+async fn a_topic_post_activates_only_for_a_linked_manager_and_controls_stay_out_of_the_model() {
+    let c = support::chat::chat(&[]).await;
+    let models = ScriptedModels::new(vec![reply(vec![text("ready")]), reply(vec![text("hello")])]);
+    let worker = c.worker(&models);
+    worker.connected().await;
+    c.feishu.say(&Say::dm("om_dm", "hello")).await;
+    c.settled_cards(1).await;
+
+    let post = |id, cmd| {
+        let mut m = Say::mention(id, "oc_group", "");
+        m.thread_id = Some("omt_topic");
+        m.message_type = "post";
+        m.content = Some(
+            json!({"title":"","content":[[
+                {"tag":"at","user_id":"@_user_1"},{"tag":"text","text":cmd}
+            ]]})
+            .to_string(),
+        );
+        m
+    };
+    c.feishu.say(&post("om_denied", " /activate")).await;
+    eventually("denied activation", || async {
+        c.feishu
+            .reply_texts()
+            .iter()
+            .any(|s| s.contains("未能启用"))
+    })
+    .await;
+    let console = &c.stack.console;
+    let path = format!("/api/spaces/{}", c.space.id);
+    let members = console.get(&format!("{path}/members")).await;
+    let link = format!("{path}/retrieval");
+    let people = console.get(&link).await;
+    console.post(&link,json!({"action":"link","person":people["people"][0]["id"],"member":members[0]["userId"]})).await;
+    for (index, (id, cmd, answer)) in [
+        ("om_allow", " /activate", "本群已启用"),
+        ("om_repeat", " /activate", "本群已启用"),
+        ("om_new", " /new", "话题内不支持"),
+        ("om_info", " /info", "当前窗口没有"),
+        ("om_stop", " /stop", "当前没有执行中"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        c.feishu.say(&post(id, cmd)).await;
+        eventually("command response", || async {
+            c.feishu
+                .reply_texts()
+                .get(index + 1)
+                .is_some_and(|s| s.contains(answer))
+        })
+        .await;
+    }
+    assert_eq!(
+        console.get("/api/channels").await[0]["boundChatIds"],
+        json!(["oc_group"])
+    );
+    assert_eq!(models.seen.lock().unwrap().len(), 1);
+    assert!(
+        c.feishu
+            .replies()
+            .iter()
+            .filter(|(_, body)| body["msg_type"] == "text")
+            .all(|(_, body)| body["reply_in_thread"] == true)
+    );
+    c.feishu.say(&post("om_ask", " hello")).await;
+    c.settled_cards(2).await;
+    assert_eq!(models.seen.lock().unwrap().len(), 2);
+    worker.stop().await;
+}
