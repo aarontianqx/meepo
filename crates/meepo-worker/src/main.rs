@@ -66,7 +66,10 @@ async fn daemon() -> Result<()> {
         let _ = tokio::signal::ctrl_c().await;
         stop.cancel();
     });
-    worker.run(shutdown).await;
+    worker
+        .run(shutdown)
+        .await
+        .context("running the Worker CLI broker")?;
     Ok(())
 }
 

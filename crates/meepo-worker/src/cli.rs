@@ -1,5 +1,6 @@
 //! The CLI is another entry point of the Worker executable. A private socket
 //! binds a shell to one immutable Run. No server credentials are exported.
+mod endpoint;
 mod local;
 mod query;
 
@@ -11,15 +12,16 @@ use meepo_agent::ExecutionGate;
 use query::Request;
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     io::{Read, Write},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
-    task::JoinSet,
+    net::UnixStream,
+    sync::Semaphore,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -63,70 +65,82 @@ pub fn client(args: Vec<String>) -> Result<(), String> {
 }
 
 pub(crate) struct Broker {
-    pub env: Vec<(String, String)>,
-    task: tokio::task::JoinHandle<()>,
-    _dir: tempfile::TempDir,
-}
-impl Drop for Broker {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
+    paths: endpoint::Paths,
+    contexts: Mutex<HashMap<String, Arc<Grant>>>,
 }
 
-pub(crate) struct Context {
-    pub channel: Arc<RunChannel>,
-    pub journal: PathBuf,
-    pub conversation_root: Option<PathBuf>,
-    pub child: bool,
+struct Grant {
+    context: Context,
+    revoked: CancellationToken,
+    permits: Semaphore,
 }
-impl Context {
-    pub fn start(self, cancel: CancellationToken) -> std::io::Result<Broker> {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::Builder::new()
-            .prefix("meepo-")
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir()?;
-        let socket = dir.path().join("rpc");
-        let listener = UnixListener::bind(&socket)?;
-        std::os::unix::fs::symlink(std::env::current_exe()?, dir.path().join("meepo"))?;
-        let key = uuid::Uuid::new_v4().to_string();
-        let env = vec![
-            (SOCKET.into(), socket.to_string_lossy().into_owned()),
-            (CONTEXT.into(), key.clone()),
-            (
-                "PATH".into(),
-                format!(
-                    "{}:{}",
-                    dir.path().display(),
-                    std::env::var("PATH").unwrap_or_else(|_| "/bin:/usr/bin".into())
-                ),
-            ),
-        ];
-        let ctx = Arc::new(self);
-        let task = tokio::spawn(async move {
-            let mut clients = JoinSet::new();
+
+impl Broker {
+    pub fn new(data: &std::path::Path) -> std::io::Result<Self> {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+        Ok(Self {
+            paths: endpoint::Paths::new(data, runtime)?,
+            contexts: Mutex::default(),
+        })
+    }
+
+    pub fn start(
+        self: &Arc<Self>,
+    ) -> std::io::Result<impl Future<Output = std::convert::Infallible>> {
+        let endpoint = self.paths.bind()?;
+        Ok(async move {
+            let mut clients = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
                     biased;
-                    ()=cancel.cancelled()=>break,
-                    ()=ctx.channel.fenced.cancelled()=>break,
-                    _=clients.join_next(),if !clients.is_empty()=>{},
-                    accepted=listener.accept(),if clients.len()<4=>{
-                        let Ok((stream,_))=accepted else {break};
-                        let ctx=ctx.clone();
-                        let key=key.clone();
-                        clients.spawn(async move {let _=ctx.serve(stream,&key).await;});
+                    _ = clients.join_next(), if !clients.is_empty() => {}
+                    accepted = endpoint.listener.accept(), if clients.len() < 128 => {
+                        match accepted {
+                            Ok((stream, _)) => {
+                                let broker = self.clone();
+                                clients.spawn(async move { let _ = broker.serve(stream).await; });
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "CLI accept failed");
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                            }
+                        }
                     }
                 }
             }
-        });
-        Ok(Broker {
-            env,
-            task,
-            _dir: dir,
         })
     }
-    async fn serve(&self, mut stream: UnixStream, key: &str) -> std::io::Result<()> {
+
+    pub fn register(
+        self: &Arc<Self>,
+        context: Context,
+        cancel: &CancellationToken,
+    ) -> Registration {
+        let key = uuid::Uuid::new_v4().to_string();
+        let grant = Grant {
+            context,
+            revoked: cancel.child_token(),
+            permits: Semaphore::new(4),
+        };
+        self.contexts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.clone(), Arc::new(grant));
+        Registration {
+            env: vec![
+                (
+                    SOCKET.into(),
+                    self.paths.socket.to_string_lossy().into_owned(),
+                ),
+                (CONTEXT.into(), key.clone()),
+                ("PATH".into(), self.paths.path.clone()),
+            ],
+            key,
+            broker: self.clone(),
+        }
+    }
+
+    async fn serve(&self, mut stream: UnixStream) -> std::io::Result<()> {
         let mut buf = Vec::new();
         tokio::time::timeout(
             Duration::from_secs(3),
@@ -139,14 +153,60 @@ impl Context {
         let Ok((token, words)) = serde_json::from_slice::<(String, Vec<String>)>(&buf) else {
             return Ok(());
         };
-        if token != key {
+        let grant = self
+            .contexts
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&token).cloned());
+        let Some(grant) = grant else {
             return Ok(());
+        };
+        // Losing the execution must also interrupt a query waiting for reconnect.
+        tokio::select! {
+            biased;
+            () = grant.revoked.cancelled() => Ok(()),
+            () = grant.context.channel.fenced.cancelled() => Ok(()),
+            result = async {
+                let permit = grant.permits.try_acquire();
+                let result = if permit.is_ok() {
+                    tokio::time::timeout(Duration::from_secs(20), grant.context.query(&words))
+                        .await.unwrap_or_else(|_| Err("History timed out. Narrow the request.".into()))
+                } else {
+                    Err("Too many concurrent history requests".into())
+                };
+                let reply = serde_json::to_vec(&result)?;
+                tokio::time::timeout(Duration::from_secs(2), stream.write_all(&reply)).await?
+            } => result,
         }
-        let result = tokio::time::timeout(Duration::from_secs(20), self.query(&words))
-            .await
-            .unwrap_or_else(|_| Err("History timed out. Narrow the request.".into()));
-        stream.write_all(&serde_json::to_vec(&result)?).await
     }
+}
+
+pub(crate) struct Registration {
+    pub env: Vec<(String, String)>,
+    key: String,
+    broker: Arc<Broker>,
+}
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if let Some(grant) = self
+            .broker
+            .contexts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.key)
+        {
+            grant.revoked.cancel();
+        }
+    }
+}
+
+pub(crate) struct Context {
+    pub channel: Arc<RunChannel>,
+    pub journal: PathBuf,
+    pub conversation_root: Option<PathBuf>,
+    pub child: bool,
+}
+impl Context {
     async fn query(&self, words: &[String]) -> Reply {
         let request = query::parse(words)?;
         if !self.channel.wait().await {

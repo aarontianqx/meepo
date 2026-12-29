@@ -58,7 +58,7 @@ Return `{items, coverage, truncated, nextCursor?}`. Each item has `sessionRef`, 
 
 ## 5. History CLI
 
-`meepo history` offers recorded messages and local execution evidence through a single interface. The Worker supplies the [execution context](../architecture/worker-data-plane.md#execution-cli). Print one JSON document on success. Invalid, unavailable and unauthorized requests exit unsuccessfully. In particular, unavailable execution records do not imply that nothing happened.
+`meepo history` offers recorded messages and local execution evidence through a single interface. The Worker supplies the [execution context](../architecture/worker-data-plane.md#execution-cli). Print one JSON document on success. Invalid, unavailable and unauthorized requests exit unsuccessfully. In particular, unavailable execution records do not imply that nothing happened. The command endpoint is Worker-scoped and ephemeral identities are Run-scoped, so a restarted Worker invalidates old shell environments without affecting durable Sessions.
 
 ### Recorded conversations
 

@@ -378,7 +378,7 @@ impl TestWorker {
         let shutdown = CancellationToken::new();
         let task = tokio::spawn({
             let (worker, shutdown) = (worker.clone(), shutdown.clone());
-            async move { worker.run(shutdown).await }
+            async move { worker.run(shutdown).await.unwrap() }
         });
         TestWorker {
             worker,

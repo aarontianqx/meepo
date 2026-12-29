@@ -67,6 +67,7 @@ impl Worker {
         let worker_id = load_or_create_worker_id(&config.data_dir)?;
         let link = Arc::new(Link::new());
         let env = RunEnv {
+            cli: Arc::new(crate::cli::Broker::new(&config.data_dir)?),
             processes: meepo_tools::processes::Manager::new(config.processes.clone()),
             subagent_tools: config.subagent_tools.clone(),
             child_pool: (config.max_subagents > 0)
@@ -111,9 +112,11 @@ impl Worker {
     }
 
     /// Serves until `shutdown` is cancelled, then lets the runs report and closes.
-    pub async fn run(&self, shutdown: CancellationToken) {
+    pub async fn run(&self, shutdown: CancellationToken) -> std::io::Result<()> {
+        let mut cli = pin!(self.registry.cli().start()?);
         let mut connections = pin!(self.connect_forever());
         tokio::select! {
+            never = &mut cli => match never {},
             never = &mut connections => match never {},
             () = shutdown.cancelled() => {}
         }
@@ -126,6 +129,7 @@ impl Worker {
             }
         })
         .await;
+        Ok(())
     }
 
     async fn connect_forever(&self) -> Infallible {

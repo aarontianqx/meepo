@@ -29,6 +29,7 @@ use crate::turn_input::{frame, ticket_prompt};
 
 /// What a run needs from the worker.
 pub struct RunEnv {
+    pub cli: Arc<crate::cli::Broker>,
     pub processes: Arc<meepo_tools::processes::Manager>,
     pub sources: prompt::Sources,
     pub subagent_tools: Vec<String>,
@@ -379,27 +380,25 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     let files = meepo_tools::SharedFiles::default();
     let mut scope = handle.processes.clone();
     scope.allow_notify &= !prepared.conditional;
-    let cli = crate::cli::Context {
-        channel: handle.channel.clone(),
-        journal: path.clone(),
-        child: false,
-        conversation_root: run
-            .server_tools
-            .iter()
-            .any(|t| t.name == "session_read" && t.binding.is_none())
-            .then(|| env.data_dir.clone()),
-    }
-    .start(handle.cancel.clone());
-    let broker = match cli {
-        Ok(cli) => cli,
-        Err(e) => return failed(format!("Cannot prepare execution CLI: {e}"), "workspace"),
-    };
+    let registration = env.cli.register(
+        crate::cli::Context {
+            channel: handle.channel.clone(),
+            journal: path.clone(),
+            child: false,
+            conversation_root: run
+                .server_tools
+                .iter()
+                .any(|t| t.name == "session_read" && t.binding.is_none())
+                .then(|| env.data_dir.clone()),
+        },
+        &handle.cancel,
+    );
     let mut tools = tools(
         env,
         run,
         &task_dir,
         &ledger,
-        (&prepared.timezone, &broker.env),
+        (&prepared.timezone, &registration.env),
         &files,
         &scope,
     );
@@ -413,6 +412,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     let team = if let (Some(pool), Task::Session { .. }) = (&env.child_pool, &run.task) {
         let root = path.with_extension("agents");
         let ctx = crate::team::Context {
+            cli: env.cli.clone(),
             processes: scope.clone(),
             interactive,
             parent: handle.clone(),

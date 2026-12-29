@@ -128,53 +128,142 @@ fn child_tool_results_survive_compaction_without_replaying_model_internals() {
     assert!(page.to_string().contains("exit 1"));
 }
 
-#[tokio::test]
-async fn socket_credentials_do_not_move_between_runs_or_outlive_a_broker() {
-    use std::os::unix::fs::PermissionsExt;
-    let start = || {
-        let link = Arc::new(crate::link::Link::new());
+fn register(broker: &Arc<Broker>, cancel: &CancellationToken) -> Registration {
+    let link = Arc::new(crate::link::Link::new());
+    broker.register(
         Context {
             channel: Arc::new(RunChannel::new("run".into(), 1, link)),
             journal: PathBuf::new(),
             conversation_root: None,
             child: false,
-        }
-        .start(CancellationToken::new())
+        },
+        cancel,
+    )
+}
+
+async fn request(socket: &Path, key: &str, words: &[&str]) -> UnixStream {
+    let mut stream = UnixStream::connect(socket).await.unwrap();
+    stream
+        .write_all(&serde_json::to_vec(&(key, words)).unwrap())
+        .await
+        .unwrap();
+    stream.shutdown().await.unwrap();
+    stream
+}
+
+async fn response(mut stream: UnixStream) -> Option<Reply> {
+    let mut body = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut body))
+        .await
         .unwrap()
-    };
-    let a = start();
-    let b = start();
-    let env = |broker: &Broker, name: &str| {
-        broker
-            .env
-            .iter()
-            .find(|(k, _)| k == name)
-            .unwrap()
-            .1
-            .clone()
-    };
-    let endpoint = env(&a, SOCKET);
-    let parent = Path::new(&endpoint).parent().unwrap();
+        .unwrap();
+    (!body.is_empty()).then(|| serde_json::from_slice(&body).unwrap())
+}
+
+async fn probe(socket: &Path, key: &str) -> bool {
+    response(request(socket, key, &["write"]).await)
+        .await
+        .is_some_and(|r| r.is_err())
+}
+
+#[tokio::test]
+async fn identities_share_one_socket_and_revoke_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    let broker = Arc::new(Broker::new(dir.path()).unwrap());
+    let socket = &broker.paths.socket;
+    let cancel = CancellationToken::new();
+    let a = register(&broker, &cancel);
+    let b = register(&broker, &CancellationToken::new());
+    assert_ne!(a.key, b.key);
+    assert_eq!(a.env[0], b.env[0]);
+    assert_eq!(a.env[2], b.env[2]);
+    let key = b.key.clone();
+    tokio::select! {
+        never = broker.start().unwrap() => match never {},
+        () = async {
+            assert!(probe(socket,&a.key).await && probe(socket,&b.key).await);
+            assert!(!probe(socket,"invalid").await);
+            cancel.cancel();
+            assert!(!probe(socket,&a.key).await);
+            assert!(probe(socket,&b.key).await);
+            drop(b);
+            assert!(!probe(socket,&key).await);
+        }=>{}
+    }
+    assert!(!socket.exists());
+    let next = Arc::new(Broker::new(dir.path()).unwrap());
+    tokio::select! {
+        never = next.start().unwrap() => match never {},
+        () = async {
+            assert!(!probe(socket,&key).await);
+            let fresh = register(&next,&CancellationToken::new());
+            assert!(probe(socket,&fresh.key).await);
+        }=>{}
+    }
+}
+
+#[tokio::test]
+async fn paused_queries_are_bounded_by_execution_and_cancelled_on_revoke() {
+    let dir = tempfile::tempdir().unwrap();
+    let broker = Arc::new(Broker::new(dir.path()).unwrap());
+    let socket = &broker.paths.socket;
+    tokio::select! {
+        never = broker.start().unwrap() => match never {},
+        () = async {
+            for fence in [false,true] {
+                let a = register(&broker,&CancellationToken::new());
+                let b = register(&broker,&CancellationToken::new());
+                let grant = broker.contexts.lock().unwrap()[&a.key].clone();
+                let mut waiting = Vec::new();
+                for _ in 0..4 {
+                    waiting.push(request(socket,&a.key,&["list","--here"]).await);
+                }
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while grant.permits.available_permits()!=0 { tokio::task::yield_now().await; }
+                }).await.unwrap();
+                let extra = response(request(socket,&a.key,&["list","--here"]).await).await.unwrap();
+                assert!(extra.unwrap_err().contains("concurrent"));
+                assert!(probe(socket,&b.key).await);
+                if fence {grant.context.channel.fenced.cancel();} else {drop(a);}
+                for stream in waiting {assert!(response(stream).await.is_none());}
+                assert!(probe(socket,&b.key).await);
+            }
+        }=>{}
+    }
+}
+
+#[tokio::test]
+async fn stable_entrypoint_exclusive_start_and_stale_socket_recovery() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
+    fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let paths = endpoint::Paths::new(dir.path(), None).unwrap();
+    let other = endpoint::Paths::new(dir.path(), Some(runtime.path().to_owned())).unwrap();
+    assert!(other.socket.starts_with(runtime.path()));
+    let first = paths.bind().unwrap();
+    let link = dir.path().join("bin/meepo");
+    let inode = link.symlink_metadata().unwrap().ino();
+    assert_eq!(link.read_link().unwrap(), std::env::current_exe().unwrap());
     assert_eq!(
-        fs::metadata(parent).unwrap().permissions().mode() & 0o777,
+        paths.socket.parent().unwrap().metadata().unwrap().mode() & 0o777,
         0o700
     );
-    for (owner, valid) in [(&a, true), (&b, false)] {
-        let mut stream = UnixStream::connect(&endpoint).await.unwrap();
-        let request = serde_json::to_vec(&(env(owner, CONTEXT), ["write"])).unwrap();
-        stream.write_all(&request).await.unwrap();
-        stream.shutdown().await.unwrap();
-        let mut body = Vec::new();
-        stream.read_to_end(&mut body).await.unwrap();
-        if valid {
-            assert!(serde_json::from_slice::<Reply>(&body).unwrap().is_err());
-        } else {
-            assert!(body.is_empty());
-        }
-    }
-    drop(a);
-    assert!(!parent.exists());
-    assert!(UnixStream::connect(&endpoint).await.is_err());
+    assert!(paths.bind().is_err() && other.bind().is_err());
+    assert!(UnixStream::connect(&paths.socket).await.is_ok());
+    drop(first);
+    drop(std::os::unix::net::UnixListener::bind(&paths.socket).unwrap());
+    let restarted = paths.bind().unwrap();
+    assert_eq!(inode, link.symlink_metadata().unwrap().ino());
+    assert!(UnixStream::connect(&paths.socket).await.is_ok());
+    drop(restarted);
+    fs::write(&paths.socket, "owner file").unwrap();
+    assert!(paths.bind().is_err());
+    assert_eq!(fs::read_to_string(&paths.socket).unwrap(), "owner file");
+    fs::remove_file(&link).unwrap();
+    fs::write(&link, "owner command").unwrap();
+    assert!(other.bind().is_err());
+    assert_eq!(fs::read_to_string(&link).unwrap(), "owner command");
 }
 
 #[test]

@@ -250,17 +250,16 @@ impl Team {
         }
         let ctx = &self.ctx;
         let readonly = profile != Profile::General;
-        let cli = crate::cli::Context {
-            channel: ctx.parent.channel.clone(),
-            journal: self.journal(id),
-            conversation_root: None,
-            child: true,
-        }
-        .start(report.cancel.clone());
-        let Ok(broker) = cli else {
-            return (Err("Cannot prepare child CLI".into()), seq);
-        };
-        let mut command_env = broker.env.clone();
+        let registration = ctx.cli.register(
+            crate::cli::Context {
+                channel: ctx.parent.channel.clone(),
+                journal: self.journal(id),
+                conversation_root: None,
+                child: true,
+            },
+            &report.cancel,
+        );
+        let mut command_env = registration.env.clone();
         command_env.push(("TZ".into(), ctx.timezone.clone()));
         let ledger = InstructionLedger::new(ctx.limits);
         let mut tools: Tools = ctx

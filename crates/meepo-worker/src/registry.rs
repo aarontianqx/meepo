@@ -71,6 +71,10 @@ impl Registry {
     pub fn processes(&self) -> &Arc<meepo_tools::processes::Manager> {
         &self.env.processes
     }
+
+    pub fn cli(&self) -> &Arc<crate::cli::Broker> {
+        &self.env.cli
+    }
     pub fn report(&self) -> meepo_protocol::process::Report {
         let active = self
             .lock_runs()
