@@ -14,7 +14,9 @@ pub use discovery::Discovery;
 mod journal;
 mod message;
 mod model;
+mod plan;
 mod tool;
+pub use plan::UpdatePlan;
 
 pub use agent::{
     Agent, AgentEvent, AgentSettings, EventSink, Outcome, SummaryError, conversation_text,

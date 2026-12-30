@@ -38,9 +38,9 @@ pub use auth::{
 };
 pub use chat_context::{
     ContextKind, HistoryMessage, MAIN_STREAM_MESSAGES, MAIN_STREAM_WINDOW_MS, MESSAGE_CHARS,
-    MainStreamContext, MainStreamMessage, StoredHistory, after_last_reset, bot_author_name,
-    compose_prompt, history_message, history_note, main_stream_note, render_context,
-    select_main_stream_context, shorten,
+    MainStreamContext, MainStreamMessage, PENDING_CONTEXT_MESSAGES, StoredHistory,
+    after_last_reset, bot_author_name, compose_prompt, history_message, history_note,
+    main_stream_note, render_context, select_main_stream_context, shorten,
 };
 pub use console::{ConsoleApi, IssuedEnrollment, Me, PostedTurn, SpaceView};
 pub use housekeeping::Housekeeping;

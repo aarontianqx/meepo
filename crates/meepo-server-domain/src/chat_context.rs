@@ -17,8 +17,9 @@ pub const MESSAGE_CHARS: usize = 500;
 const MAIN_STREAM_TOTAL_CHARS: usize = 8_000;
 /// The most characters of imported context one prompt carries; the oldest entries give way.
 const PENDING_CONTEXT_CHARS: usize = 60_000;
+pub const PENDING_CONTEXT_MESSAGES: usize = 100;
 const THREAD_HINT: &str = "（已有话题讨论，内容未列出）";
-const CONTEXT_CUT_NOTE: &str = "（更早的上下文未列出）";
+const CONTEXT_CUT_NOTE: &str = "（仅列出近期背景，更早的消息已省略，可用 meepo history read --here --source messages 补查已收录的会话消息）";
 
 /// The speaker name of a bot, marked so the model never takes its message for a person's or its
 /// own.
@@ -180,6 +181,8 @@ pub struct StoredHistory {
 /// The imported entries as the model reads them, oldest first, in the session's timezone.
 /// Entries past the size bound give way oldest first.
 pub fn render_context(entries: &[StoredHistory], timezone: &str) -> String {
+    let omitted = entries.len() > PENDING_CONTEXT_MESSAGES;
+    let entries = &entries[entries.len().saturating_sub(PENDING_CONTEXT_MESSAGES)..];
     let rendered: Vec<String> = entries
         .iter()
         .map(|entry| render_history_entry(&entry.kind, &entry.payload, entry.recorded_at, timezone))
@@ -191,7 +194,7 @@ pub fn render_context(entries: &[StoredHistory], timezone: &str) -> String {
         start += 1;
     }
     let mut text = String::new();
-    if start > 0 {
+    if omitted || start > 0 {
         text.push_str(CONTEXT_CUT_NOTE);
         text.push('\n');
     }

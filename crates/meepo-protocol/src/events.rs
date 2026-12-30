@@ -19,6 +19,8 @@ pub enum Activity {
     Model,
     Summary,
     SummaryRequest,
+    /// A context check or prefix refresh without summarization.
+    Context,
     Rebuild,
     Retry,
     Repeating,

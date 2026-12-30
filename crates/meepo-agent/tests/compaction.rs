@@ -362,6 +362,36 @@ mod carry_over {
     }
 
     #[tokio::test]
+    async fn short_manual_refresh_commits_once_without_a_summary_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("manual.jsonl");
+        let model = Scripted::new(vec![vec![(0, assistant(vec![text("answer")]))]]);
+        let (mut agent, _) = Agent::resume(
+            model.clone(),
+            tools(no_cancellations()),
+            &path,
+            8192,
+            settings(),
+        )
+        .unwrap();
+        agent.set_context(Arc::new(Carrier));
+        assert_eq!(
+            agent
+                .run_turn("current", CancellationToken::new(), |_| {})
+                .await,
+            Outcome::Completed
+        );
+        let cancel = CancellationToken::new();
+        assert!(!agent.manual_compact("", &cancel, |_| {}).await.unwrap());
+        assert_eq!(agent.context_state().unwrap()["committed"], true);
+        let snapshot = std::fs::read(&path).unwrap();
+        assert!(!agent.manual_compact("", &cancel, |_| {}).await.unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), snapshot);
+        assert_eq!(model.requests.lock().unwrap().len(), 1);
+        assert_eq!(agent.messages(), Journal::open(&path).unwrap().1);
+    }
+
+    #[tokio::test]
     async fn carried_text_stays_local_and_out_of_summary_text() {
         let dir = tempfile::tempdir().unwrap();
         let (mut agent, _) = filled_agent(
@@ -494,4 +524,71 @@ async fn provider_baseline_survives_recreation_and_final_answer_survives_shrink(
     );
     assert!(agent.messages().len() < old || note_text(&agent).contains("summary"));
     assert_eq!(agent.final_answer(), Some("final"));
+}
+
+#[tokio::test]
+async fn manual_summary_has_no_tools_and_failure_leaves_the_journal_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("j");
+    let (mut agent, model) = filled_agent(
+        &path,
+        vec![vec![(
+            0,
+            ModelEvent::Failed(ModelError::Fatal("offline".into())),
+        )]],
+    )
+    .await;
+    let original = std::fs::read(&path).unwrap();
+    let result = agent
+        .manual_compact("keep decisions", &CancellationToken::new(), |_| {})
+        .await;
+    assert_eq!(result, Err(Outcome::Failed("summary_failed".into())));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    let requests = model.requests.lock().unwrap();
+    let request = &requests[4];
+    assert!(request.tools.is_empty());
+    assert!(format!("{:?}", request.messages).contains("keep decisions"));
+}
+
+#[tokio::test]
+async fn auto_compaction_preserves_the_current_plan_once_and_keeps_it_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plan.jsonl");
+    let mut script = vec![vec![(
+        0,
+        assistant(vec![call(
+            "plan",
+            "update_plan",
+            json!({"steps":[{"title":"Review","status":"waiting","reason":"Approval"}]}),
+        )]),
+    )]];
+    for i in 0..5 {
+        script.push(vec![(
+            0,
+            assistant(vec![call(
+                &format!("e{i}"),
+                "echo",
+                json!({"v":"x".repeat(3000)}),
+            )]),
+        )]);
+    }
+    script.push(vec![(0, assistant(vec![text("summary")]))]);
+    script.push(vec![(0, assistant(vec![text("summary continued")]))]);
+    script.push(vec![(0, assistant(vec![text("done")]))]);
+    let model = Scripted::new(script);
+    let mut registry = tools(no_cancellations());
+    registry.insert("update_plan".into(), Arc::new(meepo_agent::UpdatePlan));
+    let (mut agent, _) = Agent::resume(model.clone(), registry, &path, 8192, settings()).unwrap();
+    let outcome = agent
+        .run_turn("check", CancellationToken::new(), |_| {})
+        .await;
+    assert_eq!(outcome, Outcome::Completed);
+    let requests = model.requests.lock().unwrap();
+    let last = requests.last().unwrap();
+    assert_eq!(
+        format!("{:?}", last.messages).matches("Approval").count(),
+        1
+    );
+    assert!(!last.system.contains("Approval"));
+    assert_eq!(Journal::open(&path).unwrap().1, agent.messages());
 }

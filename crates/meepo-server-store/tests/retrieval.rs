@@ -851,3 +851,96 @@ async fn execution_history_requires_a_live_reference_and_the_bound_worker() {
     .unwrap();
     assert!(resolve(&run).await.is_err());
 }
+
+#[tokio::test]
+async fn muted_discussion_is_local_and_maintenance_neither_consumes_it_nor_grants_access() {
+    let f = Fixture::new().await;
+    let first = f.send("a", "topic", "one", "start").await;
+    let s = f
+        .store
+        .find_window(&f.space, &f.channel, "a", "topic")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(f.store.set_muted(&s.id, "mute", true, 10).await.unwrap());
+    assert!(!f.store.set_muted(&s.id, "mute", false, 11).await.unwrap());
+    for n in 0..103 {
+        let text = format!("passive-{n:03}");
+        let m = ChatMessage {
+            direct: Some(DirectMessage {
+                app_id: "app".into(),
+                private: false,
+                text: text.clone(),
+            }),
+            message_id: format!("message-{n}"),
+            text,
+            author_id: "two".into(),
+            author_name: "User".into(),
+            chat_label: None,
+            sent_at: Some(12 + n),
+            attachments: vec![],
+        };
+        f.store.record_muted(&s.id, m, 12 + n).await.unwrap();
+    }
+    assert_eq!(f.store.session_runs(&s.id).await.unwrap().len(), 1);
+    for (mid, focus) in [("c1", "old"), ("c2", "new"), ("c1", "ignore")] {
+        f.store
+            .queue_compaction(&s.id, mid, focus, 120)
+            .await
+            .unwrap();
+    }
+    let runs = f.store.session_runs(&s.id).await.unwrap();
+    assert_eq!(runs.len(), 2);
+    let compact = runs.iter().find(|r| r.id != first).unwrap();
+    assert_eq!(compact.prompt, "new");
+    let snapshot = f.store.session_snapshot(&compact.id, 0, 200).await.unwrap();
+    assert!(!format!("{:?}", snapshot.events).contains("passive-"));
+    f.db.execute("UPDATE runs SET status='queued' WHERE id=?", [&first])
+        .unwrap();
+    assert!(
+        f.store
+            .session_snapshot(&compact.id, 0, 200)
+            .await
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    f.start(&first);
+    assert!(f.store.thread_muted(&s.id).await.unwrap());
+    let page = f
+        .call(
+            &first,
+            "session_search",
+            json!({"here":true,"query":"passive-000"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page["items"][0]["text"], "passive-000");
+    assert!(
+        f.call(&first, "session_read", json!({"here":true,"scope":"space"}))
+            .await
+            .is_err()
+    );
+    assert!(
+        f.call(&first, "session_list", json!({"here":true}))
+            .await
+            .is_err()
+    );
+    let other = f.send("a", "other", "one", "another").await;
+    assert!(f.search(&other, "passive").await.is_empty());
+    f.db.execute(
+        "UPDATE runs SET status='completed' WHERE session_id=?",
+        [&s.id],
+    )
+    .unwrap();
+    let next = f.send("a", "topic", "one", "next").await;
+    let prompt: String =
+        f.db.query_row("SELECT prompt FROM runs WHERE id=?", [next], |r| r.get(0))
+            .unwrap();
+    assert!(
+        prompt.contains("passive-102")
+            && !prompt.contains("passive-000")
+            && prompt.contains("--source messages")
+    );
+    assert_eq!(f.db.query_row("SELECT count(*) FROM session_events WHERE session_id=? AND history_only AND delivered_run_id IS NULL",[&s.id],|r|r.get::<_,i64>(0)).unwrap(),0);
+}

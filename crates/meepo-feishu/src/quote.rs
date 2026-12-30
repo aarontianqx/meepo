@@ -14,6 +14,7 @@ use crate::listing::ListedSender;
 const MAX_REFERENCE_ATTACHMENTS: usize = 4;
 
 pub struct Folded {
+    pub own_card: Option<String>,
     pub text: String,
     pub attachments: Vec<Attachment>,
 }
@@ -38,6 +39,7 @@ impl ChatHistory {
         raw: &RawMessage,
     ) -> Option<Folded> {
         let mut folded = Folded {
+            own_card: None,
             text: message.text.clone(),
             attachments: message.attachments.clone(),
         };
@@ -86,6 +88,9 @@ impl ChatHistory {
         let Some(author) = self.author(channel, &parent.root.sender).await else {
             return Some(folded);
         };
+        if author.own && parent.root.message_type == "interactive" {
+            folded.own_card = self.api.card_of_message(parent_id).await.ok().flatten();
+        }
         let (body, media) = parent
             .read(&self.api)
             .await

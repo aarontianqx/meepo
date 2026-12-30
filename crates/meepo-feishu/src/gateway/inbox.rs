@@ -163,7 +163,13 @@ impl Gateway {
         command: Command,
     ) -> Result<(), GatewayError> {
         let sub = thread(msg);
-        let text = if command == Command::Stop {
+        let text = if matches!(command, Command::Mute(_))
+            && (msg.chat_type != ChatType::Group || msg.thread_id.is_none())
+        {
+            "仅群话题支持静音。".into()
+        } else if matches!(&command, Command::Compact(focus) if focus.len()>4096) {
+            "压缩重点过长，请缩短至 4096 字节以内。".into()
+        } else if command == Command::Stop {
             let count = self
                 .im
                 .stop(WindowStop {
@@ -191,6 +197,25 @@ impl Gateway {
             .find_window(&channel.space_id, &channel.id, &msg.chat_id, sub)
             .await?
         {
+            if let Command::Compact(focus) = command {
+                self.im.compact(&s.id, &msg.message_id, &focus).await?;
+                return Ok(());
+            }
+            if let Command::Mute(muted) = command {
+                if self
+                    .store
+                    .set_muted(&s.id, &msg.message_id, muted, self.clock.now_ms())
+                    .await?
+                {
+                    let text = if muted {
+                        "本话题已静音。@我 可临时唤醒，发送 /unmute 恢复自动跟进。"
+                    } else {
+                        "已恢复自动跟进本话题。"
+                    };
+                    self.reply(channel, msg, "mute", text).await?;
+                }
+                return Ok(());
+            }
             use meepo_core::RunStatus;
             let runs = self.store.session_runs(&s.id).await?;
             let queued = runs
@@ -208,7 +233,14 @@ impl Gateway {
             } else {
                 "排队中"
             };
-            format!("当前会话 · {status} · 排队 {queued} 项")
+            let mode = if s.kind != SessionKind::Thread {
+                ""
+            } else if self.store.thread_muted(&s.id).await? {
+                " · 已静音（仅 @）"
+            } else {
+                " · 自动跟进"
+            };
+            format!("当前会话 · {status} · 排队 {queued} 项{mode}")
         } else {
             NO_SESSION_TEXT.into()
         };

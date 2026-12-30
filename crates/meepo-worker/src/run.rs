@@ -86,6 +86,7 @@ impl RunHandle {
 
 /// A dispatch that passed validation.
 pub struct AcceptedRun {
+    manual_compact: bool,
     private_share: Option<meepo_protocol::dispatch::PrivateShare>,
     timeout_seconds: Option<u32>,
     pub handle: Arc<RunHandle>,
@@ -224,6 +225,10 @@ pub fn accept(
         silenced: AtomicBool::new(false),
     });
     Ok(AcceptedRun {
+        manual_compact: matches!(
+            dispatch.source,
+            meepo_protocol::dispatch::DispatchSource::Compact
+        ),
         private_share: dispatch.private_share,
         timeout_seconds: dispatch.timeout_seconds,
         handle,
@@ -478,6 +483,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
         ),
         run.context_window,
     );
+    tools.insert("update_plan".into(), Arc::new(meepo_agent::UpdatePlan));
     tools.insert("load_skill".into(), runtime.clone());
     tools.insert(
         "read_instructions".into(),
@@ -511,6 +517,11 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
         channel: handle.channel.clone(),
         cancel: handle.cancel.clone(),
     };
+    if run.manual_compact
+        && let Task::Session { prompt, .. } = &run.task
+    {
+        return compact(&mut agent, prompt, handle, sink, additional_usage).await;
+    }
     let mut images = Vec::new();
     let text = match &run.task {
         Task::Session {
@@ -590,6 +601,62 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             };
             failed(reason, code)
         }
+    }
+}
+
+async fn compact(
+    agent: &mut Agent,
+    prompt: &str,
+    handle: &RunHandle,
+    sink: ChannelSink,
+    additional_usage: ModelUsage,
+) -> CanonicalEvent {
+    let old = agent.context_state().cloned();
+    let result = agent.manual_compact(prompt, &handle.cancel, sink).await;
+    let compressed = match result {
+        Ok(ok) => ok,
+        Err(Outcome::Cancelled) => return failed("cancelled".into(), "cancelled"),
+        Err(Outcome::Failed(reason)) if reason == "summary_failed" => {
+            return failed(reason, "summary_failed");
+        }
+        Err(Outcome::Failed(reason)) => return failed(reason, "compaction_failed"),
+        Err(Outcome::Completed) => false,
+    };
+    let mut text = if compressed {
+        "上下文已压缩。".to_owned()
+    } else {
+        "没有需要压缩的更早内容。".to_owned()
+    };
+    if let (Some(old), Some(new)) = (old, agent.context_state())
+        && old != *new
+    {
+        let mut names = Vec::new();
+        for (key, label) in [
+            ("global", "全局指令"),
+            ("space", "空间指令"),
+            ("worker", "本机指令"),
+            ("skills", "技能目录"),
+            ("window", "会话信息"),
+            ("files", "项目指令"),
+        ] {
+            if old[key] != new[key] {
+                names.push(label)
+            }
+        }
+        if names.is_empty() {
+            names.push("运行上下文")
+        }
+        text.push_str(&format!("已刷新{}。", names.join("、")));
+    }
+    let mut spent = agent.usage();
+    spent += additional_usage;
+    CanonicalEvent::RunCompleted {
+        silent: false,
+        result_summary: Some(text),
+        usage: Some(Usage {
+            input_tokens: spent.input + spent.cache_read + spent.cache_write,
+            output_tokens: spent.output,
+        }),
     }
 }
 

@@ -6,6 +6,8 @@ pub const HELP: &str = "meepo history list|search|read [options]
   list                           Visible conversations, newest first
   search TEXT                    Literal match in visible conversations
   read SESSION_REF               Recent visible messages from a conversation
+  read --here --source messages   Recorded messages in this session
+  search TEXT --here --source messages
   --scope current|space|private  As permitted for this request
   --session SESSION_REF          Restrict search to a result from this Run
   --anchor HIT_REF               Read around a recorded hit
@@ -109,7 +111,25 @@ pub fn parse(words: &[String]) -> Result<Request, String> {
     };
     let tool = flags.remove("tool");
     let agent = flags.remove("agent");
-    let req = if here || full || tool.is_some() || agent.is_some() {
+    let messages = match flags.remove("source") {
+        Some("messages")
+            if here
+                && action != "list"
+                && !flags.contains_key("scope")
+                && !full
+                && agent.is_none()
+                && tool.is_none() =>
+        {
+            true
+        }
+        None => false,
+        _ => {
+            return Err(
+                "Use --source messages with read or search --here and recorded filters only".into(),
+            );
+        }
+    };
+    let req = if here && !messages || full || tool.is_some() || agent.is_some() {
         if !here && reference.is_none() {
             return Err("Choose --here or a session reference for execution history".into());
         }
@@ -135,13 +155,16 @@ pub fn parse(words: &[String]) -> Result<Request, String> {
             limit,
         })
     } else {
-        if (action == "read" && reference.is_none())
+        if (action == "read" && reference.is_none() && !messages)
             || (action == "list" && reference.is_some())
             || (action == "search" && limit > 10)
         {
             return Err("Read requires a session reference or --here. List takes no reference. Recorded search limit is 10.".into());
         }
         let mut args = json!({"limit":limit});
+        if messages {
+            args["here"] = true.into();
+        }
         if let Some(q) = query {
             args["query"] = q.into();
         }

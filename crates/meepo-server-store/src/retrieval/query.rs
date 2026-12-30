@@ -16,6 +16,8 @@ type Position = (i64, i64);
 #[derive(Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Query {
+    #[serde(default)]
+    here: bool,
     scope: Option<String>,
     author: Option<String>,
     query: Option<String>,
@@ -135,7 +137,8 @@ pub(crate) fn select(db: &Connection, worker: &str, p: &ToolCallParams, now: i64
         || (search && (term.is_empty() || term.chars().count() > 200 || term.contains('\0')))
         || (!search && q.query.is_some())
         || (!read && (q.direction.is_some() || q.anchor.is_some()))
-        || (read && q.session_ref.is_none())
+        || (read && q.session_ref.is_none() && !q.here)
+        || (q.here && (q.session_ref.is_some() || list || q.scope.is_some() || a.mode == "share"))
         || (list && q.session_ref.is_some())
     {
         return Err(invalid("Invalid retrieval parameters or range"));
@@ -160,6 +163,14 @@ pub(crate) fn select(db: &Connection, worker: &str, p: &ToolCallParams, now: i64
         )
     };
     let (session, ref_scope) = match &q.session_ref {
+        None if q.here => (
+            Some(
+                crate::rows::load_run(db, run)?
+                    .session_id
+                    .ok_or_else(denied)?,
+            ),
+            (a.mode == "dm").then(|| "private".into()),
+        ),
         None => (None, None),
         Some(id) => {
             let (s, scope, source): (String, String, String) =
@@ -189,11 +200,13 @@ pub(crate) fn select(db: &Connection, worker: &str, p: &ToolCallParams, now: i64
         "private" => {
             "v.recipient=?3 AND b.chat='' AND b.channel_id=(SELECT channel_id FROM im_people WHERE id=?3)"
         }
+        "current" if q.here => "v.recipient IS NULL AND b.chat<>'' AND b.id=?2",
+        "space" if q.here => "v.recipient IS NULL AND b.chat<>''",
         "space" => {
-            "v.recipient IS NULL AND b.chat<>'' AND v.session IS NOT (SELECT session_id FROM runs WHERE id=?6)"
+            "v.recipient IS NULL AND b.chat<>'' AND v.local_only=0 AND v.session IS NOT (SELECT session_id FROM runs WHERE id=?6)"
         }
         "current" => {
-            "v.recipient IS NULL AND b.chat<>'' AND b.id=?2 AND v.session IS NOT (SELECT session_id FROM runs WHERE id=?6)"
+            "v.recipient IS NULL AND b.chat<>'' AND b.id=?2 AND v.local_only=0 AND v.session IS NOT (SELECT session_id FROM runs WHERE id=?6)"
         }
         _ => return Err(denied()),
     };

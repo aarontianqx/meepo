@@ -6,6 +6,8 @@ mod error;
 mod id;
 mod member;
 mod memory;
+mod plan;
+pub use plan::{StepStatus, TaskPlan};
 mod question;
 mod run_view;
 mod schedule;

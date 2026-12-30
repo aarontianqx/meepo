@@ -174,6 +174,7 @@ async fn a_turn_calls_a_server_tool_through_a_real_provider_protocol() {
             "session_read",
             "session_search",
             "spawn_agent",
+            "update_plan",
             "wait_agent",
             "write"
         ]

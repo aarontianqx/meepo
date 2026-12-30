@@ -15,6 +15,15 @@ pub(super) fn purpose(tool: &str, activity: Option<&str>) -> &'static str {
         "session_search" | "session_list" | "session_read" => return "检索会话",
         "download_attachment" => return "下载附件",
         "im_send" => return "发送消息",
+        "ask_user_question" => return "请求确认",
+        "schedule_followup" => return "安排后续提醒",
+        "schedule_update" | "schedule_pause" | "schedule_resume" | "schedule_delete" => {
+            return "管理定时任务";
+        }
+        "schedule_list" => return "查看定时任务",
+        "create_background_task" => return "安排后台任务",
+        "memory_list" | "memory_read" | "memory_search" => return "查阅共享记忆",
+        "memory_write" | "memory_delete" => return "更新共享记忆",
         "process_list" => return "查看后台进程",
         "process_output" => return "读取后台输出",
         "process_stop" => return "停止后台进程",
@@ -24,7 +33,7 @@ pub(super) fn purpose(tool: &str, activity: Option<&str>) -> &'static str {
     let activity = activity.and_then(|s| serde_json::from_value::<Activity>(Value::from(s)).ok());
     match activity {
         Some(Activity::InspectChanges) => "核对变更",
-        Some(Activity::CheckHistory) => "查看提交历史",
+        Some(Activity::CheckHistory) => "查阅历史记录",
         Some(Activity::CheckCi) => "检查流水线",
         Some(Activity::InspectDatabase) => "核对数据库逻辑",
         Some(Activity::InspectConcurrency) => "检查并发逻辑",
@@ -53,7 +62,7 @@ pub(super) fn purpose(tool: &str, activity: Option<&str>) -> &'static str {
 }
 
 fn coordination(name: &str) -> bool {
-    meepo_protocol::tool::COOPERATION.contains(&name)
+    name == "update_plan" || meepo_protocol::tool::COOPERATION.contains(&name)
 }
 
 pub(super) fn tool_lines(tools: &[Pill]) -> Vec<String> {
@@ -175,4 +184,26 @@ impl Tasks {
         }
         Some(lines.join("\n"))
     }
+}
+
+pub(super) fn summary(tools: &[Pill]) -> Vec<String> {
+    let mut counts = std::collections::BTreeMap::new();
+    for t in tools.iter().filter(|t| !coordination(&t.name)) {
+        let (done, failed) = counts.entry(&t.purpose).or_insert((0, 0));
+        if t.state == ToolState::Completed {
+            *done += 1
+        } else {
+            *failed += 1
+        }
+    }
+    counts
+        .into_iter()
+        .map(|(label, (done, failed))| {
+            if failed > 0 {
+                format!("{label} · 已返回 {done} · 失败或中断 {failed}")
+            } else {
+                format!("{label} · 已返回 {done}")
+            }
+        })
+        .collect()
 }

@@ -338,6 +338,7 @@ impl Team {
             system,
             ctx.window,
         );
+        tools.insert("update_plan".into(), Arc::new(meepo_agent::UpdatePlan));
         tools.insert("load_skill".into(), runtime.clone());
         let (mut agent, steer) = match Agent::resume(
             ctx.model.clone(),

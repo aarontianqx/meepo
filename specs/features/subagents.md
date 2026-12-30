@@ -8,6 +8,8 @@ A parent delegates substantial independent work when it can verify the results b
 
 A collaborator is identified by a Worker-generated UUID within the session's current local generation. Its lifecycle is `queued → running → idle`. New instructions can reactivate it. A failed, interrupted, cancelled or timed-out execution records an outcome and releases the collaborator for later instructions when the journal is usable. Explicit close is final. No collaborator runs while idle. A [Ticket](ticket-pipeline.md) is appropriate when execution must continue independently, start later or run elsewhere.
 
+Each child execution starts with its own optional [execution plan](../architecture/worker-data-plane.md#execution-plans). Steps and waiting reasons remain in the child journal. Only the existing purpose, state and outcome appear in the parent card. Neither agent updates the other's plan.
+
 ## 2. Collaboration tools
 
 | Tool           | Input                                                                                                                                                                        | Result                                                                                                                                                                   |

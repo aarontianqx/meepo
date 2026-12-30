@@ -1,7 +1,9 @@
 //! The streaming card of one run: what it has shown so far, how run events change it, and how it
 //! renders as CardKit JSON.
 
+mod details;
 mod progress;
+pub use details::display_model;
 use meepo_core::RunStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -55,6 +57,8 @@ pub struct ShareRetry {
 #[serde(rename_all = "camelCase")]
 pub struct CardState {
     #[serde(default)]
+    pub details: details::Details,
+    #[serde(default)]
     pub attempts: u32,
     #[serde(default)]
     pub retry_at: Option<i64>,
@@ -101,6 +105,7 @@ pub struct CardState {
 impl CardState {
     pub fn new(run_id: &str) -> CardState {
         CardState {
+            details: Default::default(),
             attempts: 0,
             retry_at: None,
             delivery_error: None,
@@ -158,6 +163,8 @@ impl CardState {
             return;
         }
         let label = match status {
+            RunStatus::Queued if self.details.manual => "已安排压缩，等待执行",
+            RunStatus::Running if self.details.manual => "正在整理上下文",
             RunStatus::Queued => "排队中",
             RunStatus::Dispatched => "已派发，等待 Worker 接收",
             RunStatus::Running if !self.tail.is_empty() => "正在回复",
@@ -222,6 +229,7 @@ impl CardState {
                 }
                 self.text.push_str(field("content").unwrap_or_default());
             }
+            "run_metric" => self.details.measure(event),
             "tool_call" => {
                 self.generating = false;
                 let name = field("toolName").unwrap_or_default();
@@ -240,7 +248,15 @@ impl CardState {
             "tool_result" => {
                 let failed = event.get("isError").and_then(Value::as_bool) == Some(true);
                 let call_id = field("toolCallId").unwrap_or_default();
-                if let Some(pill) = self.tools.iter_mut().find(|pill| pill.call_id == call_id) {
+                if let Some(pill) = self
+                    .tools
+                    .iter_mut()
+                    .rev()
+                    .find(|pill| pill.call_id == call_id && pill.state == ToolState::Running)
+                {
+                    if pill.name == "update_plan" && !failed {
+                        self.details.set_plan(&event["result"]);
+                    }
                     if pill.name == "spawn_agent" && !failed {
                         self.tasks.label(&event["result"], &pill.purpose);
                     }
@@ -283,6 +299,7 @@ impl CardState {
             }
             "run_failed" => {
                 self.settle_tail();
+                self.details.stopped = matches!(field("code"), Some("aborted" | "cancelled"));
                 let notice = failure_notice(field("code"), field("error").unwrap_or_default());
                 // A cut-off answer may end inside a code fence, which would swallow the notice.
                 if inside_fence(&self.text, self.text.len()) {
@@ -304,6 +321,7 @@ impl CardState {
                 self.tail.clear();
                 if self.card_id.is_some() {
                     self.phase = Phase::Completed;
+                    self.details.stopped = field("type") == Some("run_dropped");
                     self.text = if field("type") == Some("run_merged") {
                         "已合并到当前执行。"
                     } else {
@@ -335,6 +353,8 @@ impl CardState {
 /// The blockquote line a failed run ends with.
 fn failure_notice(code: Option<&str>, error: &str) -> String {
     match code {
+        Some("summary_failed")=>"> 摘要生成失败，原上下文已保留。请稍后重试。".into(),
+        Some("compaction_failed")=>"> 未能完成摘要或保存压缩结果，请稍后再试。".into(),
         Some("input_too_large") => "> 消息超出可用上下文，请拆分发送或改发文件。".to_owned(),
         Some("configuration_too_large" | "dispatch_too_large") => {
             "> 派发内容超限，请管理员检查模型和工具配置。".to_owned()
@@ -482,7 +502,12 @@ pub fn fixed_bytes(state: &CardState) -> usize {
         end: 0,
         continues: true,
     };
-    render(state, &empty, Phase::Streaming).len()
+    let mut last = empty;
+    last.continues = false;
+    render(state, &last, Phase::Streaming)
+        .len()
+        .max(render(state, &last, Phase::Completed).len())
+        + 128
 }
 
 /// Where a page starting at `offset` ends: its text takes at most `budget` bytes once escaped
@@ -557,6 +582,9 @@ pub fn render(state: &CardState, page: &Page, phase: Phase) -> String {
         elements.push(json!({"tag":"markdown","content":progress}));
     }
     if streaming {
+        if let Some(plan) = &state.details.plan {
+            elements.push(json!({"tag":"markdown","content":plan}));
+        }
         if let Some(panel) = state.tasks.panel() {
             elements.push(json!({"tag":"markdown","content":panel}));
         }
@@ -583,7 +611,10 @@ pub fn render(state: &CardState, page: &Page, phase: Phase) -> String {
             "value": {"action": "share_private", "runId": state.run_id}
         }));
     }
-    if streaming {
+    if !streaming && !page.continues && !state.offer_share && !state.details.minimal {
+        elements.push(details::panel(state, phase));
+    }
+    if streaming && !state.details.waiting {
         elements.push(json!({
             "tag": "button",
             "name": "abort_run",
@@ -912,8 +943,41 @@ mod tests {
         );
         let done = render(&c, &page_of(&c.text, 0, 0), c.phase);
         assert!(done.contains("answer"));
-        for s in ["受阻", "子任务", "核对", "abort_run"] {
+        assert!(
+            done.contains("受阻") && done.contains("核对") && done.contains("collapsible_panel")
+        );
+        for s in ["abort_run", "private", "secret"] {
             assert!(!done.contains(s));
+        }
+    }
+
+    #[test]
+    fn final_details_replay_only_public_progress_and_the_latest_main_measurement() {
+        let mut c = CardState::new("test");
+        c.details.model = display_model("internal/example");
+        for (n,e) in [
+            json!({"type":"run_metric","activity":"model","measurement":{"input":900,"window":1000}}),
+            json!({"type":"run_metric","activity":"model","measurement":{"input":100,"cacheRead":100,"cacheWrite":50,"output":50,"window":1000}}),
+            json!({"type":"subagent","progress":{"agentId":"a","state":"usage","measurement":{"input":9000}}}),
+            json!({"type":"tool_call","toolName":"update_plan","toolCallId":"p","args":{"private":"secret"}}),
+            json!({"type":"tool_result","toolCallId":"p","result":json!({"steps":[{"title":"Review","status":"waiting","reason":"Approval"}]}).to_string()}),
+            json!({"type":"tool_call","toolName":"update_plan","toolCallId":"q"}),
+            json!({"type":"tool_result","toolCallId":"q","isError":true,"result":"secret"}),
+            json!({"type":"run_failed","code":"aborted"}),
+        ].into_iter().enumerate(){c.apply(n as u64+1,&e); c.apply(n as u64+1,&e);}
+        let doc = render(&c, &page_of(&c.text, 0, 0), c.phase);
+        for key in [
+            "计划 0/1",
+            "Approval",
+            "example",
+            "300/1.0k (30.0%)",
+            "已停止",
+            r#""expanded":false"#,
+        ] {
+            assert!(doc.contains(key), "{key}");
+        }
+        for key in ["internal", "secret", "update_plan", "abort_run"] {
+            assert!(!doc.contains(key));
         }
     }
 

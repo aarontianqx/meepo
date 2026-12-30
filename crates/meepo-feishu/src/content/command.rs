@@ -3,12 +3,14 @@
 use super::{MentionRef, MessageEvent, find_post_body, mention_refs};
 use serde_json::Value;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     Activate,
     New,
     Stop,
     Info,
+    Mute(bool),
+    Compact(String),
 }
 
 impl MessageEvent {
@@ -80,6 +82,12 @@ pub(crate) fn parse(kind: &str, raw: &str, mentions: &[MentionRef], bot: &str) -
         "/new" => Some(Command::New),
         "/stop" => Some(Command::Stop),
         "/info" => Some(Command::Info),
+        "/mute" => Some(Command::Mute(true)),
+        "/unmute" => Some(Command::Mute(false)),
+        "/compact" => Some(Command::Compact(String::new())),
+        t if t.strip_prefix("/compact")?.starts_with(char::is_whitespace) => {
+            Some(Command::Compact(t[8..].trim().to_owned()))
+        }
         _ => None,
     }
 }
@@ -159,9 +167,19 @@ mod tests {
             ("stop", Command::Stop),
             ("info", Command::Info),
             ("new", Command::New),
+            ("mute", Command::Mute(true)),
+            ("unmute", Command::Mute(false)),
+            ("compact", Command::Compact(String::new())),
+            (
+                "compact  keep decisions",
+                Command::Compact("keep decisions".into()),
+            ),
         ] {
             let raw = json!({"zh_cn":{"content":[[{"tag":"text","text":" /"},{"tag":"text","text":name,"style":["bold"]}]]}});
-            assert_eq!(parse("post", &raw.to_string(), &[], BOT), Some(command));
+            assert_eq!(
+                parse("post", &raw.to_string(), &[], BOT),
+                Some(command.clone())
+            );
             let text = json!({"text":format!(" /{name} ")}).to_string();
             assert_eq!(parse("text", &text, &[], BOT), Some(command));
             for kind in ["interactive", "merge_forward", "file", "post"] {
@@ -171,6 +189,9 @@ mod tests {
         for text in [
             "@TestBot /stop",
             "/new more",
+            "/mute now",
+            "/compactly",
+            "/unmute now",
             "please /info",
             "/activate oc_else",
         ] {

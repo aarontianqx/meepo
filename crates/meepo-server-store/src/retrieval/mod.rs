@@ -228,6 +228,23 @@ pub(crate) fn unverified(db: &Connection, session: &Session, id: &str, turn: &Tu
     Ok(())
 }
 
+/// Passive discussion is searchable only inside the original conversation.
+pub(crate) fn passive(
+    db: &Connection,
+    channel: &str,
+    s: &Session,
+    message: &ChatMessage,
+    now: i64,
+) -> Result<()> {
+    if let Some(a) = inbound(db, channel, s, message, now)? {
+        db.execute(
+            "UPDATE visible_messages SET local_only=1 WHERE source=? AND session=? AND external=?",
+            params![a.source, s.id, message.message_id],
+        )?;
+    }
+    Ok(())
+}
+
 pub(crate) fn inbound(
     db: &Connection,
     channel: &str,

@@ -36,6 +36,8 @@ Both the offer and the answer leave imported group history pending for the next 
 
 Index the verified user's direct text and display label in the transaction accepting the input. Exclude confirmation notices, folded quotes, shared cards and forwarded material, imported history, other bots, file payloads, prompts, notes, forms, reasoning, memory and tool data. For an assistant response require a completed Run and a settled, successfully delivered card containing its final answer summary. Record only that confirmed summary under the original audience. Unconfirmed or failed deliveries contribute nothing. The index is incomplete by design. Never interpret a miss as proof that a conversation did not happen.
 
+Muted participant text is a Session-local projection. Only the originating Session can query it through the recorded `--here` operation. Exclude it from group and Space discovery, titles, counts and snippets. This projection records evidence without creating a grant.
+
 Restrict candidates to open Sessions with current source generations before computing title, latest time, ordering, neighbors or snippets. Closing a Session (including a reset that closes it), unbinding a group or replacing the application removes the corresponding projection and search entries. Rebinding starts a fresh source. A server-side index avoids bulk exports that outlive revocation. No external history import or inference from older transcripts occurs.
 
 ## 4. Tool contract
@@ -63,6 +65,8 @@ Return `{items, coverage, truncated, nextCursor?}`. Each item has `sessionRef`, 
 ### Recorded conversations
 
 `list`, `search TEXT` and `read SESSION_REF` invoke the corresponding Session tools in section 4 with the same grants, references, cursors, page and Run budgets. They accept `--scope`, `--author self`, `--since`, `--until`, `--cursor` and `--limit`. Use `--session REF` to narrow a search, `--anchor HIT_REF` and `--direction` to navigate a read. CLI limits default to 10 for list and read, 5 for search. References are interchangeable with native tools within the same Run.
+
+`read --here --source messages` and `search TEXT --here --source messages` select the current open Session's recorded messages, including text omitted from the prompt. The broker sends `here: true` with the corresponding operation. The Server derives the Session from the leased Run, rechecks the source generation and audience, and keeps the normal cursor and page limits. A DM selects the requester's private audience. Group access stays in the current Session. Reject a supplied reference, scope, list operation, isolated publication or local execution selector. Only a main agent with a conversation grant can use this route. For pagination preserve `--here --source messages` and the original filters.
 
 ### Execution evidence
 

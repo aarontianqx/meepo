@@ -55,7 +55,8 @@ pub const FIND: &str = "find";
 pub const LS: &str = "ls";
 pub const GREP: &str = "grep";
 pub const LOCAL_READ_ONLY: [&str; 6] = ["read_instructions", READ, GREP, FIND, LS, "load_skill"];
-pub const LOCAL: [&str; 14] = [
+pub const LOCAL: [&str; 15] = [
+    "update_plan",
     "read_instructions",
     "load_skill",
     "download_attachment",

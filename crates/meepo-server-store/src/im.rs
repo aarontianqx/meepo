@@ -91,6 +91,86 @@ impl ImStore for SqliteStore {
         .await
     }
 
+    async fn thread_muted(&self, session: &str) -> Result<bool, DomainError> {
+        let id = session.to_owned();
+        self.read(move |db| muted(db, &id)).await
+    }
+
+    async fn set_muted(
+        &self,
+        session: &str,
+        message: &str,
+        muted: bool,
+        now: i64,
+    ) -> Result<bool, DomainError> {
+        let (id, mid) = (session.to_owned(), message.to_owned());
+        self.write(move |db| {
+            let Some(s) = control_session(db, &id, &mid, now)? else {
+                return Ok(false);
+            };
+            if s.kind != SessionKind::Thread {
+                return Err(DomainError::Validation("Only threads can be muted".into()).into());
+            }
+            db.execute("UPDATE sessions SET muted=? WHERE id=?", params![muted, id])?;
+            Ok(true)
+        })
+        .await
+    }
+
+    async fn record_muted(
+        &self,
+        session: &str,
+        m: ChatMessage,
+        now: i64,
+    ) -> Result<(), DomainError> {
+        let id = session.to_owned();
+        self.write(move |db| {
+            let Some(s) = control_session(db, &id, &m.message_id, now)? else {
+                return Ok(());
+            };
+            if !muted(db, &id)? {
+                return Ok(());
+            }
+            let channel = s.channel_id.as_deref().unwrap_or_default();
+            crate::retrieval::passive(db, channel, &s, &m, now)?;
+            let entry =
+                meepo_server_domain::history_message(&meepo_server_domain::HistoryMessage {
+                    message_id: &m.message_id,
+                    role: "user",
+                    author: &m.author_name,
+                    author_open_id: Some(&m.author_id),
+                    content: &m.text,
+                    sent_at: m.sent_at.unwrap_or(now),
+                });
+            insert_history(db, &id, entry, now)?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn queue_compaction(
+        &self,
+        session: &str,
+        message: &str,
+        focus: &str,
+        now: i64,
+    ) -> Result<(), DomainError> {
+        let (id, mid, focus) = (session.to_owned(), message.to_owned(), focus.to_owned());
+        self.write(move |db| {
+            let Some(s) = control_session(db, &id, &mid, now)? else {
+                return Ok(())
+            };
+            // Maintenance must neither consume pending history nor impersonate a user turn.
+            db.execute(
+                "INSERT INTO runs(id,space_id,session_id,prompt,status,manual_compact,created_at,updated_at)
+                VALUES(?,?,?,?,'queued',1,?,?) ON CONFLICT(session_id) WHERE status='queued' AND manual_compact=1
+                DO UPDATE SET prompt=excluded.prompt,updated_at=excluded.updated_at",
+                params![new_id("run"), s.space_id, id, focus, now, now],
+            )?;
+            Ok(())
+        }).await
+    }
+
     async fn confirm_share(
         &self,
         channel: &str,
@@ -452,24 +532,9 @@ impl ImStore for SqliteStore {
             load_session(tx, &session_id)?;
             let mut added = Vec::new();
             for entry in entries {
-                let known: Option<i64> = tx
-                    .query_row(
-                        "SELECT 1 FROM session_events WHERE session_id = ?1 AND external_id = ?2",
-                        params![session_id, entry.external_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                if known.is_some() {
-                    continue;
+                if let Some(event) = insert_history(tx, &session_id, entry, now)? {
+                    added.push(event);
                 }
-                let event =
-                    append_session_event(tx, &session_id, &entry.kind, &entry.payload, None, now)?;
-                tx.execute(
-                    "UPDATE session_events SET external_id = ?3, history_only = 1 \
-                     WHERE session_id = ?1 AND seq = ?2",
-                    params![session_id, int(event.seq), entry.external_id],
-                )?;
-                added.push(event);
             }
             Ok(added)
         })
@@ -502,21 +567,28 @@ impl ImStore for SqliteStore {
         let channel_id = channel_id.to_owned();
         self.read(move |conn| {
             let mut statement = conn.prepare(&format!(
-                "SELECT {RUN_COLUMNS}, EXISTS(SELECT 1 FROM session_events e
+                "SELECT {RUN_COLUMNS},manual_compact,card_model,manual_compact OR EXISTS(SELECT 1 FROM session_events e
                    WHERE e.run_id=runs.id AND e.type='user_message') AS user_initiated
                  FROM runs WHERE session_id IN (SELECT id FROM sessions WHERE channel_id = ?1) \
                    AND delivery='pending' AND (status NOT IN ('queued','dispatched','running') OR NOT EXISTS (SELECT 1 FROM schedule_fires f WHERE f.work_id=runs.id AND f.conditional=1 UNION ALL SELECT 1 FROM process_receipts WHERE wake_id=runs.id)) \
-                 ORDER BY rowid"
+                 ORDER BY manual_compact DESC,rowid"
             ))?;
             let runs = statement
                 .query_map(params![channel_id], |row| {
-                    Ok((run_from_row(row)?, row.get("user_initiated")?))
+                    Ok((
+                        run_from_row(row)?,
+                        row.get("user_initiated")?,
+                        row.get("manual_compact")?,
+                        row.get("card_model")?,
+                    ))
                 })?
-                .collect::<rusqlite::Result<Vec<(Run, bool)>>>()?;
+                .collect::<rusqlite::Result<Vec<(Run, bool, bool, Option<String>)>>>()?;
             runs.into_iter()
-                .map(|(run, user_initiated)| {
+                .map(|(run, user_initiated, manual_compact, card_model)| {
                     let session_id = run.session_id.clone().unwrap_or_default();
                     Ok(LiveRun {
+                        manual_compact,
+                        card_model,
                         user_initiated,
                         offer_share: crate::retrieval::offer(conn, &run.id)?,
                         session: load_session(conn, &session_id)?,
@@ -605,6 +677,15 @@ impl ImStore for SqliteStore {
         }).await
     }
 
+    async fn quoted_plan(&self, session: &str, card: &str) -> Result<Option<String>, DomainError> {
+        let (session, card) = (session.to_owned(), card.to_owned());
+        self.read(move |db| Ok(db.query_row(
+            "SELECT json_extract(c.state,'$.details.plan') FROM run_cards c JOIN runs r ON r.id=c.run_id
+             WHERE r.session_id=?1 AND c.settled=1 AND r.delivery='delivered' AND json_type(c.state,'$.details.plan')='text'
+             AND EXISTS(SELECT 1 FROM json_each(c.state,'$.details.pages') p WHERE p.value=?2)",
+             params![session,card],|r|r.get(0)).optional()?)).await
+    }
+
     async fn load_card(&self, run_id: &str) -> Result<Option<CardRecord>, DomainError> {
         let run_id = run_id.to_owned();
         self.read(move |conn| {
@@ -682,7 +763,69 @@ fn is_processed(conn: &Connection, channel_id: &str, message_id: &str) -> Result
     Ok(found.is_some())
 }
 
-/// Marks the message processed; false when it already was.
+fn insert_history(
+    db: &Connection,
+    session_id: &str,
+    entry: HistoryEntry,
+    now: i64,
+) -> Result<Option<SessionEvent>, StoreError> {
+    let known: Option<i64> = db
+        .query_row(
+            "SELECT 1 FROM session_events WHERE session_id = ?1 AND external_id = ?2",
+            params![session_id, entry.external_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if known.is_some() {
+        return Ok(None);
+    }
+    let event = append_session_event(db, session_id, &entry.kind, &entry.payload, None, now)?;
+    db.execute(
+        "UPDATE session_events SET external_id = ?3, history_only = 1 \
+                     WHERE session_id = ?1 AND seq = ?2",
+        params![session_id, int(event.seq), entry.external_id],
+    )?;
+    Ok(Some(event))
+}
+
+fn muted(db: &Connection, id: &str) -> Result<bool, StoreError> {
+    Ok(db
+        .query_row(
+            "SELECT muted FROM sessions WHERE id=? AND kind='thread' AND closed_at IS NULL",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+fn control_session(
+    db: &Connection,
+    id: &str,
+    mid: &str,
+    now: i64,
+) -> Result<Option<Session>, StoreError> {
+    let s = load_session(db, id)?;
+    let channel = s.channel_id.as_deref().unwrap_or_default();
+    let route = crate::channel::load_channel(db, channel)?;
+    let allowed =
+        if s.kind == SessionKind::Thread || s.thread_id == meepo_server_domain::GROUP_MAIN_SUB_ID {
+            route.bound_chat_ids.contains(&s.chat_id)
+        } else {
+            route.allowed_open_ids.is_empty() || route.allowed_open_ids.contains(&s.thread_id)
+        };
+    if !allowed
+        || s.space_id != route.space_id
+        || s.status == meepo_core::SessionStatus::Closed
+        || !inbox::admissible(db, channel, mid, now)?
+        || !record_processed(db, channel, mid, now)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(s))
+}
+
+/// Returns false if this channel already handled the message.
 fn record_processed(
     conn: &Connection,
     channel_id: &str,

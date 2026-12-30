@@ -42,6 +42,8 @@ Run `pnpm prompt:preview` to inspect the assembled system, message history and t
 - **Recovery**. Restore the exact prefix and delivery state from the same local journal across restarts and idle expiry. On migration or missing local state, rebuild from current sources. Earlier machine rules no longer determine local behavior. Children checkpoint independently. A new Session and each Ticket attempt start fresh.
 - **Privacy**. The model receives local content. The Server receives status and size diagnostics and paired tool results with local additions removed. Dedicated skill and instruction results use a brief placeholder. Automatic additions are excluded from summary input and canonical context notes. Ordinary tools, their arguments, model-generated prose and summaries can still reveal local information.
 
+[Manual compaction](../architecture/worker-data-plane.md#manual-compaction) can refresh these resources even when the history is short. [Plan reminders](../architecture/worker-data-plane.md#execution-plans) travel locally on tool results. They never mutate the frozen prefix or create an extra turn.
+
 ## 3. Turn and Ticket Input Framing
 
 ### Session Turn Envelopes

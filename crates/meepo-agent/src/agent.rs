@@ -65,9 +65,15 @@ pub enum AgentEvent {
     Compacted {
         note: Message,
         kept: usize,
+        window: u64,
         before: u64,
         after: u64,
         degraded: bool,
+    },
+    ContextMeasured {
+        before: u64,
+        after: u64,
+        window: u64,
     },
     SummaryRequest {
         usage: Usage,
@@ -121,6 +127,7 @@ pub struct AgentSettings {
 
 /// One session's agent: its conversation, journal, tools and model.
 pub struct Agent {
+    plan: crate::plan::Progress,
     context: Option<Arc<dyn crate::ContextProvider>>,
     model: Arc<dyn ModelClient>,
     tools: HashMap<String, Arc<dyn Tool>>,
@@ -213,6 +220,7 @@ impl Agent {
         let mut tool_specs: Vec<ToolSpec> = tools.values().map(|tool| tool.spec()).collect();
         tool_specs.sort_by(|a, b| a.name.cmp(&b.name));
         let mut agent = Agent {
+            plan: Default::default(),
             context: None,
             model,
             tools,
@@ -287,6 +295,7 @@ impl Agent {
         cancel: CancellationToken,
         mut sink: impl EventSink,
     ) -> Outcome {
+        self.plan = Default::default();
         self.pinned.clear();
         self.stagnant = 0;
         self.last_step = None;
@@ -524,9 +533,12 @@ impl Agent {
             count == 3
         };
         let count = calls.len();
-        for (i, ((id, _, _), mut output)) in calls.into_iter().zip(outputs).enumerate() {
+        for (i, ((id, name, _), mut output)) in calls.into_iter().zip(outputs).enumerate() {
             if !output.images.is_empty() {
                 pictures.push((id.clone(), output.images));
+            }
+            if name == "update_plan" && !output.is_error {
+                self.plan.replace(&output.text, self.messages.len());
             }
             let local = output
                 .public_bytes
@@ -540,6 +552,9 @@ impl Agent {
                 message.local(local, None);
             }
             if i + 1 == count {
+                if self.plan.reminder() {
+                    message.local(crate::plan::REMINDER.into(), None);
+                }
                 self.refresh(crate::Boundary::Step, &mut message).await;
             }
             self.record(message.clone())?;

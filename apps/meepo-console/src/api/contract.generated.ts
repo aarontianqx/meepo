@@ -2,7 +2,8 @@
 /**
  * Incremental accounting stays on the Run even if the caller stops it.
  */
-export type Activity = 'model' | 'summary' | 'summary_request' | 'rebuild' | 'retry' | 'repeating';
+export type Activity =
+  ('model' | 'summary' | 'summary_request' | 'rebuild' | 'retry' | 'repeating') | 'context';
 export type BusyPolicy = 'wait' | 'if_idle' | 'coalesce';
 export type ChannelKind = 'feishu';
 /**

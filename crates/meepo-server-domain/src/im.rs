@@ -163,6 +163,24 @@ impl ImService {
         ImService { store, link, clock }
     }
 
+    pub async fn compact(
+        &self,
+        session: &str,
+        message: &str,
+        focus: &str,
+    ) -> Result<(), DomainError> {
+        if focus.len() > 4096 {
+            return Err(DomainError::PayloadTooLarge(
+                "Summary focus too long".into(),
+            ));
+        }
+        self.store
+            .queue_compaction(session, message, focus, self.clock.now_ms())
+            .await?;
+        self.link.wake();
+        Ok(())
+    }
+
     /// Queues the message as a turn of the session and wakes the dispatch loop.
     pub async fn post(
         &self,

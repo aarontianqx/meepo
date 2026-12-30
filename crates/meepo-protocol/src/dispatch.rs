@@ -18,6 +18,7 @@ use crate::tool::ServerToolSpec;
 pub enum DispatchSource {
     UserMessage { message_id: String },
     System,
+    Compact,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

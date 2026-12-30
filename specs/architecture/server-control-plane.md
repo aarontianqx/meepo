@@ -45,7 +45,7 @@ A global pause clears prior idle confirmation. A subsequent heartbeat must repor
   - **Main sessions** (`private`, `group-main`, console sessions) go strictly to `space.boundWorkerId` (while the space has none, to any enrolled worker).
   - **Thread sessions** go to the first enrolled worker that satisfies `space.requiredTags` and claims their first turn; the worker that starts that run becomes the session's worker for life.
   - **Tickets** go to the first enrolled worker that satisfies `space.requiredTags ∪ ticket.requiredTags` and has a free slot, oldest `pendingSince` first. A ticket whose space has no usable model stays `pending` and keeps its 24-hour window.
-  - **Priority**: queued session turns are claimed before tickets, so tickets only take the slots left over. A session has at most one held run; the next queued turn of a session waits until it ends.
+  - **Priority**: queued session turns are claimed before tickets, so tickets only take the slots left over. A session has at most one held run; the next queued turn of a session waits until it ends. A queued manual compaction takes precedence within that Session. It forms a barrier for both batching and live input. If an unstarted dispatch is lost while a newer compaction waits, cancel the older request.
 - **Queueing and coalescing**: The server combines [queued session turns](../features/interactive-session.md) after the claim once the complete frame is known, including when a worker reconnects.
 - **Per-item fault isolation**: A claim that cannot resolve a model fails that run with `no_model_configured`, and one whose key cannot be decrypted with `credentials_unreadable`; neither stalls the other runs or spaces. Periodic sweeps isolate errors per session/ticket/schedule in the same way.
 

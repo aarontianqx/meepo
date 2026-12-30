@@ -158,6 +158,8 @@ _Rationale: Credentials change with the upstream service and models change with 
 | `createdAt`       | `integer`                        | Creation timestamp.                                                                                           |
 | `lastActiveAt`    | `integer`                        | Last turn or binding activity timestamp.                                                                      |
 
+The Server stores `muted` (boolean, default false) for each group thread. It governs [participation](../features/interactive-session.md#thread-participation-and-compaction) independently of Run status. Muted discussion has a Session-local visibility marker on recorded messages.
+
 ### SessionEvent & CompactionCache
 
 - **SessionEvent** (`primary key (sessionId, seq)`):
@@ -242,6 +244,8 @@ At most one question per session is `open`: opening a question supersedes the pr
 - **ScheduleFire** records `scheduleId`, `scheduledAt`, `firedAt`, `coalescedCount`, `conditional`, `outcome` (`queued`, `created`, `coalesced` or `skipped_busy`) and `workId?` for the emitted Run or Ticket. See [scheduling rules](../features/triggers-and-scheduling.md).
 
 ### Run & RunEvent
+
+A Session Run can carry a manual compaction flag and a focus in its prompt. At most one such Run per Session may be queued. The Server records the selected model name at claim for [reply details](../features/interactive-session.md#execution-details). A durable card projection includes its page entity IDs, last folded sequence, current public plan, aggregate activities, token measurements and fallback mode. Keep plan history in successful tool results. No independent task lifecycle is attached to a plan.
 
 - **Run**:
   - `id`, `work` (`{ kind: 'ticket', ticketId }` | `{ kind: 'turn', turnRef: { sessionId, sourceId } }`), `attempt` (`1` for turns, `1..3` for tickets), `workerId?`.

@@ -282,29 +282,33 @@ pub(crate) fn history_context(
 ) -> Result<PendingContext, StoreError> {
     let mut statement = conn.prepare(
         "SELECT seq, type, payload, created_at FROM session_events \
-         WHERE session_id = ?1 AND history_only = 1 AND delivered_run_id IS ?2 ORDER BY seq",
+         WHERE session_id = ?1 AND history_only = 1 AND delivered_run_id IS ?2 ORDER BY seq DESC LIMIT ?3",
     )?;
-    let rows = statement
-        .query_map(params![session_id, delivered_to], |row| {
-            let payload: String = row.get(2)?;
-            Ok((
-                uint(row.get(0)?),
-                StoredHistory {
-                    kind: row.get(1)?,
-                    payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
-                    recorded_at: row.get(3)?,
-                },
-            ))
-        })?
+    let mut rows = statement
+        .query_map(
+            params![
+                session_id,
+                delivered_to,
+                meepo_server_domain::PENDING_CONTEXT_MESSAGES as i64 + 1
+            ],
+            |row| {
+                let payload: String = row.get(2)?;
+                Ok((
+                    uint(row.get(0)?),
+                    StoredHistory {
+                        kind: row.get(1)?,
+                        payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
+                        recorded_at: row.get(3)?,
+                    },
+                ))
+            },
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.reverse();
     let through_seq = rows.last().map_or(0, |(seq, _)| *seq);
     let entries: Vec<StoredHistory> = rows.into_iter().map(|(_, entry)| entry).collect();
     Ok(PendingContext {
-        text: if entries.is_empty() {
-            String::new()
-        } else {
-            render_context(&entries, timezone)
-        },
+        text: render_context(&entries, timezone),
         through_seq,
     })
 }

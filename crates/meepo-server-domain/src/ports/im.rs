@@ -79,6 +79,8 @@ pub struct ChatMessage {
 /// A run the card streamer should follow, with the session it belongs to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveRun {
+    pub manual_compact: bool,
+    pub card_model: Option<String>,
     pub user_initiated: bool,
     pub offer_share: bool,
     pub run: Run,
@@ -147,6 +149,27 @@ pub trait ImStore: Send + Sync {
         now: i64,
     ) -> Result<bool, DomainError>;
 
+    async fn thread_muted(&self, session: &str) -> Result<bool, DomainError>;
+    async fn set_muted(
+        &self,
+        session: &str,
+        message: &str,
+        muted: bool,
+        now: i64,
+    ) -> Result<bool, DomainError>;
+    async fn record_muted(
+        &self,
+        session: &str,
+        message: ChatMessage,
+        now: i64,
+    ) -> Result<(), DomainError>;
+    async fn queue_compaction(
+        &self,
+        session: &str,
+        message: &str,
+        focus: &str,
+        now: i64,
+    ) -> Result<(), DomainError>;
     async fn confirm_share(
         &self,
         channel: &str,
@@ -266,6 +289,7 @@ pub trait ImStore: Send + Sync {
         now: i64,
     ) -> Result<Vec<ShareCardUpdate>, DomainError>;
 
+    async fn quoted_plan(&self, session: &str, card: &str) -> Result<Option<String>, DomainError>;
     async fn load_card(&self, run_id: &str) -> Result<Option<CardRecord>, DomainError>;
     async fn save_card(&self, record: CardRecord, now: i64) -> Result<(), DomainError>;
 }

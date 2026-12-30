@@ -417,6 +417,9 @@ impl Runtime {
 
 #[async_trait]
 impl ContextProvider for Runtime {
+    fn stored_system<'a>(&self, state: &'a Value) -> Option<&'a str> {
+        state["system"].as_str()
+    }
     fn restore(&self, state: &Value) {
         if let Some(report) = self
             .staged

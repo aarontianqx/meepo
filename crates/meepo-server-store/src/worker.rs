@@ -52,6 +52,14 @@ fn turn_brief(
         Some(message_id) => DispatchSource::UserMessage {
             message_id: message_id.to_owned(),
         },
+        None if conn.query_row(
+            "SELECT manual_compact FROM runs WHERE id=?",
+            [run_id],
+            |row| row.get::<_, bool>(0),
+        )? =>
+        {
+            DispatchSource::Compact
+        }
         None => DispatchSource::System,
     };
     let mut attachments: Vec<Attachment> = attachments_of(&payload);
@@ -750,12 +758,16 @@ impl WorkerStore for SqliteStore {
             let after = summary
                 .as_ref()
                 .map_or(after_seq, |kept| kept.covers_through_seq.max(after_seq));
-            // `delivered_run_id` marks the imported entries the dispatch already carried in the
-            // prompt.
+            // A maintenance Run can overtake input. Rebuilding its journal must
+            // not import pending history or prompts still waiting for dispatch.
             let mut statement = conn.prepare(
                 "SELECT seq, type, payload, created_at, run_id FROM session_events \
                  WHERE session_id = ?1 AND seq > ?2 AND seq < ?3 \
                    AND (delivered_run_id IS NULL OR delivered_run_id <> ?4) \
+                   AND (NOT (SELECT manual_compact FROM runs WHERE id=?4) OR ( \
+                       (history_only=0 OR delivered_run_id IS NOT NULL) AND NOT EXISTS( \
+                           SELECT 1 FROM runs r WHERE r.id=coalesce(session_events.run_id,delivered_run_id) AND r.status='queued' \
+                       ))) \
                  ORDER BY seq LIMIT ?5",
             )?;
             let rows = statement.query_map(
@@ -911,7 +923,7 @@ impl WorkerStore for SqliteStore {
                    AND r.space_id IN (SELECT e.space_id FROM dispatch_spaces e WHERE e.worker_id = ?1 \
                          AND (e.expires_at IS NULL OR e.expires_at > ?2)) \
                    AND NOT EXISTS (SELECT 1 FROM runs h WHERE h.session_id = r.session_id AND h.status IN ('dispatched','running')) \
-                   AND r.rowid = (SELECT MIN(q.rowid) FROM runs q WHERE q.session_id = r.session_id AND q.status = 'queued') \
+                   AND r.rowid = (SELECT q.rowid FROM runs q WHERE q.session_id = r.session_id AND q.status = 'queued' ORDER BY q.manual_compact DESC,q.rowid LIMIT 1) \
                  ORDER BY r.rowid",
             )?;
             let candidates = statement
@@ -966,8 +978,8 @@ impl WorkerStore for SqliteStore {
 
                 tx.execute(
                     "UPDATE runs SET status = 'dispatched', worker_id = ?2, dispatch_epoch = dispatch_epoch + 1, \
-                     lease_expires_at = ?3, updated_at = ?4 WHERE id = ?1",
-                    params![run.id, worker_id, now + lease_ms, now],
+                     lease_expires_at = ?3, updated_at = ?4, card_model=?5 WHERE id = ?1",
+                    params![run.id, worker_id, now + lease_ms, now,model.model],
                 )?;
                 let (retrieval, private_share) = crate::retrieval::access(tx, &run.id)?;
                 claimed.push(ClaimedRun {
@@ -1090,6 +1102,24 @@ pub(crate) fn release_unstarted(
             run,
             "worker_lost",
             "the dispatch never reached a running worker",
+            now,
+        )?;
+        return Ok(ExpiredOutcome::Failed);
+    }
+    // A newer request may have arrived while the lost dispatch was in flight.
+    let superseded:bool=tx.query_row(
+        "SELECT manual_compact AND EXISTS(
+            SELECT 1 FROM runs q WHERE q.session_id=r.session_id AND q.manual_compact AND q.status='queued'
+         ) FROM runs r WHERE id=?",
+        [&run.id],
+        |row|row.get(0),
+    )?;
+    if superseded {
+        fail_held_run(
+            tx,
+            run,
+            "cancelled",
+            "Superseded by a newer compaction request",
             now,
         )?;
         return Ok(ExpiredOutcome::Failed);

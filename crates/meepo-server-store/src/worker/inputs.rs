@@ -42,7 +42,7 @@ fn paused(db: &Connection, run: &Run) -> Result<bool, StoreError> {
 }
 
 fn pending(db: &Connection) -> Result<rusqlite::Statement<'_>, StoreError> {
-    Ok(db.prepare("SELECT id FROM runs WHERE session_id=?1 AND status='queued' ORDER BY rowid")?)
+    Ok(db.prepare("SELECT id FROM runs WHERE session_id=?1 AND status='queued' ORDER BY manual_compact DESC,rowid")?)
 }
 
 /// Rebuild from attributed events, never by editing text supplied by the user.

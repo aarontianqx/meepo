@@ -293,3 +293,25 @@ fn history_never_finds_its_own_search_command_or_returned_page() {
         .unwrap();
     assert_eq!(read(&file, "search absent --here")["items"], json!([]));
 }
+
+#[test]
+fn recorded_here_has_a_single_implicit_session() {
+    for query in [
+        "read --here --source messages",
+        "search word --source messages --here --cursor ref",
+    ] {
+        let Request::Recorded { args, .. } = parse(query).unwrap() else {
+            panic!()
+        };
+        assert_eq!(args["here"], true);
+    }
+    for query in [
+        "read --source messages",
+        "read --here --source messages --scope space",
+        "list --here --source messages",
+        "read --here --source messages --detail full",
+        "read --here --source messages --agent child",
+    ] {
+        assert!(parse(query).is_err());
+    }
+}

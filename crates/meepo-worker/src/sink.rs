@@ -152,6 +152,19 @@ pub(crate) fn canonical(event: AgentEvent) -> Vec<CanonicalEvent> {
             }
             vec![event]
         }
+        AgentEvent::ContextMeasured {
+            before,
+            after,
+            window,
+        } => {
+            let mut event = metric(Activity::Context, Usage::default(), 0);
+            if let CanonicalEvent::RunMetric { measurement, .. } = &mut event {
+                measurement.estimated = Some(before);
+                measurement.after = Some(after);
+                measurement.window = Some(window);
+            }
+            vec![event]
+        }
         AgentEvent::SummaryRequest { usage, degraded } => {
             let mut event = metric(Activity::SummaryRequest, usage, 0);
             if let CanonicalEvent::RunMetric { measurement, .. } = &mut event {
@@ -161,6 +174,7 @@ pub(crate) fn canonical(event: AgentEvent) -> Vec<CanonicalEvent> {
         }
         AgentEvent::Compacted {
             note,
+            window,
             before,
             after,
             degraded,
@@ -170,6 +184,7 @@ pub(crate) fn canonical(event: AgentEvent) -> Vec<CanonicalEvent> {
             if let CanonicalEvent::RunMetric { measurement, .. } = &mut event {
                 measurement.estimated = Some(before);
                 measurement.after = Some(after);
+                measurement.window = Some(window);
                 measurement.degraded = degraded;
             }
             vec![

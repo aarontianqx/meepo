@@ -290,6 +290,61 @@ mod group_chat {
     }
 
     #[tokio::test]
+    async fn mute_and_short_compaction_preserve_background_without_extra_model_requests() {
+        let (stack, feishu, space, _) = channel_stack(&["oc_group"]).await;
+        let models = ScriptedModels::new(vec![
+            reply(vec![text("first")]),
+            reply(vec![text("resumed")]),
+        ]);
+        let worker = TestWorker::start(
+            format!("ws://{}", stack.addr()),
+            &space.token,
+            models.provider(),
+        );
+        worker.connected().await;
+        feishu
+            .say(&Say::mention("om_g1", "oc_group", "start"))
+            .await;
+        eventually("initial card", || async {
+            feishu.cards().values().any(|card| card.streaming_off)
+        })
+        .await;
+        for (id, body) in [
+            ("om_g2", "/mute"),
+            ("om_g3", "passive evidence"),
+            ("om_g4", "/compact keep decisions"),
+        ] {
+            let mut m = Say::mention(id, "oc_group", body);
+            m.mention_bot = false;
+            m.thread_id = Some("omt_om_g1");
+            feishu.say(&m).await;
+        }
+        eventually("short history notice", || async {
+            feishu
+                .cards()
+                .values()
+                .any(|c| c.streaming_off && c.text().contains("没有需要压缩"))
+        })
+        .await;
+        assert_eq!(models.seen.lock().unwrap().len(), 1);
+        let mut ask = Say::mention("om_g5", "oc_group", "current question");
+        ask.thread_id = Some("omt_om_g1");
+        feishu.say(&ask).await;
+        eventually("explicit wake", || async {
+            feishu
+                .cards()
+                .values()
+                .any(|c| c.streaming_off && c.text().contains("resumed"))
+        })
+        .await;
+        let request = format!("{:?}", models.seen.lock().unwrap()[1].last());
+        assert_eq!(request.matches("passive evidence").count(), 1);
+        assert!(request.contains("current question"));
+        assert!(!request.contains("keep decisions"));
+        worker.stop().await;
+    }
+
+    #[tokio::test]
     async fn a_follow_up_in_the_thread_needs_no_mention() {
         let (stack, feishu, space, _) = channel_stack(&["oc_group"]).await;
         let models = ScriptedModels::new(vec![

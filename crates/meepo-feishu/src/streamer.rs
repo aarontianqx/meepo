@@ -193,14 +193,16 @@ impl Streamer {
         let alive: std::collections::HashSet<_> =
             live.iter().map(|item| item.run.id.clone()).collect();
         tracked.retain(|run_id, entry| entry.busy || alive.contains(run_id));
-        // Later queue entries may merge into the current turn. Only the head
-        // owns a status card and can stop this window.
+        // Ordinary inputs can merge. A queued compaction has its own card
+        // immediately, but only the head can stop the window.
         let mut occupied: HashSet<_> = live
             .iter()
             .filter(|r| r.run.status.is_held())
             .map(|r| r.session.id.clone())
             .collect();
         for LiveRun {
+            manual_compact,
+            card_model,
             user_initiated,
             run,
             session,
@@ -236,6 +238,16 @@ impl Streamer {
             entry.deadline = run.completed_at.map(|at| at.saturating_add(DELIVERY_MS));
             entry.worker = run.worker_id;
             entry.card.offer_share = offer_share;
+            entry.card.details.manual = manual_compact;
+            if entry.card.details.waiting == head {
+                entry.card.details.waiting = !head;
+                entry.card.dirty |= entry.card.replied;
+            }
+            entry.card.details.model = card_model.as_deref().and_then(crate::card::display_model);
+            let end = run.completed_at.unwrap_or_else(|| self.clock.now_ms());
+            let start = run.started_at.unwrap_or(end);
+            entry.card.details.elapsed = end.saturating_sub(start).max(0) as u64 / 1000;
+            entry.card.details.queued = start.saturating_sub(run.created_at).max(0) as u64 / 1000;
             entry.session = session;
             if run.acked_seq > entry.card.last_seq {
                 for stored in self
@@ -246,7 +258,8 @@ impl Streamer {
                     entry.card.apply(stored.seq, &stored.event);
                 }
             }
-            if run.status == RunStatus::Dropped
+            if !manual_compact
+                && run.status == RunStatus::Dropped
                 && entry.card.phase == Phase::Silent
                 && entry.session.prewarm_card_id.is_some()
                 && user_initiated
@@ -257,10 +270,10 @@ impl Streamer {
             }
             let elapsed = self.clock.now_ms().saturating_sub(run.created_at);
             if user_initiated
-                && head
+                && (head || manual_compact)
                 && (run.status.is_held()
                     || (run.status == RunStatus::Queued
-                        && (elapsed >= 2000 || entry.card.card_id.is_some())))
+                        && (manual_compact || elapsed >= 2000 || entry.card.card_id.is_some())))
             {
                 entry.card.update_progress(run.status, elapsed);
             }
@@ -327,7 +340,11 @@ impl Streamer {
         if card.phase == Phase::Silent || (card.is_blank() && !settles_visible) {
             return self.finish(channel_id, card, ending).await;
         }
-        if card.card_id.is_none() && card.part == 0 && session.prewarm_card_id.is_some() {
+        if !card.details.manual
+            && card.card_id.is_none()
+            && card.part == 0
+            && session.prewarm_card_id.is_some()
+        {
             // The thread-spawning card is the first reply: stream into it instead.
             if let Some(prewarm) = self.store.claim_prewarm_card(&session.id).await? {
                 card.card_id = Some(prewarm);
@@ -364,6 +381,9 @@ impl Streamer {
                     id
                 }
             };
+            if card.details.pages.last() != Some(&card_id) {
+                card.details.pages.push(card_id.clone());
+            }
             if !card.replied {
                 self.send_card(channel_id, card, session, anchor, &card_id)
                     .await?;
@@ -415,6 +435,18 @@ impl Streamer {
         card: &mut CardState,
         outcome: &Result<T, ApiError>,
     ) -> Result<bool, FlushError> {
+        if card.phase != Phase::Streaming
+            && !card.details.minimal
+            && !card.offer_share
+            && outcome.as_ref().err().is_some_and(|e| {
+                matches!(e.code(), Some(200_000..=200_999))
+                    && (card.plain_code || e.code() != Some(CARD_TOO_COMPLEX))
+            })
+        {
+            card.details.minimal = true;
+            self.persist(channel_id, card, false).await?;
+            return Ok(true);
+        }
         let refused = outcome
             .as_ref()
             .err()
