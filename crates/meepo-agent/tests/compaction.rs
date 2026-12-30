@@ -428,6 +428,87 @@ mod carry_over {
 }
 
 #[tokio::test]
+async fn a_large_live_input_does_not_rewrite_the_same_summary_after_each_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let (mut journal, _) = Journal::open(&path).unwrap();
+    journal
+        .append_message(&Message::user_text(&"a".repeat(5000)))
+        .unwrap();
+    drop(journal);
+    let mut script = vec![vec![(0, assistant(vec![text("keep this decision")]))]];
+    for id in ["one", "two", "three"] {
+        script.push(vec![(
+            0,
+            assistant(vec![call(id, "echo", json!({"v":"ok"}))]),
+        )]);
+    }
+    script.push(vec![(0, assistant(vec![text("done")]))]);
+    let model = Scripted::new(script);
+    let (mut agent, _) = Agent::resume(
+        model.clone(),
+        tools(no_cancellations()),
+        &path,
+        8192,
+        settings(),
+    )
+    .unwrap();
+    // The pinned prompt alone exceeds the soft limit of 80% of 8192 tokens.
+    let goal = "x".repeat(26600);
+    let mut summaries = 0;
+    let outcome = agent
+        .run_turn(&goal, CancellationToken::new(), |e| {
+            if matches!(e, AgentEvent::SummaryRequest { .. }) {
+                summaries += 1;
+            }
+        })
+        .await;
+    assert_eq!(summaries, 1);
+    assert_eq!(outcome, Outcome::Completed);
+    assert_eq!(agent.final_answer(), Some("done"));
+    assert_eq!(model.requests.lock().unwrap().len(), 5);
+    assert_eq!(agent.messages(), Journal::open(&path).unwrap().1);
+}
+
+#[tokio::test]
+async fn tight_reply_budget_can_reclaim_a_recent_tool_group_without_losing_the_goal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    // The tool pair fits in the normal 20% tail, but leaves no room for a reply.
+    let model = Scripted::new(vec![
+        vec![(
+            0,
+            assistant(vec![call("large", "echo", json!({"v":"z".repeat(2600)}))]),
+        )],
+        vec![(0, assistant(vec![text("echo succeeded")]))],
+        vec![(0, assistant(vec![text("verified")]))],
+    ]);
+    let (mut agent, _) = Agent::resume(
+        model.clone(),
+        tools(no_cancellations()),
+        &path,
+        8192,
+        settings(),
+    )
+    .unwrap();
+    let goal = "x".repeat(26600);
+    let outcome = agent
+        .run_turn(&goal, CancellationToken::new(), |_| {})
+        .await;
+    assert_eq!(outcome, Outcome::Completed);
+    assert_eq!(agent.final_answer(), Some("verified"));
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    let summary = meepo_agent::conversation_text(&requests[1].messages);
+    assert!(summary.contains("[Assistant tool calls]: echo("));
+    assert!(summary.contains("[Tool result]: echo:"));
+    assert!(!summary.contains(&goal));
+    assert_eq!(requests[2].messages.len(), 2);
+    assert_eq!(requests[2].messages[1], Message::user_text(&goal));
+    assert_eq!(agent.messages(), Journal::open(&path).unwrap().1);
+}
+
+#[tokio::test]
 async fn one_long_turn_preserves_pinned_goal_and_final_answer() {
     let dir = tempfile::tempdir().unwrap();
     let mut script = vec![];

@@ -38,6 +38,12 @@ enum Summary {
     Cancelled,
 }
 
+enum Trigger {
+    Automatic,
+    Overflow,
+    Manual,
+}
+
 fn count(messages: &[Message]) -> u64 {
     messages.iter().map(|m| m.approx_tokens() + 4).sum()
 }
@@ -156,15 +162,27 @@ impl Agent {
             if rigid + safety + floor > w {
                 return Err(exhausted(rigid, w));
             }
-            self.compact(cancel, sink, before, force, None).await?;
-            input = self.estimate();
-            self.stagnant = if input >= before {
-                self.stagnant + 1
+            let trigger = if force {
+                Trigger::Overflow
             } else {
-                0
+                Trigger::Automatic
             };
-            if self.stagnant >= 2 || (force && input >= before) {
-                return Err(exhausted(input, w));
+            let mut ranges = self.summary_ranges(trigger);
+            if ranges.is_empty() && (force || input + safety + floor > w) {
+                // With no room for a reply, even recent tool groups can be needed.
+                ranges = groups(&self.messages);
+            }
+            if !ranges.is_empty() {
+                self.compact(cancel, sink, before, ranges, None).await?;
+                input = self.estimate();
+                self.stagnant = if input >= before {
+                    self.stagnant + 1
+                } else {
+                    0
+                };
+                if self.stagnant >= 2 || (force && input >= before) {
+                    return Err(exhausted(input, w));
+                }
             }
         }
         let available = w.saturating_sub(input + safety);
@@ -199,8 +217,9 @@ impl Agent {
             self.settings.system = system.to_owned();
         }
         let before = self.estimate();
+        let ranges = self.summary_ranges(Trigger::Manual);
         let compressed = self
-            .compact(cancel, &mut sink, before, false, Some(focus))
+            .compact(cancel, &mut sink, before, ranges, Some(focus))
             .await?;
         if !compressed {
             sink.emit(AgentEvent::ContextMeasured {
@@ -213,43 +232,54 @@ impl Agent {
         Ok(compressed)
     }
 
+    fn summary_ranges(&self, trigger: Trigger) -> Vec<std::ops::Range<usize>> {
+        let mut ranges = groups(&self.messages);
+        let (percent, max_groups) = match trigger {
+            Trigger::Automatic => (KEEP_PERCENT, ranges.len().saturating_sub(1)),
+            Trigger::Overflow => (5, ranges.len().saturating_sub(1)),
+            Trigger::Manual => (KEEP_PERCENT, 4),
+        };
+        let mut tail = self.effective_window * percent / 100;
+        let mut keep = 0;
+        for range in ranges.iter().rev().take(max_groups) {
+            let cost = count(&self.messages[range.clone()]);
+            if cost > tail {
+                break;
+            }
+            tail -= cost;
+            keep += 1;
+        }
+        ranges.truncate(ranges.len() - keep);
+        // A large live input can keep us above the soft threshold for many steps.
+        // Rewriting just the previous handoff loses detail without freeing the input.
+        let has_note = matches!(self.messages.first(), Some(Message::User { parts })
+            if matches!(parts.first(), Some(Part::Text { text }) if text.starts_with("<system_note>")));
+        if ranges
+            .iter()
+            .all(|r| self.pinned.contains(&r.start) || (r.start == 0 && has_note))
+        {
+            ranges.clear();
+        }
+        ranges
+    }
+
     async fn compact(
         &mut self,
         cancel: &CancellationToken,
         sink: &mut impl EventSink,
         before: u64,
-        force: bool,
+        ranges: Vec<std::ops::Range<usize>>,
         focus: Option<&str>,
     ) -> Result<bool, Outcome> {
         let w = self.effective_window;
-        let ranges = groups(&self.messages);
-        let mut tail = w * if force { 5 } else { KEEP_PERCENT } / 100;
-        let mut cut = self.messages.len();
-        for (i, range) in ranges.iter().rev().enumerate() {
-            if focus.is_some() && i >= 4 {
-                break;
-            }
-            let cost = count(&self.messages[range.clone()]);
-            if cost > tail || (range.start == 0 && focus.is_none()) {
-                break;
-            }
-            tail -= cost;
-            cut = range.start;
-        }
-        // A lone previous summary cannot profit from another summary.
-        if focus.is_some()
-            && cut == 1
-            && matches!(&self.messages[0],Message::User{parts} if matches!(parts.first(),Some(Part::Text{text}) if text.starts_with("<system_note>")))
-        {
-            cut = 0;
-        }
+        let mut cut = ranges.last().map_or(0, |r| r.end);
         // Keep explicitly pinned inputs out of the summarizer even on repeated compactions.
         let mut pins = Vec::new();
         let mut chunks = Vec::new();
         let mut chunk = String::new();
         let limit = (w as usize * 5 / 2).max(1);
         let mut degraded = self.journal.degraded;
-        for range in ranges.into_iter().take_while(|r| r.end <= cut) {
+        for range in ranges {
             if self.pinned.contains(&range.start) {
                 pins.push(self.messages[range.start].clone());
                 continue;
