@@ -74,6 +74,7 @@ pub struct Scope {
 pub struct Manager {
     pub recheck: tokio::sync::Notify,
     limits: Limits,
+    commands: Mutex<BTreeMap<String, std::sync::Weak<Job>>>,
     entries: Mutex<BTreeMap<String, Arc<Job>>>,
     tasks: tokio_util::task::TaskTracker,
     shutdown: CancellationToken,
@@ -81,6 +82,7 @@ pub struct Manager {
 struct Job {
     data: Mutex<Data>,
     stop: CancellationToken,
+    grants: Mutex<Vec<String>>,
     done: CancellationToken,
 }
 struct Data {
@@ -141,6 +143,7 @@ impl Manager {
         Arc::new(Self {
             recheck: Default::default(),
             limits,
+            commands: Mutex::default(),
             entries: Mutex::default(),
             tasks: tokio_util::task::TaskTracker::new(),
             shutdown: CancellationToken::new(),
@@ -303,3 +306,48 @@ impl Scope {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests;
+
+impl Manager {
+    /// Commands may become background jobs after their original shell budget.
+    /// Track authorization from launch rather than waiting for promotion.
+    pub fn attach_grant(&self, id: &str, run: &str, grant: &str) -> bool {
+        let Some(job) = self
+            .commands
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .and_then(std::sync::Weak::upgrade)
+        else {
+            return false;
+        };
+        if job.lock().meta.run_id != run || job.stop.is_cancelled() {
+            return false;
+        }
+        let mut grants = job.grants.lock().unwrap_or_else(PoisonError::into_inner);
+        if !grants.iter().any(|g| g == grant) {
+            grants.push(grant.to_owned())
+        }
+        true
+    }
+    pub fn reconcile_grants(&self, revoked: &[String]) -> Vec<String> {
+        let mut live = std::collections::BTreeSet::new();
+        for job in self
+            .commands
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter_map(std::sync::Weak::upgrade)
+        {
+            if job.done.is_cancelled() {
+                continue;
+            }
+            let grants = job.grants.lock().unwrap_or_else(PoisonError::into_inner);
+            if grants.iter().any(|g| revoked.contains(g)) {
+                job.stop()
+            } else {
+                live.extend(grants.iter().cloned())
+            }
+        }
+        live.into_iter().collect()
+    }
+}

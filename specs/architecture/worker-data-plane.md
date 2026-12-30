@@ -87,7 +87,7 @@ Each Worker runs a single in-process broker across Turns, Ticket attempts, child
 
 After stripping inherited Worker configuration, prepend the absolute command directory to the task shell's `PATH` and supply `MEEPO_CLI_SOCKET` plus a random `MEEPO_CLI_CONTEXT` for this execution. The broker keeps the mapping to the Run, epoch and execution role in memory. Each child receives a separate identity. Never put enrollment credentials or model keys in that environment. A command running under the Worker account shares the host trust boundary. Treat its environment as private.
 
-The client sends only the context and arguments for [history reads](../features/session-retrieval.md#5-history-cli). Cap connections at 128 per Worker and concurrent queries at four per execution. Limit input to 8 KiB and allow 3 seconds for input, 20 for a query and 2 for output. The existing Worker connection carries Server requests. Revoke access and interrupt pending queries on execution end, cancellation or fencing. A background process retaining an old environment gains no access to later turns, including after restart. There is no standalone identity or login fallback.
+The client sends the execution handle and arguments for [history reads](../features/session-retrieval.md#5-history-cli) or a managed launch. A managed shell also supplies its process ID for grant tracking. Cap connections at 128 per Worker and concurrent queries at four per execution. Limit input to 8 KiB and allow 3 seconds for input, 20 for a query and 2 for output. The existing Worker connection carries Server requests. Revoke access and interrupt pending queries on execution end, cancellation or fencing. A background process retaining an old environment gains no access to later turns, including after restart. There is no standalone identity or login fallback.
 
 ### Managed commands
 
@@ -182,6 +182,12 @@ Worker installations default to `required = false`. Omit failed optional install
 Each Run snapshots its declarations before the model sees them. Warm sessions refresh tools on the next Run while retaining the thinking default. A bad initial configuration prevents startup. Rejected updates keep healthy grants. Revocation takes precedence over generation retention. Holding the original binding prevents a later call in the same run from silently switching implementations. This pins a discovered contract, not the behavior of an independently updated remote service. Cold starts read a fresh skill index.
 
 By default the model receives every allowed declaration. With `toolDiscovery = true`, the initial catalog contains native tools and `tool_search({query})` when there are extensions. An exact authorized name takes priority over substring matches. A name in the initial catalog returns `{enabled:[],alreadyAvailable:[name]}` without consuming an extension slot. Otherwise `{enabled:[...]}` lists the exact extension or, absent an exact match, case-insensitive substring matches on authorized names and descriptions. At most five matches per search, 16 total and 24,000 combined name, description and schema bytes may be enabled. Larger searches require a narrower query. New tools become callable on the next model step in sorted order. An earlier step cannot invoke a hidden tool by guessing the name.
+
+### Credential-aware commands
+
+[Tool accounts](../features/tool-identity.md) defines installation and selection. Each task shell gets a private Worker CLI endpoint and an execution handle. Configured command names resolve to managed shims ahead of the inherited PATH. The broker checks the live Run, command classification and role before requesting access. The launcher replaces itself with the configured executable and maps only declared fields into that process. It must never print the launch response. Arguments stay local. Missing credentials exit with code 78 and denied resolutions with 77. Explicitly selected local operations omit mapped credentials.
+
+The process manager associates grants with a shell before promotion to background. Revoked grants cancel the associated process group on reconciliation. Session retention does not extend the right to request a new credential after the Run ends.
 
 ## 4. Model Resolution and Context Compaction
 

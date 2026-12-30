@@ -261,6 +261,7 @@ fn revise_schedule(
     // Replacing the task must never borrow the previous author's retrieval permissions.
     if let Some(editor) = editor {
         tx.execute("DELETE FROM search_authority WHERE subject=?", [&s.id])?;
+        tx.execute("DELETE FROM access_origins WHERE subject=?", [&s.id])?;
         crate::retrieval::delegate(tx, &s.space_id, &s.id, editor)?;
     }
     load_schedule(tx, &s.id)

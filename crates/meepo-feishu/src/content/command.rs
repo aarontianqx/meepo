@@ -6,6 +6,7 @@ use serde_json::Value;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     Activate,
+    Auth(Option<String>),
     New,
     Stop,
     Info,
@@ -79,6 +80,10 @@ pub(crate) fn parse(kind: &str, raw: &str, mentions: &[MentionRef], bot: &str) -
     };
     match text.as_str() {
         "/activate" => Some(Command::Activate),
+        "/auth" => Some(Command::Auth(None)),
+        t if t.starts_with("/auth confirm ") => {
+            Some(Command::Auth(Some(t[14..].trim().to_ascii_lowercase())))
+        }
         "/new" => Some(Command::New),
         "/stop" => Some(Command::Stop),
         "/info" => Some(Command::Info),

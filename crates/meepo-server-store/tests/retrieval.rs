@@ -944,3 +944,6 @@ async fn muted_discussion_is_local_and_maintenance_neither_consumes_it_nor_grant
     );
     assert_eq!(f.db.query_row("SELECT count(*) FROM session_events WHERE session_id=? AND history_only AND delivered_run_id IS NULL",[&s.id],|r|r.get::<_,i64>(0)).unwrap(),0);
 }
+
+#[path = "retrieval/accounts.rs"]
+mod accounts;

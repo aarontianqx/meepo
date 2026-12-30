@@ -11,12 +11,17 @@ use tokio_util::sync::CancellationToken;
 
 fn main() -> Result<()> {
     let mut args = std::env::args();
-    let cli = args.next().is_some_and(|p| {
-        std::path::Path::new(&p)
-            .file_name()
-            .is_some_and(|v| v == "meepo")
-    });
+    let invoked = args.next().unwrap_or_default();
+    let name = std::path::Path::new(&invoked)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
     let words: Vec<_> = args.collect();
+    if !matches!(name, "meepo" | "meepo-worker") && std::env::var_os("MEEPO_CLI_CONTEXT").is_some()
+    {
+        return meepo_worker::shim(name, &words).map_err(anyhow::Error::msg);
+    }
+    let cli = name == "meepo";
     if cli || !words.is_empty() {
         return meepo_worker::client(words).map_err(anyhow::Error::msg);
     }

@@ -180,3 +180,41 @@ pub struct HistoryTarget {
     pub session_id: String,
     pub workspace_epoch: u64,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Operation {
+    Read,
+    Write,
+    Exec,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccessRequest {
+    pub run_id: String,
+    pub dispatch_epoch: u32,
+    pub provider: String,
+    pub command: String,
+    pub operation: Operation,
+    pub read_only: bool,
+    pub wait: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AccessReply {
+    Granted {
+        grant: String,
+        fields: std::collections::BTreeMap<String, String>,
+    },
+    Required,
+    Forbidden,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccessCheck {
+    pub grants: Vec<String>,
+    pub adapters: std::collections::BTreeMap<String, Vec<String>>,
+}

@@ -20,6 +20,63 @@ pub struct FeishuPlatform {
 
 #[async_trait]
 impl ChatPlatform for FeishuPlatform {
+    async fn identity_card(
+        &self,
+        w: &meepo_server_domain::access::Window,
+        n: meepo_server_domain::access::Notice,
+    ) -> Result<(), DomainError> {
+        use meepo_server_domain::access::Notice;
+        use serde_json::json;
+        let elements = match n {
+            Notice::Invite { url, provider } => {
+                let text = match provider {
+                    Some(p) => format!(
+                        "任务等待 {p} 授权。30 分钟内完成后自动接续，无需再次回复。入口 10 分钟内有效，过期可发送 /auth。"
+                    ),
+                    None => "管理个人账号与空间授权。入口 10 分钟内有效。".into(),
+                };
+                json!([
+                    {"tag":"markdown","content":text},
+                    {"tag":"button","type":"primary",
+                     "text":{"tag":"plain_text","content":"前往个人中心"},
+                     "behaviors":[{"type":"open_url","default_url":url}]}
+                ])
+            }
+            Notice::Confirm { id, code } => {
+                let button = |approve: bool, label: &str| {
+                    json!({
+                        "tag":"button","type":if approve{"primary"}else{"default"},
+                        "text":{"tag":"plain_text","content":label},
+                        "behaviors":[{"type":"callback","value":{
+                            "action":"personal_login","challenge":id,"approve":approve
+                        }}]
+                    })
+                };
+                let text = format!(
+                    "**个人中心登录确认 · {code}**\n仅当你本人打开的网页显示相同验证码时确认。5 分钟内有效。"
+                );
+                json!([
+                    {"tag":"markdown","content":text},
+                    button(true,"确认登录"),button(false,"拒绝")
+                ])
+            }
+        };
+        let card = json!({"schema":"2.0","body":{"elements":elements}}).to_string();
+        let id = self.api.create_card(&card).await.map_err(unavailable)?;
+        self.api
+            .reply_card(
+                &w.anchor,
+                &id,
+                &ReplyOptions {
+                    in_thread: w.thread,
+                    uuid: None,
+                },
+            )
+            .await
+            .map_err(unavailable)?;
+        Ok(())
+    }
+
     async fn send_text(
         &self,
         target: &PostTarget,

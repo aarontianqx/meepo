@@ -471,3 +471,20 @@ impl Tool for Export {
         }
     }
 }
+
+/// Identity hooks use the same bounded component host in a private registry.
+/// They never become model-visible tools.
+pub async fn identity_component(
+    mut plugin: Plugin,
+    base: &Path,
+    hook: &str,
+) -> Result<Export, Error> {
+    plugin.exports = vec![hook.into()];
+    let mut cfg = Config::default();
+    cfg.plugins.insert("identity".into(), plugin);
+    cfg.load(base, true)
+        .await?
+        .into_iter()
+        .find(|e| e.original == hook)
+        .ok_or(Error::Export)
+}

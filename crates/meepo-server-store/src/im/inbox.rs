@@ -154,10 +154,10 @@ pub(super) fn stop(
     let session_id = session.map(|s| s.id);
     let mut stmt = db.prepare(&format!(
         "SELECT {RUN_COLUMNS} FROM runs WHERE session_id=?1 AND
-        (status IN ('running','dispatched') OR (status='queued' AND (manual_compact OR EXISTS(SELECT 1 FROM session_events e
+        (status IN ('running','dispatched') OR (status='queued' AND (manual_compact OR EXISTS(SELECT 1 FROM access_origins o WHERE o.subject=runs.id AND o.resumed) OR EXISTS(SELECT 1 FROM session_events e
           WHERE e.run_id=runs.id AND e.type='user_message')))) ORDER BY manual_compact DESC,rowid"))?;
     let runs = stmt
-        .query_map([session_id], run_from_row)?
+        .query_map([&session_id], run_from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     // Only the held run or, with no holder, the first item in dispatch order owns the button.
     if let Some(expected) = expected_run
@@ -178,6 +178,10 @@ pub(super) fn stop(
     if !advance(db, &channel, &key, message_id.as_deref(), now)? {
         return Ok(None);
     }
+    db.execute(
+        "DELETE FROM access_pending WHERE run IN (SELECT id FROM runs WHERE session_id=?)",
+        [session_id],
+    )?;
     let mut fallout = Fallout::default();
     for run in &runs {
         fallout.interrupted.extend(end_run(

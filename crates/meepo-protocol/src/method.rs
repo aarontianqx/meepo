@@ -111,3 +111,15 @@ request!(
     crate::tool::HistoryResolveParams,
     Option<crate::tool::HistoryTarget>
 );
+request!(
+    AccessResolve,
+    "access.resolve",
+    crate::tool::AccessRequest,
+    crate::tool::AccessReply
+);
+request!(
+    AccessCheck,
+    "access.check",
+    crate::tool::AccessCheck,
+    Vec<String>
+);

@@ -1407,3 +1407,17 @@ mark {
 .child-run summary {
   padding: 7px 0;
 }
+
+.personal {
+  height: 100%;
+  overflow: auto;
+  padding: clamp(16px, 5vw, 56px);
+}
+.personal > .stack {
+  max-width: 720px;
+  margin: auto;
+  overflow-wrap: anywhere;
+}
+.personal .row {
+  flex-wrap: wrap;
+}

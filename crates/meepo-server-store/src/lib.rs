@@ -4,6 +4,7 @@
 //! port method is an atomic `BEGIN IMMEDIATE` transaction and writers never contend. Reads go
 //! through a small pool of read-only connections (WAL), so they never wait for a write.
 
+mod access;
 mod channel;
 mod db;
 mod enrollment;

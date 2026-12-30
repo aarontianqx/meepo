@@ -173,6 +173,15 @@ These cases check actual provider tool selection, local process lifetime and the
 | SA-5 | IM   | In a thread, have the parent wait for a child running a slow command. Send a correction requiring an immediate small check and then the original result.                                      | The first wait ends before the child. The check runs once, the same child finishes and the final reply reflects the correction in the same thread.                                                                  |
 | SA-6 | IM   | Request a source comparison with known references and a full report as a file.                                                                                                                | A decision and key evidence are visible in the thread. The recipient can download the report there and follow its references. No extra conversation receives it.                                                    |
 
+### 3.8 Tool accounts (owner [Tool accounts](../features/tool-identity.md), IM mode)
+
+These optional cases require an installed verification service and matching CLI. They exercise real IM delivery, shell selection, upstream acceptance and process lifetime together.
+
+| ID   | Mode | Steps                                                                                                                                           | Pass criterion                                                                                                                                        |
+| ---- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| AC-1 | IM   | Request a managed read without a grant. Open the invitation, confirm the matching code in IM and grant a disposable account.                    | The turn ends before approval. One continuation reports the upstream account in the original topic. No credentials appear in the transcript or audit. |
+| AC-2 | IM   | Connect a short-lived OAuth account. Use it after refresh is due. Start a long managed command, end the turn and revoke the grant while online. | The upstream accepts the renewed token. Worker reporting shows the process stopped without another user turn.                                         |
+
 ## 4. Executing a Run
 
 1. Deploy the change under test to the environment in [§2](#2-run-modes-and-environment) and start both workers fresh.
@@ -185,6 +194,7 @@ These cases check actual provider tool selection, local process lifetime and the
 
 | Change touches                                                             | Run                                       |
 | -------------------------------------------------------------------------- | ----------------------------------------- |
+| Managed CLI, personal sessions, grant revocation or token refresh          | AC-1, AC-2                                |
 | Session visibility, membership, task authority, private publication        | IM-7, IM-24, IM-25                        |
 | Runner lifecycle, journal, history rehydration, compaction, model factory  | 3.1, TP-1, TP-2                           |
 | Parent and child collaboration, shared workspace and delegation profiles   | 3.7, CX-7, CX-8                           |

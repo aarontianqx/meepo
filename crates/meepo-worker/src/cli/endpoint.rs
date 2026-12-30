@@ -109,3 +109,25 @@ impl Drop for Endpoint {
         }
     }
 }
+
+impl Paths {
+    pub fn install<'a>(&self, names: impl Iterator<Item = &'a String>) -> io::Result<()> {
+        let bin = self.data.join("bin");
+        let names: std::collections::HashSet<_> = names.collect();
+        for e in fs::read_dir(&bin)? {
+            let e = e?;
+            if fs::read_link(e.path()).is_ok_and(|t| t == Path::new("meepo"))
+                && !names.iter().any(|s| e.file_name() == s.as_str())
+            {
+                fs::remove_file(e.path())?;
+            }
+        }
+        for name in names {
+            let path = bin.join(name);
+            if !fs::read_link(&path).is_ok_and(|t| t == Path::new("meepo")) {
+                symlink("meepo", path)?;
+            }
+        }
+        Ok(())
+    }
+}

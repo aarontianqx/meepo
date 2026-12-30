@@ -73,15 +73,27 @@ impl Scope {
                 sending: false,
             }),
             stop: CancellationToken::new(),
+            grants: Mutex::default(),
             done: CancellationToken::new(),
         });
         if args.background {
             self.manager.insert(job.clone(), self)?;
         }
+        let mut env = env.to_vec();
+        if env.iter().any(|(k, _)| k == "MEEPO_CLI_CONTEXT") {
+            let mut commands = self
+                .manager
+                .commands
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            commands.retain(|_, v| v.strong_count() > 0);
+            commands.insert(meta.process_id.clone(), Arc::downgrade(&job));
+            env.push(("MEEPO_CLI_JOB".into(), meta.process_id.clone()));
+        }
         let child = match shell_process::spawn(&Invocation {
             command: &args.command,
             cwd,
-            env,
+            env: &env,
             timeout,
         }) {
             Ok(child) => child,

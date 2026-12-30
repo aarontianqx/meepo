@@ -1,4 +1,5 @@
 // Space settings, split into small tabs so each screen answers one question.
+import { IdentitySettings } from './IdentitySettings';
 
 import { spaceHref, type SectionProps } from '../../app/router';
 import { useSpace } from '../../app/context';
@@ -14,6 +15,7 @@ const TABS = [
   { id: 'general', label: 'General' },
   { id: 'agent', label: 'Agent' },
   { id: 'extensions', label: 'Extensions' },
+  { id: 'identity', label: 'Tool accounts' },
   { id: 'chats', label: 'Chats' },
   { id: 'members', label: 'Members' },
   { id: 'webhook', label: 'Webhook' },
@@ -42,6 +44,7 @@ export function SettingsPage({ item }: SectionProps): React.JSX.Element {
         {tab === 'general' ? <GeneralSettings /> : null}
         {tab === 'agent' ? <AgentSettings /> : null}
         {tab === 'extensions' ? <ExtensionSettings /> : null}
+        {tab === 'identity' ? <IdentitySettings key={space.id} space={space.id} /> : null}
         {tab === 'chats' ? <ChatSettings /> : null}
         {tab === 'members' ? <MemberSettings /> : null}
         {tab === 'webhook' ? <WebhookSettings /> : null}

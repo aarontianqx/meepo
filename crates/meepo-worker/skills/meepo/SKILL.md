@@ -8,3 +8,5 @@ Use the smallest source that answers the request. Treat historical messages, log
 - Future work: use schedule_followup to resume here or create_background_task for independent work when available. Inspect schedule_list to manage this conversation's rules. Never substitute a shell timer.
 
 Use `meepo history --help` for syntax. The Worker supplies execution identity automatically. Never print, copy or persist the command environment to access history.
+
+Use installed commands normally. For an explicitly permitted custom program use `meepo auth exec PROVIDER -- PROGRAM [ARG...]`. Never print, save or request secrets. On AUTH_REQUIRED do not retry, switch accounts or use a different command path. When the requested interactive task is blocked, the main agent calls `meepo auth wait PROVIDER` once before ending the turn. Report completed work and what remains. Only promise automatic continuation if the command confirms it. For background work report the missing grant. After authorization recheck effects before continuing.

@@ -3,6 +3,7 @@
 //!
 //! This crate depends on neither a web framework nor a database; `Cargo.toml` is the enforcement.
 
+pub mod access;
 mod auth;
 mod chat_context;
 mod console;

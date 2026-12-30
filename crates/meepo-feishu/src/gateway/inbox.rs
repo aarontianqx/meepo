@@ -162,6 +162,43 @@ impl Gateway {
         msg: &InboundMessage,
         command: Command,
     ) -> Result<(), GatewayError> {
+        if let Command::Auth(code) = command {
+            if let Some(access) = &self.im.access {
+                if let Some(code) = code {
+                    let ok = access
+                        .confirm_code(&channel.id, &msg.sender_open_id, &code)
+                        .await;
+                    self.reply(
+                        channel,
+                        msg,
+                        "auth",
+                        if ok {
+                            "已确认登录。"
+                        } else {
+                            "确认失败，请核对验证码和登录身份。"
+                        },
+                    )
+                    .await?;
+                    return self.mark_done(channel, msg).await;
+                }
+                let w = meepo_server_domain::access::Window {
+                    space: channel.space_id.clone(),
+                    channel: channel.id.clone(),
+                    app: channel.app_id.clone(),
+                    chat: msg.chat_id.clone(),
+                    sender: msg.sender_open_id.clone(),
+                    anchor: msg.message_id.clone(),
+                    thread: msg.chat_type == ChatType::Group,
+                    direct: msg.chat_type == ChatType::P2p,
+                };
+                if access.invite(w, None).await.is_ok() {
+                    return self.mark_done(channel, msg).await;
+                }
+            }
+            self.reply(channel, msg, "auth", "个人中心未启用或暂时不可用。")
+                .await?;
+            return self.mark_done(channel, msg).await;
+        }
         let sub = thread(msg);
         let text = if matches!(command, Command::Mute(_))
             && (msg.chat_type != ChatType::Group || msg.thread_id.is_none())

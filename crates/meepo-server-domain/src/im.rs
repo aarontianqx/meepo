@@ -149,6 +149,7 @@ pub enum Placement {
 
 /// Acts on routing decisions: posts turns, resets windows, stops runs.
 pub struct ImService {
+    pub access: Option<Arc<crate::access::Access>>,
     store: Arc<dyn Store>,
     link: Arc<dyn WorkerLink>,
     clock: Arc<dyn Clock>,
@@ -160,7 +161,12 @@ impl ImService {
         link: Arc<dyn WorkerLink>,
         clock: Arc<dyn Clock>,
     ) -> ImService {
-        ImService { store, link, clock }
+        ImService {
+            store,
+            link,
+            clock,
+            access: None,
+        }
     }
 
     pub async fn compact(

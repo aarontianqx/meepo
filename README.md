@@ -204,6 +204,12 @@ spaceCredential = true
 
 Validate a server manifest with `cargo run -p meepo-extensions --example inspect -- /path/to/extensions.toml`. This connects to its MCP servers and starts configured children. To exercise the example locally, pipe `{"text":"hello"}` on stdin and append `plugin__sample__echo` to that command.
 
+### Managed tool accounts
+
+For external commands that should use the requesting person's account, follow the [installation examples](specs/features/tool-identity.md#4-installation-contract). Set `MEEPO_IDENTITY_CONFIG` on the Server and `MEEPO_ADAPTERS_CONFIG` on participating Workers, then restart those processes. Both settings are optional. Keep the Server secret key stable. Use HTTPS for the personal page, protect Console routes separately and use WSS for remote Workers. Do not expose trusted development identity headers to untrusted clients.
+
+In **Settings → Tool accounts**, enable an installed provider and check Worker coverage. Send `/auth` to the bot, open the personal page and confirm the matching code in Feishu. Connect an account and explicitly grant access to this Space. Test a read operation before enabling writes or arbitrary programs.
+
 ## Console and HTTP APIs
 
 The console is organised around the current space: **Overview**, **Conversations**, **Tickets**, **Schedules**, **Memory**, **Workers**, and **Settings**, plus platform-level **All spaces** and **All workers**, and **Models** and **Channels** for global admins. Overview checks the model, Worker readiness and the first successful task. Chat is optional. See [`specs/features/console.md`](specs/features/console.md). The examples below use header authentication (`MEEPO_ALLOW_INSECURE_HEADER_AUTH=1`); in the console user menu, set **User** to a name listed in `MEEPO_ADMIN_USER_IDS` to act as an admin.

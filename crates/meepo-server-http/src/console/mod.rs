@@ -32,6 +32,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/me", get(me))
         .merge(spaces::routes())
         .merge(people::routes())
+        .merge(crate::access::admin())
         .merge(sessions::routes())
         .merge(memory::routes())
         .merge(admin::routes())

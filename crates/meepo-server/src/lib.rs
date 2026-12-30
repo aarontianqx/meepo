@@ -1,6 +1,7 @@
 //! Wires the store, the domain services and the transports into a running server.
 
 mod extensions;
+mod identity;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -161,8 +162,18 @@ pub async fn start_with_clock(
         platforms.clone(),
         clock.clone(),
     ));
+    let providers = identity::Registry::load()
+        .await
+        .map_err(|_| StartError::Config("Invalid identity configuration"))?;
+    let access = Arc::new(meepo_server_domain::access::Access::new(
+        store.clone(),
+        Arc::new(providers),
+        clock.clone(),
+        platforms.clone(),
+    ));
     let state = AppState::new(
         Services {
+            access: access.clone(),
             console,
             worker_api,
             media,
@@ -176,11 +187,9 @@ pub async fn start_with_clock(
     );
 
     let shutdown = CancellationToken::new();
-    let im = Arc::new(ImService::new(
-        store.clone(),
-        state.link(),
-        state.clock.clone(),
-    ));
+    let mut im = ImService::new(store.clone(), state.link(), state.clock.clone());
+    im.access = Some(access.clone());
+    let im = Arc::new(im);
     let feishu = meepo_feishu::spawn(
         meepo_feishu::RuntimeDeps {
             store: store.clone(),
@@ -198,6 +207,19 @@ pub async fn start_with_clock(
     let addr = listener.local_addr()?;
     let mut tasks = spawn_background(state.clone(), shutdown.clone());
     tasks.push(feishu);
+    let stop_access = shutdown.clone();
+    tasks.push(tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = stop_access.cancelled() => break,
+                () = tokio::time::sleep(Duration::from_secs(2)) => {
+                    if access.sweep().await.is_err() {
+                        tracing::warn!("identity maintenance failed");
+                    }
+                }
+            }
+        }
+    }));
     tasks.push(tokio::spawn(host.watch(shutdown.clone())));
     tasks.push(tokio::spawn(sweep_questions(questions, shutdown.clone())));
     let graceful = shutdown.clone();

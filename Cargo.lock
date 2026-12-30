@@ -2054,6 +2054,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "meepo-core",
  "meepo-extensions",
  "meepo-feishu",
@@ -2061,10 +2062,14 @@ dependencies = [
  "meepo-server-domain",
  "meepo-server-http",
  "meepo-server-store",
+ "reqwest",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror",
  "tokio",
  "tokio-util",
+ "toml",
  "tracing",
  "tracing-subscriber",
 ]

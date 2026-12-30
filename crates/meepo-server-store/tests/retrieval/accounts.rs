@@ -1,0 +1,230 @@
+//! Use the same authenticated IM intake as message retrieval.
+use super::Fixture;
+use meepo_protocol::tool::{AccessRequest, Operation};
+use meepo_server_domain::access::*;
+
+impl Fixture {
+    fn actor(&self, sender: &str) -> Actor {
+        Actor {
+            owner: principal("app", sender),
+            space: self.space.clone(),
+            admin: false,
+        }
+    }
+    async fn policy(&self) {
+        self.store
+            .change(
+                Actor::manager(self.space.clone()),
+                "demo".into(),
+                Mutation::Configure(Policy {
+                    enabled: true,
+                    shared_read: true,
+                    shared_write: false,
+                    allow_exec: true,
+                }),
+                12,
+            )
+            .await
+            .unwrap();
+    }
+    async fn grant(&self, a: Actor, label: &str) -> String {
+        let account = Account {
+            id: label.into(),
+            label: label.into(),
+            fields: Default::default(),
+            refresh: None,
+            expires: None,
+        };
+        self.store
+            .change(a.clone(), "demo".into(), Mutation::Save(account), 13)
+            .await
+            .unwrap();
+        let d = self.store.dashboard(a.clone(), 14).await.unwrap();
+        let c = d
+            .connections
+            .into_iter()
+            .find(|c| c.label == label)
+            .unwrap();
+        self.store
+            .change(a, "demo".into(), Mutation::Grant(c.id.clone(), false), 15)
+            .await
+            .unwrap();
+        c.id
+    }
+    async fn resolve(&self, run: &str) -> Decision {
+        self.store
+            .authorize("w".into(), request(run), vec![], 100)
+            .await
+            .unwrap()
+    }
+    fn finish(&self, id: &str) {
+        self.db.execute("UPDATE sessions SET anchor_message_id='anchor' WHERE id=(SELECT session_id FROM runs WHERE id=?)",[id]).unwrap();
+        self.db
+            .execute(
+                "UPDATE runs SET status='completed',completed_at=101 WHERE id=?",
+                [id],
+            )
+            .unwrap();
+    }
+}
+fn request(id: &str) -> AccessRequest {
+    AccessRequest {
+        run_id: id.into(),
+        dispatch_epoch: 2,
+        provider: "demo".into(),
+        command: "example".into(),
+        operation: Operation::Read,
+        read_only: false,
+        wait: false,
+    }
+}
+#[tokio::test]
+async fn owner_pins_fences_and_no_fallback_after_revoke() {
+    let f = Fixture::new().await;
+    f.policy().await;
+    f.grant(Actor::manager(f.space.clone()), "shared").await;
+    let a = f.actor("alice");
+    let c = f.grant(a.clone(), "first").await;
+    let run = f.send("a", "thread", "alice", "first turn").await;
+    assert!(matches!(f.resolve(&run).await,Decision::Allow(p) if p.account.id=="first"));
+    let db = &f.store;
+    assert!(
+        db.authorize("other".into(), request(&run), vec![], 99)
+            .await
+            .is_err()
+    );
+    assert!(
+        db.authorize("w".into(), request(&run), vec![], 500)
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        db.authorize("w".into(), request(&run), vec!["other".into()], 99)
+            .await,
+        Ok(Decision::Block)
+    ));
+    let mut write = request(&run);
+    write.read_only = true;
+    write.operation = Operation::Write;
+    assert!(matches!(
+        db.authorize("w".into(), write, vec![], 99).await,
+        Ok(Decision::Block)
+    ));
+    assert!(
+        db.change(
+            f.actor("bob"),
+            "demo".into(),
+            Mutation::Grant(c, false),
+            100
+        )
+        .await
+        .is_err()
+    );
+    f.grant(a.clone(), "next").await;
+    assert!(matches!(f.resolve(&run).await, Decision::Block));
+    f.finish(&run);
+    let other = f.send("a", "thread", "bob", "other turn").await;
+    assert!(matches!(f.resolve(&other).await,Decision::Allow(p) if p.account.id=="shared"));
+    let mut write = request(&other);
+    write.operation = Operation::Write;
+    assert!(matches!(
+        db.authorize("w".into(), write, vec![], 99).await,
+        Ok(Decision::Missing)
+    ));
+    f.finish(&other);
+    db.change(a, "demo".into(), Mutation::Revoke, 105)
+        .await
+        .unwrap();
+    let next = f.send("a", "thread", "alice", "after revocation").await;
+    assert!(matches!(f.resolve(&next).await, Decision::Missing));
+}
+#[tokio::test]
+async fn only_an_explicit_block_resumes_once_for_the_same_person() {
+    let f = Fixture::new().await;
+    f.policy().await;
+    let db = &f.store;
+    for (thread, arm) in [("skipped", false), ("blocked", true), ("superseded", true)] {
+        let run = f.send("a", thread, "alice", "read").await;
+        assert!(matches!(f.resolve(&run).await, Decision::Missing));
+        if arm {
+            let mut q = request(&run);
+            q.wait = true;
+            assert!(matches!(
+                db.authorize("w".into(), q, vec![], 100).await,
+                Ok(Decision::Missing)
+            ));
+        }
+        f.finish(&run);
+    }
+    f.send("a", "superseded", "bob", "new goal").await;
+    let due = db.advance(110).await.unwrap();
+    assert_eq!(due.len(), 1);
+    db.notified(due[0].run.clone()).await.unwrap();
+    f.grant(f.actor("bob"), "another").await;
+    assert!(db.advance(120).await.unwrap().is_empty());
+    assert_eq!(
+        db.dashboard(f.actor("alice"), 130).await.unwrap().pending,
+        ["demo"]
+    );
+    f.grant(f.actor("alice"), "first").await;
+    for _ in 0..2 {
+        assert!(db.advance(140).await.unwrap().is_empty())
+    }
+    let resumed: String =
+        f.db.query_row("SELECT id FROM runs WHERE status='queued'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        f.db.query_row("SELECT count(*) FROM runs WHERE status='queued'", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    f.start(&resumed);
+    assert!(matches!(f.resolve(&resumed).await,Decision::Allow(p) if p.account.id=="first"));
+}
+
+#[tokio::test]
+async fn switching_away_from_shared_stops_only_the_switching_senders_processes() {
+    use meepo_protocol::tool::AccessCheck;
+    let f = Fixture::new().await;
+    f.db.execute_batch(
+        "INSERT INTO workers(id,hostname,os,arch,tags,max_slots,version,last_seen_at)
+         VALUES('w','test','linux','test','[]',2,'test',1);
+         INSERT INTO enrollments(id,token_hash,issued_by_user_id,worker_id,created_at)
+         VALUES('e','example','owner','w',1);",
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO enrollment_spaces(enrollment_id,space_id) VALUES('e',?)",
+        [&f.space],
+    )
+    .unwrap();
+    f.policy().await;
+    f.grant(Actor::manager(f.space.clone()), "shared").await;
+    let mut report = AccessCheck {
+        grants: vec![],
+        adapters: Default::default(),
+    };
+    for sender in ["alice", "bob"] {
+        let run = f.send("a", "thread", sender, "work").await;
+        let Decision::Allow(p) = f.resolve(&run).await else {
+            panic!("shared read missing")
+        };
+        report.grants.push(format!("{}/{}", p.grant, run));
+        f.finish(&run);
+    }
+    assert_eq!(
+        f.store
+            .check("w".into(), report.clone())
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    f.grant(f.actor("alice"), "personal").await;
+    let live = f.store.check("w".into(), report.clone()).await.unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].handle, report.grants[1]);
+}

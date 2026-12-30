@@ -32,6 +32,11 @@ impl Authority {
     }
 
     pub(crate) fn save(&self, db: &Connection, id: &str) -> Result<()> {
+        if matches!(self.mode.as_str(), "dm" | "group" | "share" | "offer")
+            && let Some(person) = &self.person
+        {
+            crate::access::origin(db, id, person)?;
+        }
         db.execute(
             "INSERT INTO search_authority
              (subject,space,source,person,link,member,generation,service,mode,request)
@@ -160,6 +165,7 @@ pub(crate) fn delegate(db: &Connection, space: &str, id: &str, actor: Initiator)
 }
 
 pub(crate) fn inherit(db: &Connection, space: &str, parent: &str, id: &str) -> Result<()> {
+    db.execute("INSERT OR IGNORE INTO access_origins(subject,principal,channel,sender) SELECT ?,principal,channel,sender FROM access_origins WHERE subject=?",params![id,parent])?;
     if let Some(mut a) = Authority::load(db, parent)?
         && a.space == space
         && !matches!(a.mode.as_str(), "share" | "offer" | "unknown")
@@ -171,6 +177,17 @@ pub(crate) fn inherit(db: &Connection, space: &str, parent: &str, id: &str) -> R
         a.mode = "background".into();
         a.save(db, id)?;
     }
+    Ok(())
+}
+
+/// An authorization continuation completes the same interactive request.
+/// Preserve its original scope ceiling and the live membership checks.
+pub(crate) fn resume(db: &Connection, parent: &str, id: &str) -> Result<()> {
+    let a = Authority::load(db, parent)?
+        .filter(|a| matches!(a.mode.as_str(), "dm" | "group"))
+        .ok_or_else(|| DomainError::Fenced("Request no longer interactive".into()))?;
+    a.save(db, id)?;
+    db.execute("UPDATE access_origins SET resumed=1 WHERE subject=?", [id])?;
     Ok(())
 }
 

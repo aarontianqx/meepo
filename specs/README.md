@@ -110,6 +110,8 @@ Read these to understand domain workflows, user-facing behavior, and state machi
 
 9. [**Session Retrieval**](features/session-retrieval.md) — Visible IM records, authority propagation, private publication and read tools.
 
+10. [**Tool Accounts**](features/tool-identity.md) — Personal and shared identities, installation contracts, revocation and IM continuation.
+
 ### Testing (`specs/testing/`)
 
 Read this before running or extending full-regression verification:

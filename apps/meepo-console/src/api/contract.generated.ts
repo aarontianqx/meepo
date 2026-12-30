@@ -5,6 +5,38 @@
 export type Activity =
   ('model' | 'summary' | 'summary_request' | 'rebuild' | 'retry' | 'repeating') | 'context';
 export type BusyPolicy = 'wait' | 'if_idle' | 'coalesce';
+export type Change =
+  | {
+      action: 'configure';
+      policy: Policy;
+      provider: string;
+    }
+  | {
+      action: 'connect';
+      provider: string;
+      token: string;
+    }
+  | {
+      action: 'oauth';
+      provider: string;
+    }
+  | {
+      action: 'grant';
+      connection: string;
+      exec: boolean;
+      provider: string;
+    }
+  | {
+      action: 'revoke';
+      provider: string;
+    }
+  | {
+      action: 'delete';
+      connection: string;
+    }
+  | {
+      action: 'cancel';
+    };
 export type ChannelKind = 'feishu';
 /**
  * A child's explicit assessment is distinct from successful execution.
@@ -143,6 +175,18 @@ export interface AbortResponse {
 export interface BindChatsResponse {
   saved: boolean;
 }
+export interface Binding {
+  connection: string | null;
+  exec: boolean;
+  policy: Policy;
+  provider: string;
+}
+export interface Policy {
+  allowExec: boolean;
+  enabled: boolean;
+  sharedRead: boolean;
+  sharedWrite: boolean;
+}
 export interface BindingInput {
   alias: string;
   clearCredential?: boolean;
@@ -237,6 +281,40 @@ export interface PromptStats {
   systemBytes: number;
   truncated: boolean;
   workerBytes: number;
+}
+export interface Connection {
+  id: string;
+  label: string;
+  provider: string;
+}
+export interface Dashboard {
+  audit: Entry[];
+  bindings: Binding[];
+  connections: Connection[];
+  pending: string[];
+  providers: Provider[];
+  space: string;
+  workers: Machine[];
+}
+export interface Entry {
+  at: number;
+  command: string;
+  operation: string;
+  outcome: string;
+  provider: string;
+  worker: string;
+}
+export interface Provider {
+  allowExec: boolean;
+  id: string;
+  name: string;
+  oauth: boolean;
+}
+export interface Machine {
+  adapters: {
+    [k: string]: string[];
+  };
+  name: string;
 }
 export interface DeleteMemoryResponse {
   deleted: boolean;

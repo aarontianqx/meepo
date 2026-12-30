@@ -16,6 +16,7 @@ use crate::hub::Hub;
 
 /// The services the handlers call, built once at startup.
 pub struct Services {
+    pub access: Arc<meepo_server_domain::access::Access>,
     pub console: Arc<ConsoleApi>,
     pub worker_api: Arc<WorkerApi>,
     pub media: Arc<MediaService>,
@@ -26,6 +27,7 @@ pub struct Services {
 
 /// The composition of the server's services, built once at startup.
 pub struct AppState {
+    pub access: Arc<meepo_server_domain::access::Access>,
     pub console: Arc<ConsoleApi>,
     pub worker_api: Arc<WorkerApi>,
     pub media: Arc<MediaService>,
@@ -52,6 +54,7 @@ impl AppState {
         console_dist: Option<PathBuf>,
     ) -> Arc<AppState> {
         let Services {
+            access,
             console,
             worker_api,
             media,
@@ -60,6 +63,7 @@ impl AppState {
             authenticator,
         } = services;
         Arc::new(AppState {
+            access,
             console,
             worker_api,
             media,

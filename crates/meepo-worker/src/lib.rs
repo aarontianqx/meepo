@@ -5,7 +5,7 @@
 
 mod attachment_file;
 mod cli;
-pub use cli::client;
+pub use cli::{client, shim};
 mod cold_summary;
 mod config;
 mod identity;

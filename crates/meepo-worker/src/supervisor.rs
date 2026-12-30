@@ -113,6 +113,7 @@ impl Worker {
 
     /// Serves until `shutdown` is cancelled, then lets the runs report and closes.
     pub async fn run(&self, shutdown: CancellationToken) -> std::io::Result<()> {
+        self.registry.cli().prepare().await?;
         let mut cli = pin!(self.registry.cli().start()?);
         let mut connections = pin!(self.connect_forever());
         tokio::select! {
@@ -215,10 +216,28 @@ impl Worker {
 
     async fn sync_processes(&self, peer: &Peer) -> Result<(), ConnectionError> {
         let manager = self.registry.processes();
+        let mut adapters = Some(self.registry.cli().inventory());
+        let mut last_check = tokio::time::Instant::now();
         let mut previous = Vec::new();
         let mut recheck = false;
         let mut last = tokio::time::Instant::now();
         loop {
+            if adapters.is_some() || last_check.elapsed() >= Duration::from_secs(3) {
+                let grants = manager.reconcile_grants(&[]);
+                if adapters.is_some() || !grants.is_empty() {
+                    let request = meepo_protocol::tool::AccessCheck {
+                        grants,
+                        adapters: adapters
+                            .take()
+                            .unwrap_or_else(|| self.registry.cli().inventory()),
+                    };
+                    let revoked = peer
+                        .request::<meepo_protocol::method::AccessCheck>(&request)
+                        .await?;
+                    manager.reconcile_grants(&revoked);
+                }
+                last_check = tokio::time::Instant::now();
+            }
             let report = self.registry.report();
             if previous != report.processes
                 || (recheck && !report.processes.is_empty())

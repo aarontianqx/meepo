@@ -156,7 +156,11 @@ impl Gateway {
         };
         let engaged = existing.is_some();
         if let Some(
-            control @ (Command::Stop | Command::Info | Command::Mute(_) | Command::Compact(_)),
+            control @ (Command::Auth(_)
+            | Command::Stop
+            | Command::Info
+            | Command::Mute(_)
+            | Command::Compact(_)),
         ) = command
             && (addressed || engaged && msg.mentioned_open_ids.is_empty())
         {
@@ -470,6 +474,26 @@ impl Gateway {
         let action = event.action?;
         let value = action.value?;
         let operator = event.operator?.open_id?;
+        if value["action"] == "personal_login" {
+            let channel = self.channel.borrow().id.clone();
+            let approve = value["approve"].as_bool()?;
+            let ok = self
+                .im
+                .access
+                .as_ref()?
+                .confirm(&channel, &operator, value["challenge"].as_str()?, approve)
+                .await;
+            let message = if !ok {
+                "请求已失效或你不是发起人。"
+            } else if approve {
+                "已确认，请返回原浏览器。"
+            } else {
+                "已拒绝。"
+            };
+            return Some(
+                json!({"toast":{"type":if ok{"success"}else{"warning"},"content":message}}),
+            );
+        }
         if value["action"] == "share_private" {
             let id = value["runId"].as_str()?;
             let channel = self.channel.borrow().id.clone();

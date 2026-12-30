@@ -4,6 +4,8 @@
 
 ## 当前状态
 
+- W 的[工具账号与执行身份](../features/tool-identity.md)已交付。个人中心、Space 共享账号、Worker 命令适配、凭据续期与授权后接续的取舍见[设计记录](20261230-identity.md)。
+
 - A 已交付。[会话控制与卡片](20261229-feishu-session-controls.md)覆盖群话题静音、原会话消息补读、手动压缩、折叠执行信息和按目标接续的计划。现行契约见[交互会话](../features/interactive-session.md)、[执行计划](../architecture/worker-data-plane.md#execution-plans)和[历史检索](../features/session-retrieval.md)。回归用例为 IM-37 至 IM-40。
 - X 已交付。[历史检索](../features/session-retrieval.md#5-history-cli)通过内置说明书和执行期 CLI 统一查询已授权消息和当前机器的执行记录。已验证群内同话题、跨话题、私聊子 Agent 及独立任务回查。跨机器取回执行记录、独立登录、用户凭据代理和按需加载更多原生工具仍待讨论。
 - T 已交付。[提示与上下文](../features/prompt-and-context.md)覆盖稳定前缀、分层指令和压缩刷新。[Worker](../architecture/worker-data-plane.md)负责技能发现、显式调用与项目规则。[记忆](../features/memory.md)改为按需查询。
@@ -67,11 +69,9 @@ L、M 的后续验收还需保留以下对照。
 
 ## 明确暂缓
 
-### W. Worker 信任边界与用户级工具授权
+### W. Worker 信任边界的后续工作
 
-现阶段沿用[会话信任边界](../features/space-and-chat.md#2-window-routing-and-trusted-conversation-boundary)。已获准参与会话的人共享该 Worker 提供的执行能力。日常行为约定可通过提示词引导，实际隔离由机器所有者配置。暂不增加按成员分级的本机工具权限或逐次审批。会话检索、私聊分享和管理操作仍按各自规则授权。
-
-执行期 CLI 已通过本地代理绑定本轮身份。该机制不提供第三方工具凭据或独立用户登录。外部工具以谁的身份操作，后续单独设计。可比较 Server 原生能力与插件方案，评估在 Console 提供用户级凭据管理和授权入口。重点讨论多人补充指令、后台任务和子 Agent 如何确定授权人，以及授权范围、撤销和凭据保管。接入形式与存储位置均未定。
+保留 Space 对机器的信任前提。暂缓按成员隔离本机能力、逐次审批、跨应用合并身份与外部身份服务。根据真实接入需求再评估代理式凭据交付和独立沙箱。
 
 ### Y. CLI 与工具发现
 

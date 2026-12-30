@@ -362,3 +362,20 @@ mod admission {
         assert!(timeout(tick, channel.wait()).await.is_err());
     }
 }
+
+impl RunChannel {
+    pub(crate) fn id(&self) -> &str {
+        &self.run_id
+    }
+    pub(crate) async fn access(
+        &self,
+        mut request: meepo_protocol::tool::AccessRequest,
+    ) -> Result<meepo_protocol::tool::AccessReply, String> {
+        request.run_id.clone_from(&self.run_id);
+        request.dispatch_epoch = self.epoch;
+        let peer = self.link.peer().ok_or("Identity broker offline")?;
+        peer.request::<meepo_protocol::method::AccessResolve>(&request)
+            .await
+            .map_err(|_| "Identity request failed. Check the current grant.".into())
+    }
+}

@@ -1,3 +1,4 @@
+import { Personal } from './features/settings/Personal';
 import type { Me } from './api/contract.generated';
 import { useCallback, useEffect, useState } from 'react';
 
@@ -26,7 +27,11 @@ export function App(): React.JSX.Element {
   return (
     <ToastProvider>
       <ConfirmProvider>
-        <IdentityGate key={generation} onSwitchUser={switchUser} />
+        {location.pathname === '/personal' ? (
+          <Personal />
+        ) : (
+          <IdentityGate key={generation} onSwitchUser={switchUser} />
+        )}
       </ConfirmProvider>
     </ToastProvider>
   );

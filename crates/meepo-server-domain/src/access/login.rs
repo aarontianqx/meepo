@@ -1,0 +1,397 @@
+//! Public links identify a destination, never a login. Only the initiating browser
+//! receives a bearer, and only after confirmation by the original IM sender.
+use super::*;
+use crate::{Platforms, hash_token};
+use meepo_core::Clock;
+use meepo_protocol::tool::{AccessReply, Operation};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+#[derive(Clone)]
+pub struct Window {
+    pub space: String,
+    pub app: String,
+    pub channel: String,
+    pub chat: String,
+    pub sender: String,
+    pub anchor: String,
+    pub thread: bool,
+    pub direct: bool,
+}
+impl Window {
+    pub fn actor(&self) -> Actor {
+        Actor {
+            space: self.space.clone(),
+            owner: principal(&self.app, &self.sender),
+            admin: false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Sessions {
+    links: BTreeMap<String, (i64, Window)>,
+    challenges: BTreeMap<String, Challenge>,
+    cookies: BTreeMap<String, (i64, Window)>,
+    oauth: BTreeMap<String, Flow>,
+}
+struct Challenge {
+    window: Window,
+    until: i64,
+    proof: String,
+    approved: bool,
+}
+struct Flow {
+    owner: String,
+    space: String,
+    provider: String,
+    until: i64,
+    verifier: String,
+    browser: String,
+}
+
+pub struct Access {
+    db: Arc<dyn Accounts>,
+    providers: Arc<dyn Providers>,
+    clock: Arc<dyn Clock>,
+    platforms: Arc<Platforms>,
+    sessions: Mutex<Sessions>,
+    renew: Mutex<BTreeMap<String, std::sync::Weak<Mutex<()>>>>,
+}
+fn random() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+impl Access {
+    pub fn new(
+        db: Arc<dyn Accounts>,
+        providers: Arc<dyn Providers>,
+        clock: Arc<dyn Clock>,
+        platforms: Arc<Platforms>,
+    ) -> Self {
+        Self {
+            db,
+            providers,
+            clock,
+            platforms,
+            sessions: Default::default(),
+            renew: Default::default(),
+        }
+    }
+    pub async fn invite(&self, window: Window, provider: Option<String>) -> Result<()> {
+        if self.providers.base().is_empty() || !self.db.current(window.clone()).await? {
+            return Err(denied());
+        }
+        let id = random();
+        let url = format!("{}/personal#{}", self.providers.base(), id);
+        self.sessions
+            .lock()
+            .await
+            .links
+            .insert(id, (self.clock.now_ms() + 600_000, window.clone()));
+        self.platforms
+            .get(&window.channel)?
+            .identity_card(&window, Notice::Invite { url, provider })
+            .await
+    }
+    pub async fn challenge(&self, link: &str) -> Result<(String, String, String)> {
+        let now = self.clock.now_ms();
+        let (expires, window) = self
+            .sessions
+            .lock()
+            .await
+            .links
+            .remove(link)
+            .ok_or_else(denied)?;
+        if expires <= now || !self.db.current(window.clone()).await? {
+            return Err(denied());
+        }
+        let id = random();
+        let code = id[..8].to_uppercase();
+        let proof = random();
+        self.sessions.lock().await.challenges.insert(
+            id.clone(),
+            Challenge {
+                until: now + 300000,
+                proof: hash_token(&proof),
+                window: window.clone(),
+                approved: false,
+            },
+        );
+        self.platforms
+            .get(&window.channel)?
+            .identity_card(
+                &window,
+                Notice::Confirm {
+                    id: id.clone(),
+                    code: code.clone(),
+                },
+            )
+            .await?;
+        Ok((id, code, proof))
+    }
+    pub async fn confirm_code(&self, channel: &str, sender: &str, code: &str) -> bool {
+        if code.len() != 8 {
+            return false;
+        }
+        let id = {
+            let s = self.sessions.lock().await;
+            let mut matches = s.challenges.keys().filter(|id| id.starts_with(code));
+            let Some(id) = matches.next() else {
+                return false;
+            };
+            if matches.next().is_some() {
+                return false;
+            }
+            id.clone()
+        };
+        self.confirm(channel, sender, &id, true).await
+    }
+    pub async fn confirm(&self, channel: &str, sender: &str, id: &str, yes: bool) -> bool {
+        let mut sessions = self.sessions.lock().await;
+        let Some(c) = sessions.challenges.get_mut(id) else {
+            return false;
+        };
+        if c.approved
+            || c.until <= self.clock.now_ms()
+            || c.window.channel != channel
+            || c.window.sender != sender
+        {
+            return false;
+        }
+        if yes {
+            c.approved = true
+        } else {
+            sessions.challenges.remove(id);
+        }
+        true
+    }
+    pub async fn poll(&self, id: &str, proof: &str) -> Result<Option<String>> {
+        let mut s = self.sessions.lock().await;
+        let c = s.challenges.get(id).ok_or_else(denied)?;
+        if c.until <= self.clock.now_ms() || hash_token(proof) != c.proof {
+            return Err(denied());
+        }
+        if !c.approved {
+            return Ok(None);
+        }
+        let w = s.challenges.remove(id).ok_or_else(denied)?.window;
+        let bearer = random();
+        s.cookies
+            .insert(hash_token(&bearer), (self.clock.now_ms() + 3600000, w));
+        Ok(Some(bearer))
+    }
+    pub async fn logout(&self, bearer: &str) {
+        self.sessions
+            .lock()
+            .await
+            .cookies
+            .remove(&hash_token(bearer));
+    }
+    pub async fn user(&self, bearer: &str) -> Result<Actor> {
+        let (expires, w) = self
+            .sessions
+            .lock()
+            .await
+            .cookies
+            .get(&hash_token(bearer))
+            .cloned()
+            .ok_or_else(denied)?;
+        if expires <= self.clock.now_ms() || !self.db.current(w.clone()).await? {
+            return Err(denied());
+        }
+        Ok(w.actor())
+    }
+    pub async fn dashboard(&self, a: Actor) -> Result<Dashboard> {
+        let mut d = self.db.dashboard(a.clone(), self.clock.now_ms()).await?;
+        d.providers = self.providers.list(&a.space);
+        if !a.admin {
+            d.providers.retain(|p| {
+                d.bindings
+                    .iter()
+                    .any(|b| b.policy.enabled && b.provider == p.id)
+            });
+        }
+        Ok(d)
+    }
+    pub async fn change(&self, a: Actor, c: Change, browser: &str) -> Result<Option<String>> {
+        let now = self.clock.now_ms();
+        let d = self.dashboard(a.clone()).await?;
+        let check = |id: &str| d.providers.iter().find(|p| p.id == id).ok_or_else(invalid);
+        let (p, m) = match c {
+            Change::Configure { provider, policy } if a.admin => {
+                if policy.allow_exec && !check(&provider)?.allow_exec {
+                    return Err(denied());
+                }
+                check(&provider)?;
+                (provider, Mutation::Configure(policy))
+            }
+            Change::Connect { provider, token } => {
+                if check(&provider)?.oauth || token.is_empty() || token.len() > 8192 {
+                    return Err(invalid());
+                }
+                let account = self.providers.verify(&provider, &token).await?;
+                (provider, Mutation::Save(account))
+            }
+            Change::OAuth { provider } => {
+                if !check(&provider)?.oauth {
+                    return Err(invalid());
+                }
+                let state = random();
+                let verifier = format!("{}{}", random(), random());
+                let url = self.providers.authorize_url(&provider, &state, &verifier)?;
+                self.sessions.lock().await.oauth.insert(
+                    state,
+                    Flow {
+                        owner: a.owner,
+                        space: a.space,
+                        provider,
+                        until: now + 600000,
+                        verifier,
+                        browser: hash_token(browser),
+                    },
+                );
+                return Ok(Some(url));
+            }
+            Change::Grant {
+                provider,
+                connection,
+                exec,
+            } => {
+                if exec && (a.admin || !check(&provider)?.allow_exec) {
+                    return Err(denied());
+                }
+                check(&provider)?;
+                (provider, Mutation::Grant(connection, exec))
+            }
+            Change::Revoke { provider } => (provider, Mutation::Revoke),
+            Change::Delete { connection } => (String::new(), Mutation::Delete(connection)),
+            Change::Cancel => (String::new(), Mutation::Cancel),
+            _ => return Err(denied()),
+        };
+        self.db.change(a, p, m, now).await?;
+        Ok(None)
+    }
+    pub async fn complete(&self, a: Actor, browser: &str, state: &str, code: &str) -> Result<()> {
+        let flow = self
+            .sessions
+            .lock()
+            .await
+            .oauth
+            .remove(state)
+            .ok_or_else(denied)?;
+        let now = self.clock.now_ms();
+        if flow.until <= now
+            || flow.owner != a.owner
+            || flow.space != a.space
+            || flow.browser != hash_token(browser)
+            || code.is_empty()
+        {
+            return Err(denied());
+        }
+        let account = self
+            .providers
+            .exchange(&flow.provider, code, &flow.verifier, now)
+            .await?;
+        self.db
+            .change(a, flow.provider, Mutation::Save(account), now)
+            .await
+    }
+    pub async fn check(&self, worker: String, report: AccessCheck) -> Result<Vec<String>> {
+        let mut stale = report
+            .grants
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        for g in self.db.check(worker, report).await? {
+            if self
+                .providers
+                .scopes(&g.provider)
+                .is_ok_and(|spaces| spaces.is_empty() || spaces.contains(&g.space))
+            {
+                stale.remove(&g.handle);
+            }
+        }
+        Ok(stale.into_iter().collect())
+    }
+
+    pub async fn resolve(&self, worker: &str, r: AccessRequest) -> Result<AccessReply> {
+        if r.command.len() > 128
+            || r.provider.len() > 128
+            || r.command.is_empty()
+            || !r
+                .command
+                .bytes()
+                .all(|v| v.is_ascii_alphanumeric() || b"_-.".contains(&v))
+            || (r.operation == Operation::Exec && !self.providers.exec(&r.provider))
+        {
+            return Err(invalid());
+        }
+        let spaces = self.providers.scopes(&r.provider)?;
+        let mut refreshing = None;
+        loop {
+            let now = self.clock.now_ms();
+            match self
+                .db
+                .authorize(worker.into(), r.clone(), spaces.clone(), now)
+                .await?
+            {
+                Decision::Missing => return Ok(AccessReply::Required),
+                Decision::Block => return Ok(AccessReply::Forbidden),
+                Decision::Allow(mut permit) => {
+                    if permit.account.expires.is_none_or(|e| e > now + 60000) {
+                        return Ok(AccessReply::Granted {
+                            // Shared grants need the original Run to detect an individual
+                            // switch without stopping other senders' processes.
+                            grant: format!("{}/{}", permit.grant, r.run_id),
+                            fields: permit.account.fields,
+                        });
+                    }
+                    if refreshing.is_none() {
+                        // Serialize rotating refresh tokens per account, then read the
+                        // current revision and verify the execution lease again.
+                        let lock = {
+                            let mut locks = self.renew.lock().await;
+                            locks.retain(|_, weak| weak.strong_count() > 0);
+                            let slot = locks.entry(permit.connection.clone()).or_default();
+                            slot.upgrade().unwrap_or_else(|| {
+                                let lock = Arc::new(Mutex::new(()));
+                                *slot = Arc::downgrade(&lock);
+                                lock
+                            })
+                        };
+                        refreshing = Some(lock.lock_owned().await);
+                        continue;
+                    }
+                    permit.account = self
+                        .providers
+                        .renew(&r.provider, &permit.account, now)
+                        .await?;
+                    if permit.account.expires.is_none_or(|e| e <= now + 60000) {
+                        return Err(denied());
+                    }
+                    self.db.refresh(permit, now).await?;
+                }
+            }
+        }
+    }
+    pub async fn sweep(&self) -> Result<()> {
+        let now = self.clock.now_ms();
+        {
+            let mut s = self.sessions.lock().await;
+            s.links.retain(|_, (e, _)| *e > now);
+            s.challenges.retain(|_, c| c.until > now);
+            s.cookies.retain(|_, (e, _)| *e > now);
+            s.oauth.retain(|_, f| f.until > now);
+        }
+        if !self.providers.base().is_empty() {
+            for p in self.db.advance(now).await? {
+                // Claim before delivery. An ambiguous IM error must not fan out
+                // duplicate public links. The user can always issue /auth.
+                if self.db.notified(p.run).await? {
+                    let _ = self.invite(p.window, Some(p.provider)).await;
+                }
+            }
+        }
+        Ok(())
+    }
+}

@@ -61,6 +61,23 @@ A Space manager is an `owner` or `operator`. The `member` role confers no manage
 
 `ExtensionView` contains `degraded`, `options[]` and `bindings[]`. Each option carries `alias, installationId, exportName, source, version, allowTickets, acceptsKey`. Each binding carries `alias, revision, installationId|null, exportName|null, hasKey, calls, failures, averageMs, averageQueueMs, truncated, lastError|null`. Counters aggregate calls for that Space and alias. Only authorized choices appear. A stale revision returns conflict. Use revision zero for a new alias. Omit both identifiers to disable an existing selection. Supplying a credential and requesting deletion together is invalid. Omission preserves a credential only for an unchanged selection. No response includes the credential.
 
+### Tool account management and personal sessions
+
+`GET /api/spaces/:id/identity` and `POST /api/spaces/:id/identity` require owner or operator access to that Space. They manage the shared account pool. Personal endpoints ignore Console identity headers. Send JSON and use the personal session in `Authorization: Bearer` for authenticated personal calls. The server derives owner and Space from the login. Do not log request bodies, personal URL parameters, proofs or authorization headers.
+
+| Personal endpoint             | Input and result                                                                                                                                            |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /personal-api/start`    | Consume `{link}` from the URL fragment. Returns `{id,code,proof}` after sending the IM challenge.                                                           |
+| `POST /personal-api/poll`     | Send `{id,proof}`. Returns `{session:null}` while pending or a one-time response containing the session string. Invalid, expired or denied challenges fail. |
+| `POST /personal-api/end`      | Invalidate the current personal session.                                                                                                                    |
+| `GET /personal-api/accounts`  | Return the personal dashboard.                                                                                                                              |
+| `POST /personal-api/accounts` | Apply one change. Returns `{url}` with the OAuth redirect or null.                                                                                          |
+| `POST /personal-api/oauth`    | Redeem `{state,code}` once for the initiating personal session.                                                                                             |
+
+Both dashboards contain `space` (display name), `providers[{id,name,oauth,allowExec}]`, `connections[{id,provider,label}]`, `bindings[{provider,policy,connection,exec}]`, `workers[{name,adapters}]`, `pending` provider IDs and `audit[{provider,command,operation,outcome,worker,at}]`. A missing selection has a null connection. Adapter maps associate installation IDs with reported commands.
+
+Changes use an `action` discriminator. Both scopes support `connect` with provider and token, `grant` with provider, connection ID and exec boolean, `revoke` with provider and `delete` with connection ID. Managers alone can `configure` a provider with `policy{enabled,sharedRead,sharedWrite,allowExec}`. Manager writes return an empty object. Only personal callers can initiate `oauth` with a provider or `cancel` outstanding waits in this Space. [Tool accounts](../features/tool-identity.md) defines lifetimes and policy precedence.
+
 ## 3. Global Registries and Workers
 
 | Method & Path                                     | Auth Role                                                  | Request / Query                                                                                                     | Response & Behavior                                                                                                                                                                           |

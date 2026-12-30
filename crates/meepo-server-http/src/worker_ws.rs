@@ -267,6 +267,20 @@ async fn handle_authenticated(
     let worker_id = conn.worker_id.as_str();
     let api = &state.worker_api;
     match method {
+        meepo_protocol::method::AccessResolve::METHOD => encode(
+            &state
+                .access
+                .resolve(worker_id, decode(params)?)
+                .await
+                .map_err(|e| to_rpc(&e))?,
+        ),
+        meepo_protocol::method::AccessCheck::METHOD => encode(
+            &state
+                .access
+                .check(worker_id.into(), decode(params)?)
+                .await
+                .map_err(|e| to_rpc(&e))?,
+        ),
         Reconcile::METHOD => encode(
             &api.reconcile(worker_id, decode(params)?)
                 .await

@@ -46,6 +46,15 @@ pub struct Upload {
 
 #[async_trait]
 pub trait ChatPlatform: Send + Sync {
+    async fn identity_card(
+        &self,
+        _window: &crate::access::Window,
+        _notice: crate::access::Notice,
+    ) -> Result<(), DomainError> {
+        Err(DomainError::Unavailable(
+            "Identity cards unavailable".into(),
+        ))
+    }
     /// Posts text; `uuid` makes the platform drop a repeated post of the same message. Returns
     /// the platform's id of the message.
     async fn send_text(

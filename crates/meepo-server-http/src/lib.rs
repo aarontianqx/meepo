@@ -1,6 +1,7 @@
 //! The server's transport: the worker WebSocket channel, the console REST API and the loops that
 //! dispatch queued runs and end expired leases.
 
+mod access;
 mod auth;
 mod background;
 mod console;
@@ -23,6 +24,7 @@ use std::sync::Arc;
 /// All routes of the server.
 pub fn router(state: Arc<AppState>) -> Router {
     let app = Router::new()
+        .merge(access::public(state.clone()))
         .merge(console::routes(state.clone()))
         .merge(worker_ws::routes(state.clone()))
         .merge(media::routes(state.clone()));
