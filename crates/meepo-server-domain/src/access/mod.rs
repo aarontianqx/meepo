@@ -65,6 +65,7 @@ pub enum Change {
     },
     Cancel,
 }
+#[derive(Clone)]
 pub enum Mutation {
     Configure(Policy),
     Save(Account),

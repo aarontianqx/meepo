@@ -1,9 +1,8 @@
-//! The SQLite store through its ports: ownership, fencing, claiming, leases and affinity.
+//! The PostgreSQL store through its ports: ownership, fencing, claiming, leases and affinity.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::num::NonZeroUsize;
-
+mod support;
 use meepo_core::{DomainError, Run, RunStatus};
 use meepo_protocol::dispatch::{ModelKind, RejectReason};
 use meepo_protocol::events::{CanonicalEvent, SequencedEvent};
@@ -15,21 +14,22 @@ use meepo_server_domain::{
     ModelInput, NewSpace, PromptOrigin, ProviderInput, RegistryStore, SessionStore, SpaceStore,
     SpaceUpdate, Turn, WorkerInfo, WorkerStore, hash_token,
 };
-use meepo_server_store::{SecretKey, SqliteStore};
+use meepo_server_store::{PgStore, SecretKey};
 use serde_json::json;
+use support::TestDb;
 
 const LEASE: i64 = 45_000;
 
 struct Fixture {
-    _dir: tempfile::TempDir,
-    store: SqliteStore,
+    _dir: TestDb,
+    store: PgStore,
     space_id: String,
     session_id: String,
 }
 
 async fn fixture(with_model: bool) -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(&dir.path().join("t.db"), KEY).await;
+    let dir = TestDb::new().await;
+    let store = open(&dir.url, KEY).await;
     let space = new_space(&store, "space").await;
     if with_model {
         provider(&store, "p", "sk-test").await;
@@ -47,18 +47,14 @@ async fn fixture(with_model: bool) -> Fixture {
 
 const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-async fn open(path: &std::path::Path, key: &str) -> SqliteStore {
-    SqliteStore::open(
-        path,
-        NonZeroUsize::new(2).unwrap(),
-        SecretKey::parse(key).unwrap(),
-    )
-    .await
-    .unwrap()
-    .with_recovery(0)
+async fn open(path: &str, key: &str) -> PgStore {
+    PgStore::open(path, SecretKey::parse(key).unwrap())
+        .await
+        .unwrap()
+        .with_recovery(0)
 }
 
-async fn provider(store: &SqliteStore, id: &str, api_key: &str) {
+async fn provider(store: &PgStore, id: &str, api_key: &str) {
     store
         .upsert_provider(
             ProviderInput {
@@ -88,7 +84,7 @@ fn model(id: &str, provider_id: &str) -> ModelInput {
     }
 }
 
-async fn choose(store: &SqliteStore, space_id: &str, model_id: &str) {
+async fn choose(store: &PgStore, space_id: &str, model_id: &str) {
     let choice = ModelChoice {
         model_id: Some(model_id.to_owned()),
         thinking_level: None,
@@ -152,7 +148,7 @@ async fn post(f: &Fixture, text: &str, now: i64) -> Run {
 }
 
 async fn say(
-    store: &SqliteStore,
+    store: &PgStore,
     session_id: &str,
     text: &str,
     now: i64,
@@ -165,7 +161,7 @@ async fn say(
     store.post_turn(session_id, turn, now).await
 }
 
-async fn new_space(store: &SqliteStore, name: &str) -> meepo_core::Space {
+async fn new_space(store: &PgStore, name: &str) -> meepo_core::Space {
     let input = NewSpace {
         name: name.to_owned(),
         ..NewSpace::default()
@@ -173,11 +169,11 @@ async fn new_space(store: &SqliteStore, name: &str) -> meepo_core::Space {
     store.create_space("owner", input, 0).await.unwrap()
 }
 
-async fn new_session(store: &SqliteStore, space_id: &str, now: i64) -> meepo_core::Session {
+async fn new_session(store: &PgStore, space_id: &str, now: i64) -> meepo_core::Session {
     store.create_session(space_id, "u1", now).await.unwrap()
 }
 
-async fn issue(store: &SqliteStore, space_id: &str, hash: &str) {
+async fn issue(store: &PgStore, space_id: &str, hash: &str) {
     let input = IssueEnrollment {
         space_ids: vec![space_id.to_owned()],
         issued_by: "owner".to_owned(),
@@ -1039,7 +1035,16 @@ mod capacity {
             let session = new_session(&f.store, &f.space_id, 0).await;
             say(&f.store, &session.id, "x", 1).await.unwrap();
         }
-        assert_eq!(f.store.claim_runs("w1", LEASE, 2).await.unwrap().len(), 1);
+        let mut contenders = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let store = f.store.clone();
+            contenders.spawn(async move { store.claim_runs("w1", LEASE, 2).await.unwrap().len() });
+        }
+        let mut claimed = 0;
+        while let Some(n) = contenders.join_next().await {
+            claimed += n.unwrap();
+        }
+        assert_eq!(claimed, 1);
         assert!(f.store.claim_runs("w1", LEASE, 3).await.unwrap().is_empty());
     }
 }
@@ -1054,11 +1059,10 @@ mod registry {
         assert!(!listed.contains("sk-test"));
         assert!(listed.contains("\"hasApiKey\":true"));
 
-        let disk = rusqlite::Connection::open(f._dir.path().join("t.db")).unwrap();
-        let sealed: Vec<u8> = disk
-            .query_row("SELECT api_key FROM providers WHERE id = 'p'", [], |row| {
-                row.get(0)
-            })
+        let disk = &f._dir.pool;
+        let sealed: Vec<u8> = sqlx::query_scalar("SELECT api_key FROM providers WHERE id = 'p'")
+            .fetch_one(disk)
+            .await
             .unwrap();
         assert!(!sealed.windows(7).any(|w| w == b"sk-test"));
     }
@@ -1267,7 +1271,7 @@ mod registry {
             session_id,
         } = fixture(true).await;
         drop(store);
-        let store = open(&_dir.path().join("t.db"), &"ff".repeat(32)).await;
+        let store = open(&_dir.url, &"ff".repeat(32)).await;
         let f = Fixture {
             _dir,
             store,
@@ -1450,9 +1454,7 @@ mod continuity {
                 .unwrap()
                 .is_empty()
         );
-        f.store = open(&f._dir.path().join("t.db"), KEY)
-            .await
-            .with_recovery(600);
+        f.store = open(&f._dir.url, KEY).await.with_recovery(600);
         let reply = f
             .store
             .reconcile("w1", std::slice::from_ref(&report), &[], &[], now + 59999)
@@ -1562,7 +1564,7 @@ mod continuity {
             batch_id: "batch".into(),
         };
         assert!(f.store.take_input("w1", input, 6).await.unwrap().is_empty());
-        f.store = open(&f._dir.path().join("t.db"), KEY).await;
+        f.store = open(&f._dir.url, KEY).await;
         let fallout = f
             .store
             .maintain_worker(

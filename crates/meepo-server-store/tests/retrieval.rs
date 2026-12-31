@@ -1,11 +1,13 @@
 //! Authority must survive queueing and must not survive a grant being replaced.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+mod support;
 use meepo_core::{Clock, DomainError, SessionKind, SpaceRole};
 use meepo_protocol::tool::ToolCallParams;
 use meepo_server_domain::*;
-use meepo_server_store::{Connection, SecretKey, SqliteStore};
+use meepo_server_store::{PgStore, SecretKey};
 use serde_json::{Value, json};
-use std::{num::NonZeroUsize, sync::Arc};
+use std::sync::Arc;
+use support::TestDb;
 
 struct Now;
 impl Clock for Now {
@@ -14,23 +16,19 @@ impl Clock for Now {
     }
 }
 struct Fixture {
-    store: SqliteStore,
-    db: Connection,
+    store: PgStore,
+    db: sqlx::PgPool,
     space: String,
     channel: String,
-    _dir: tempfile::TempDir,
+    _dir: TestDb,
 }
 impl Fixture {
     async fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.db");
-        let store = SqliteStore::open(
-            &path,
-            NonZeroUsize::MIN,
-            SecretKey::parse(&"12".repeat(32)).unwrap(),
-        )
-        .await
-        .unwrap();
+        let dir = TestDb::new().await;
+        let path = dir.url.clone();
+        let store = PgStore::open(&path, SecretKey::parse(&"12".repeat(32)).unwrap())
+            .await
+            .unwrap();
         let space = store
             .create_space(
                 "owner",
@@ -61,7 +59,7 @@ impl Fixture {
             .id;
         Self {
             store,
-            db: Connection::open(path).unwrap(),
+            db: dir.pool.clone(),
             space,
             channel,
             _dir: dir,
@@ -127,11 +125,12 @@ impl Fixture {
             .unwrap()
             .unwrap()
             .id;
-        self.start(&id);
+        self.start(&id).await;
         id
     }
-    fn start(&self, id: &str) {
-        self.db.execute("UPDATE runs SET status='running',worker_id='w',dispatch_epoch=2,lease_expires_at=500 WHERE id=?",[id]).unwrap();
+    async fn start(&self, id: &str) {
+        sqlx::query("UPDATE runs SET status='completed', completed_at=10 WHERE session_id=(SELECT session_id FROM runs WHERE id=$1) AND id<>$1 AND status='running'").bind(id).execute(&self.db).await.unwrap();
+        sqlx::query("UPDATE runs SET status='running',worker_id='w',dispatch_epoch=2,lease_expires_at=500 WHERE id=$1").bind(id).execute(&self.db).await.unwrap();
     }
     async fn call(&self, id: &str, name: &str, args: Value) -> Result<Value, DomainError> {
         self.store
@@ -270,7 +269,10 @@ async fn visibility_precedes_search_paging_and_neighbor_selection() {
         .unwrap();
     f.link().await;
     assert!(f.call(&member, "session_list", json!({})).await.is_err());
-    f.db.execute("UPDATE runs SET lease_expires_at=99 WHERE id=?", [&r])
+    sqlx::query("UPDATE runs SET lease_expires_at=99 WHERE id=$1")
+        .bind(&r)
+        .execute(&f.db)
+        .await
         .unwrap();
     assert!(f.call(&r, "session_list", json!({})).await.is_err());
 }
@@ -306,11 +308,11 @@ async fn membership_is_not_management_and_share_consent_is_one_shot() {
             .is_err()
     );
     let offer = f.send("a", "2", "alice", "查一下我的私聊").await;
-    f.db.execute(
-        "UPDATE runs SET status='completed',completed_at=10 WHERE id=?",
-        [&offer],
-    )
-    .unwrap();
+    sqlx::query("UPDATE runs SET status='completed',completed_at=10 WHERE id=$1")
+        .bind(&offer)
+        .execute(&f.db)
+        .await
+        .unwrap();
     for (sender, now, expected) in [
         ("bob", 11, ShareConfirmation::Unavailable),
         ("alice", 11, ShareConfirmation::Accepted),
@@ -498,11 +500,11 @@ async fn revoked_and_expired_offers_explain_the_reason_only_to_the_requester() {
     f.send("a", "first", "alice", "hello").await;
     let person = f.link().await;
     let offer = f.send("a", "second", "alice", "查我的私聊").await;
-    f.db.execute(
-        "UPDATE runs SET status='completed',completed_at=10 WHERE id=?",
-        [&offer],
-    )
-    .unwrap();
+    sqlx::query("UPDATE runs SET status='completed',completed_at=10 WHERE id=$1")
+        .bind(&offer)
+        .execute(&f.db)
+        .await
+        .unwrap();
     f.store
         .change_retrieval(&f.space, "owner", RetrievalChange::Unlink { person }, 11)
         .await
@@ -522,12 +524,11 @@ async fn revoked_and_expired_offers_explain_the_reason_only_to_the_requester() {
         );
     }
     assert_eq!(
-        f.db.query_row(
-            "SELECT used FROM search_authority WHERE subject=?",
-            [&offer],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
+        sqlx::query_scalar::<_, i64>("SELECT used FROM search_authority WHERE subject_id=$1")
+            .bind(&offer)
+            .fetch_one(&f.db)
+            .await
+            .unwrap(),
         0
     );
 }
@@ -536,10 +537,10 @@ async fn revoked_and_expired_offers_explain_the_reason_only_to_the_requester() {
 async fn isolated_publications_leave_group_history_for_the_next_regular_turn() {
     let f = Fixture::new().await;
     let first = f.send("a", "thread", "alice", "hello").await;
-    let session: String =
-        f.db.query_row("SELECT session_id FROM runs WHERE id=?", [first], |r| {
-            r.get(0)
-        })
+    let session: String = sqlx::query_scalar("SELECT session_id FROM runs WHERE id=$1")
+        .bind(&first)
+        .fetch_one(&f.db)
+        .await
         .unwrap();
     f.store
         .append_history(
@@ -554,11 +555,11 @@ async fn isolated_publications_leave_group_history_for_the_next_regular_turn() {
         .await
         .unwrap();
     let offer = f.send("a", "thread", "alice", "查我的私聊").await;
-    f.db.execute(
-        "UPDATE runs SET status='completed',completed_at=10 WHERE id=?",
-        [&offer],
-    )
-    .unwrap();
+    sqlx::query("UPDATE runs SET status='completed',completed_at=10 WHERE id=$1")
+        .bind(&offer)
+        .execute(&f.db)
+        .await
+        .unwrap();
     assert_eq!(
         f.store
             .confirm_share(&f.channel, &offer, "alice", 11)
@@ -567,25 +568,24 @@ async fn isolated_publications_leave_group_history_for_the_next_regular_turn() {
         ShareConfirmation::Accepted
     );
     f.send("a", "thread", "alice", "+我的私聊 查询").await;
-    let count = || {
-        f.db.query_row(
-            "SELECT count(*) FROM runs WHERE instr(prompt,'pending-history')>0",
-            [],
-            |r| r.get::<_, i64>(0),
+    let count = async || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM runs WHERE strpos(prompt,'pending-history')>0",
         )
+        .fetch_one(&f.db)
+        .await
         .unwrap()
     };
-    assert_eq!(count(), 0);
+    assert_eq!(count().await, 0);
     let regular = f.send("a", "thread", "alice", "continue").await;
     f.send("a", "thread", "alice", "later").await;
-    assert_eq!(count(), 1);
-    let delivered: String =
-        f.db.query_row(
-            "SELECT delivered_run_id FROM session_events WHERE external_id='previous'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    assert_eq!(count().await, 1);
+    let delivered: String = sqlx::query_scalar(
+        "SELECT delivered_run_id FROM session_events WHERE external_id='previous'",
+    )
+    .fetch_one(&f.db)
+    .await
+    .unwrap();
     assert_eq!(delivered, regular);
 }
 
@@ -593,11 +593,11 @@ async fn isolated_publications_leave_group_history_for_the_next_regular_turn() {
 async fn confirmation_before_card_settlement_and_exhausted_retries_are_durable() {
     let f = Fixture::new().await;
     let offer = f.send("a", "thread", "alice", "查我的私聊").await;
-    f.db.execute(
-        "UPDATE runs SET status='completed', completed_at=10 WHERE id=?",
-        [&offer],
-    )
-    .unwrap();
+    sqlx::query("UPDATE runs SET status='completed', completed_at=10 WHERE id=$1")
+        .bind(&offer)
+        .execute(&f.db)
+        .await
+        .unwrap();
     let mut card = CardRecord {
         channel_id: f.channel.clone(),
         run_id: offer.clone(),
@@ -755,17 +755,17 @@ async fn activation_requires_a_current_manager_link_and_never_replays_an_unbind(
 async fn queued_stop_applies_only_to_the_head_and_never_to_later_work() {
     let f = Fixture::new().await;
     let first = f.send("a", "thread", "alice", "first").await;
-    f.db.execute(
-        "UPDATE runs SET status='queued',worker_id=NULL WHERE id=?",
-        [&first],
-    )
-    .unwrap();
+    sqlx::query("UPDATE runs SET status='queued',worker_id=NULL WHERE id=$1")
+        .bind(&first)
+        .execute(&f.db)
+        .await
+        .unwrap();
     let next = f.send("a", "thread", "bob", "next").await;
-    f.db.execute(
-        "UPDATE runs SET status='queued',worker_id=NULL WHERE id=?",
-        [&next],
-    )
-    .unwrap();
+    sqlx::query("UPDATE runs SET status='queued',worker_id=NULL WHERE id=$1")
+        .bind(&next)
+        .execute(&f.db)
+        .await
+        .unwrap();
     let stop = |id: &str| WindowStop {
         channel: f.channel.clone(),
         chat: "a".into(),
@@ -839,19 +839,19 @@ async fn execution_history_requires_a_live_reference_and_the_bound_worker() {
             .await
             .is_err()
     );
-    let bind = |worker: &str| {
-        f.db.execute("UPDATE sessions SET bound_worker_id=?1, workspace_epoch=7 WHERE id=(SELECT session_id FROM runs WHERE id=?2)",[worker,&previous]).unwrap()
+    let bind = async |worker: &str| {
+        sqlx::query("UPDATE sessions SET bound_worker_id=$1, workspace_epoch=7 WHERE id=(SELECT session_id FROM runs WHERE id=$2)").bind(worker).bind(&previous).execute(&f.db).await.unwrap()
     };
-    bind("different");
+    bind("different").await;
     assert!(resolve(&run).await.unwrap().is_none());
-    bind("w");
+    bind("w").await;
     let target = resolve(&run).await.unwrap().unwrap();
     assert_eq!(target.workspace_epoch, 7);
-    f.db.execute(
-        "UPDATE sessions SET closed_at=99 WHERE id=?",
-        [target.session_id],
-    )
-    .unwrap();
+    sqlx::query("UPDATE sessions SET closed_at=99 WHERE id=$1")
+        .bind(&target.session_id)
+        .execute(&f.db)
+        .await
+        .unwrap();
     assert!(resolve(&run).await.is_err());
 }
 
@@ -898,7 +898,10 @@ async fn muted_discussion_is_local_and_maintenance_neither_consumes_it_nor_grant
     assert_eq!(compact.prompt, "new");
     let snapshot = f.store.session_snapshot(&compact.id, 0, 200).await.unwrap();
     assert!(!format!("{:?}", snapshot.events).contains("passive-"));
-    f.db.execute("UPDATE runs SET status='queued' WHERE id=?", [&first])
+    sqlx::query("UPDATE runs SET status='queued' WHERE id=$1")
+        .bind(&first)
+        .execute(&f.db)
+        .await
         .unwrap();
     assert!(
         f.store
@@ -908,7 +911,7 @@ async fn muted_discussion_is_local_and_maintenance_neither_consumes_it_nor_grant
             .events
             .is_empty()
     );
-    f.start(&first);
+    f.start(&first).await;
     assert!(f.store.thread_muted(&s.id).await.unwrap());
     let page = f
         .call(
@@ -931,22 +934,46 @@ async fn muted_discussion_is_local_and_maintenance_neither_consumes_it_nor_grant
     );
     let other = f.send("a", "other", "one", "another").await;
     assert!(f.search(&other, "passive").await.is_empty());
-    f.db.execute(
-        "UPDATE runs SET status='completed' WHERE session_id=?",
-        [&s.id],
-    )
-    .unwrap();
+    sqlx::query("UPDATE runs SET status='completed' WHERE session_id=$1")
+        .bind(&s.id)
+        .execute(&f.db)
+        .await
+        .unwrap();
     let next = f.send("a", "topic", "one", "next").await;
-    let prompt: String =
-        f.db.query_row("SELECT prompt FROM runs WHERE id=?", [next], |r| r.get(0))
-            .unwrap();
+    let prompt: String = sqlx::query_scalar("SELECT prompt FROM runs WHERE id=$1")
+        .bind(&next)
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
     assert!(
         prompt.contains("passive-102")
             && !prompt.contains("passive-000")
             && prompt.contains("--source messages")
     );
-    assert_eq!(f.db.query_row("SELECT count(*) FROM session_events WHERE session_id=? AND history_only AND delivered_run_id IS NULL",[&s.id],|r|r.get::<_,i64>(0)).unwrap(),0);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM session_events WHERE session_id=$1 AND history_only AND delivered_run_id IS NULL").bind(&s.id).fetch_one(&f.db).await.unwrap(),0);
 }
 
 #[path = "retrieval/accounts.rs"]
 mod accounts;
+
+#[tokio::test]
+async fn two_character_search_beyond_the_single_character_budget() {
+    let f = Fixture::new().await;
+    f.send("a", "first", "alice", "发布窗口").await;
+    sqlx::query(
+        "INSERT INTO visible_messages(source_id,session_id,external_id,label,author,body,recorded_at,recorded)
+        SELECT source_id,session_id,'sample-'||n,label,author,'窗口发布',recorded_at,false
+        FROM visible_messages CROSS JOIN generate_series(1,2001) n",
+    )
+    .execute(&f.db)
+    .await
+    .unwrap();
+    let run = f.send("a", "second", "alice", "find").await;
+    assert_eq!(f.search(&run, "布窗").await.len(), 1);
+    assert!(f.search(&run, "发布窗口发布").await.is_empty());
+    assert!(
+        f.call(&run, "session_search", json!({"query":"窗"}))
+            .await
+            .is_err()
+    );
+}

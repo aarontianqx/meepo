@@ -20,6 +20,7 @@ pub struct RetrievalSettings {
 }
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone)]
 pub enum RetrievalChange {
     Link {
         person: String,

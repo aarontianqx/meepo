@@ -1,28 +1,29 @@
 //! Structured questions of agents: one row each, resolved by one conditional update.
 
+use crate::db::{Connection, OptionalExtension, Row, Transaction, params};
 use async_trait::async_trait;
 use meepo_core::{DomainError, Question, QuestionAnswer, QuestionStatus};
 use meepo_server_domain::{Effect, QuestionEffects, QuestionStore, Resolution};
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::json;
 
 use crate::error::StoreError;
 use crate::rows::{append_session_event, load_session};
-use crate::store::SqliteStore;
+use crate::store::PgStore;
 
 const COLUMNS: &str = "id, session_id, run_id, idempotency_key, prompt, options, multi_select, \
      allow_other, status, created_at, expires_at, resolved_at, answer, card_id, card_message_id";
 
 #[async_trait]
-impl QuestionStore for SqliteStore {
+impl QuestionStore for PgStore {
     async fn question(&self, id: &str) -> Result<Option<Question>, DomainError> {
         let id = id.to_owned();
-        self.read(move |conn| load(conn, "id", &id)).await
+        self.read(move |conn| Box::pin(async move { load(conn, "id", &id).await }))
+            .await
     }
 
     async fn question_by_key(&self, key: &str) -> Result<Option<Question>, DomainError> {
         let key = key.to_owned();
-        self.read(move |conn| load(conn, "idempotency_key", &key))
+        self.read(move |conn| Box::pin(async move { load(conn, "idempotency_key", &key).await }))
             .await
     }
 
@@ -31,13 +32,13 @@ impl QuestionStore for SqliteStore {
         question: Question,
         now: i64,
     ) -> Result<Vec<Question>, DomainError> {
-        self.write(move |tx| {
-            load_session(tx, &question.session_id)?;
-            let previous = supersede_open(tx, &question.session_id, now)?;
+        self.write(move |tx| Box::pin(async move {
+            load_session(tx, &question.session_id).await?;
+            let previous = supersede_open(tx, &question.session_id, now).await?;
             tx.execute(
                 &format!(
-                    "INSERT INTO questions ({COLUMNS}, wake_owed, card_owed) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'open', ?9, ?10, NULL, NULL, ?11, ?12, 0, 0)"
+                    "INSERT INTO questions ({COLUMNS}, wake_owed, card_owed)
+                     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, 'open', $9, $10, NULL, NULL, $11, $12, false, false)"
                 ),
                 params![
                     question.id,
@@ -53,7 +54,7 @@ impl QuestionStore for SqliteStore {
                     question.card_id,
                     question.card_message_id,
                 ],
-            )?;
+            ).await?;
             append_session_event(
                 tx,
                 &question.session_id,
@@ -68,9 +69,9 @@ impl QuestionStore for SqliteStore {
                 }),
                 Some(&question.run_id),
                 now,
-            )?;
+            ).await?;
             Ok(previous)
-        })
+        }))
         .await
     }
 
@@ -81,7 +82,7 @@ impl QuestionStore for SqliteStore {
         now: i64,
     ) -> Result<Option<Question>, DomainError> {
         let id = id.to_owned();
-        self.write(move |tx| resolve(tx, &id, &resolution, now))
+        self.write(move |tx| Box::pin(async move { resolve(tx, &id, &resolution, now).await }))
             .await
     }
 
@@ -91,60 +92,71 @@ impl QuestionStore for SqliteStore {
         now: i64,
     ) -> Result<Option<Question>, DomainError> {
         let session_id = session_id.to_owned();
-        self.write(move |tx| Ok(supersede_open(tx, &session_id, now)?.pop()))
-            .await
+        self.write(move |tx| {
+            Box::pin(async move { Ok(supersede_open(tx, &session_id, now).await?.pop()) })
+        })
+        .await
     }
 
     async fn expired_questions(&self, now: i64) -> Result<Vec<Question>, DomainError> {
         self.read(move |conn| {
-            query(
-                conn,
-                &format!(
-                    "SELECT {COLUMNS} FROM questions WHERE status = 'open' AND expires_at <= ?1"
-                ),
-                params![now],
-            )
+            Box::pin(async move {
+                query(
+                    conn,
+                    &format!(
+                        "SELECT {COLUMNS} FROM questions WHERE status = 'open' AND expires_at <= $1"
+                    ),
+                    params![now],
+                )
+                .await
+            })
         })
         .await
     }
 
     async fn questions_of_closed_sessions(&self) -> Result<Vec<Question>, DomainError> {
         self.read(move |conn| {
-            query(
-                conn,
-                &format!(
-                    "SELECT {COLUMNS} FROM questions WHERE status = 'open' AND session_id IN \
+            Box::pin(async move {
+                query(
+                    conn,
+                    &format!(
+                        "SELECT {COLUMNS} FROM questions WHERE status = 'open' AND session_id IN \
                      (SELECT id FROM sessions WHERE closed_at IS NOT NULL)"
-                ),
-                [],
-            )
+                    ),
+                    &[],
+                )
+                .await
+            })
         })
         .await
     }
 
     async fn pending_question_effects(&self) -> Result<Vec<QuestionEffects>, DomainError> {
         self.read(move |conn| {
-            let mut statement = conn.prepare(&format!(
-                "SELECT {COLUMNS}, wake_owed, card_owed FROM questions \
-                 WHERE wake_owed = 1 OR card_owed = 1 ORDER BY created_at"
-            ))?;
-            let rows = statement
-                .query_map([], |row| {
-                    Ok((
-                        question_from_row(row)?,
-                        row.get::<_, bool>(15)?,
-                        row.get::<_, bool>(16)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(rows
-                .into_iter()
-                .map(|(question, wake, card)| QuestionEffects {
-                    question,
-                    wake,
-                    card,
-                })
-                .collect())
+            Box::pin(async move {
+                let statement = conn.statement(&format!(
+                    "SELECT {COLUMNS}, wake_owed, card_owed FROM questions \
+                 WHERE wake_owed = TRUE OR card_owed = TRUE ORDER BY created_at"
+                ));
+                let rows = statement
+                    .map(&[], |row| {
+                        Ok((
+                            question_from_row(row)?,
+                            row.get::<_, bool>(15)?,
+                            row.get::<_, bool>(16)?,
+                        ))
+                    })
+                    .await?
+                    .collect::<crate::db::Result<Vec<_>>>()?;
+                Ok(rows
+                    .into_iter()
+                    .map(|(question, wake, card)| QuestionEffects {
+                        question,
+                        wake,
+                        card,
+                    })
+                    .collect())
+            })
         })
         .await
     }
@@ -152,43 +164,52 @@ impl QuestionStore for SqliteStore {
     async fn mark_effect_done(&self, id: &str, effect: Effect) -> Result<(), DomainError> {
         let id = id.to_owned();
         self.write(move |tx| {
-            let column = match effect {
-                Effect::Wake => "wake_owed",
-                Effect::Card => "card_owed",
-            };
-            tx.execute(
-                &format!("UPDATE questions SET {column} = 0 WHERE id = ?1"),
-                [&id],
-            )?;
-            Ok(())
+            Box::pin(async move {
+                let column = match effect {
+                    Effect::Wake => "wake_owed",
+                    Effect::Card => "card_owed",
+                };
+                tx.execute(
+                    &format!("UPDATE questions SET {column} = false WHERE id = $1"),
+                    params![&id],
+                )
+                .await?;
+                Ok(())
+            })
         })
         .await
     }
 }
 
-fn load(conn: &Connection, column: &str, value: &str) -> Result<Option<Question>, StoreError> {
+async fn load(
+    conn: &Connection,
+    column: &str,
+    value: &str,
+) -> Result<Option<Question>, StoreError> {
     Ok(conn
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM questions WHERE {column} = ?1"),
-            [value],
+        .one(
+            &format!("SELECT {COLUMNS} FROM questions WHERE {column} = $1"),
+            params![value],
             question_from_row,
         )
+        .await
         .optional()?)
 }
 
-fn query(
+async fn query(
     conn: &Connection,
     sql: &str,
-    params: impl rusqlite::Params,
+    params: crate::db::Params<'_>,
 ) -> Result<Vec<Question>, StoreError> {
-    let mut statement = conn.prepare(sql)?;
+    let statement = conn.statement(sql);
     let rows = statement
-        .query_map(params, question_from_row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .map(params, question_from_row)
+        .await?
+        .collect::<crate::db::Result<Vec<_>>>()?;
     Ok(rows)
 }
 
-fn question_from_row(row: &Row) -> rusqlite::Result<Question> {
+fn question_from_row(row: &Row) -> crate::db::Result<Question> {
     let status: String = row.get(8)?;
     let options: String = row.get(5)?;
     let answer: Option<String> = row.get(12)?;
@@ -212,21 +233,22 @@ fn question_from_row(row: &Row) -> rusqlite::Result<Question> {
 }
 
 /// Ends the session's open question as superseded; the questions that were ended.
-fn supersede_open(
+async fn supersede_open(
     tx: &Transaction,
     session_id: &str,
     now: i64,
 ) -> Result<Vec<Question>, StoreError> {
     let open: Vec<String> = {
-        let mut statement =
-            tx.prepare("SELECT id FROM questions WHERE session_id = ?1 AND status = 'open'")?;
+        let statement =
+            tx.statement("SELECT id FROM questions WHERE session_id = $1 AND status = 'open'");
         statement
-            .query_map([session_id], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?
+            .map(params![session_id], |row| row.get(0))
+            .await?
+            .collect::<crate::db::Result<_>>()?
     };
     let mut ended = Vec::new();
     for id in open {
-        if let Some(question) = resolve(tx, &id, &Resolution::Superseded, now)? {
+        if let Some(question) = resolve(tx, &id, &Resolution::Superseded, now).await? {
             ended.push(question);
         }
     }
@@ -234,7 +256,7 @@ fn supersede_open(
 }
 
 /// The conditional update that makes exactly one resolution win.
-fn resolve(
+async fn resolve(
     tx: &Transaction,
     id: &str,
     resolution: &Resolution,
@@ -248,8 +270,8 @@ fn resolve(
     };
     let wake = matches!(status, QuestionStatus::Answered | QuestionStatus::Expired);
     let changed = tx.execute(
-        "UPDATE questions SET status = ?2, resolved_at = ?3, answer = ?4, wake_owed = ?5, \
-         card_owed = 1 WHERE id = ?1 AND status = 'open'",
+        "UPDATE questions SET status = $2, resolved_at = $3, answer = $4::jsonb, wake_owed = $5, \
+         card_owed = TRUE WHERE id = $1 AND status = 'open'",
         params![
             id,
             status.as_str(),
@@ -257,12 +279,13 @@ fn resolve(
             answer.map(serde_json::to_string).transpose()?,
             wake
         ],
-    )?;
+    ).await?;
     if changed == 0 {
         return Ok(None);
     }
-    let question =
-        load(tx, "id", id)?.ok_or_else(|| DomainError::NotFound(format!("question {id}")))?;
+    let question = load(tx, "id", id)
+        .await?
+        .ok_or_else(|| DomainError::NotFound(format!("question {id}")))?;
     append_session_event(
         tx,
         &question.session_id,
@@ -274,6 +297,7 @@ fn resolve(
         }),
         None,
         now,
-    )?;
+    )
+    .await?;
     Ok(Some(question))
 }

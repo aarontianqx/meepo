@@ -165,7 +165,7 @@ async fn confirmation_is_author_only_and_group_journal_never_sees_private_eviden
 
     // Only the edit survives a restart. Even past expiry the consumed offer
     // must say confirmed, and must never enqueue a second publication.
-    let stack = c.stack.restart_after(|_| {}).await;
+    let stack = c.stack.restart_after(async |_, _| {}).await;
     stack.clock.advance(Duration::from_secs(901));
     eventually("the original offer to show confirmation", || async {
         c.feishu.cards()[&id].text() == "✓ 已确认分享"
@@ -261,13 +261,10 @@ async fn interleaved_senders_cannot_borrow_the_first_senders_authority() {
         }
     }
     support::eventually("three inputs queued", || async {
-        let db = rusqlite::Connection::open(c.stack.db_path()).unwrap();
-        db.query_row(
-            "SELECT count(*) FROM runs WHERE session_id IS NOT NULL",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .unwrap()
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM runs WHERE session_id IS NOT NULL")
+            .fetch_one(&c.stack.db.pool)
+            .await
+            .unwrap()
             == 3
     })
     .await;

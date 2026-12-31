@@ -3,7 +3,7 @@
 use super::*;
 use crate::SecretKey;
 
-pub(super) fn apply(
+pub(super) async fn apply(
     db: &Db,
     key: &SecretKey,
     a: Actor,
@@ -15,8 +15,8 @@ pub(super) fn apply(
     match change {
         Mutation::Configure(v) if a.admin => {
             db.execute(
-                "INSERT INTO access_policy(space,provider,enabled,allow_shared,allow_exec) VALUES(?,?,?,?,?)
-                 ON CONFLICT(space, provider) DO UPDATE
+                "INSERT INTO access_policy(space_id,provider_key,enabled,allow_shared,allow_exec) VALUES($1,$2,$3,$4,$5)
+                 ON CONFLICT(space_id, provider_key) DO UPDATE
                  SET enabled=excluded.enabled, allow_shared=excluded.allow_shared, allow_exec=excluded.allow_exec",
                 params![
                     a.space,
@@ -25,112 +25,127 @@ pub(super) fn apply(
                     v.allow_shared,
                     v.allow_exec
                 ],
-            )?;
+            ).await?;
             db.execute(
                 "DELETE FROM access_pending
-                 WHERE provider=? AND (NOT ? OR (requires_exec AND NOT ?)) AND run IN (SELECT id
-                 FROM runs WHERE space_id=?)",
+                 WHERE provider_key=$1 AND (NOT $2 OR (requires_exec AND NOT $3)) AND run_id IN (SELECT id
+                 FROM runs WHERE space_id=$4)",
                 params![p, v.enabled, v.allow_exec, a.space],
-            )?;
+            )
+            .await?;
             if !v.enabled || !v.allow_exec {
                 db.execute(
                     "UPDATE access_grants
-                     SET id=lower(hex(randomblob(16))), allow_exec=0
-                     WHERE space=? AND provider=? AND (allow_exec OR ?)",
+                     SET id=gen_random_uuid()::text, allow_exec = FALSE
+                     WHERE space_id=$1 AND provider_key=$2 AND (allow_exec OR $3)",
                     params![a.space, p, !v.enabled],
-                )?;
+                )
+                .await?;
             }
             db.execute(
                 "UPDATE access_grants
-                 SET id=lower(hex(randomblob(16)))
-                 WHERE space=? AND owner=? AND provider=?",
+                 SET id=gen_random_uuid()::text
+                 WHERE space_id=$1 AND owner=$2 AND provider_key=$3",
                 binding,
-            )?;
+            )
+            .await?;
         }
         Mutation::Save(account) => {
-            let enabled: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM access_policy WHERE space=? AND provider=? AND enabled)",
+            let enabled: bool = db.one(
+                "SELECT EXISTS(SELECT 1 FROM access_policy WHERE space_id=$1 AND provider_key=$2 AND enabled)",
                 params![a.space, p],
                 |r| r.get(0),
-            )?;
+            ).await?;
             if !enabled {
                 return Err(denied().into());
             }
             let id = db
-                .query_row(
+                .one(
                     "SELECT id FROM access_connections
-                     WHERE owner=? AND provider=? AND account=?",
+                     WHERE owner=$1 AND provider_key=$2 AND account=$3",
                     params![a.owner, p, account.id],
                     |r| r.get::<_, String>(0),
                 )
+                .await
                 .optional()?
                 .unwrap_or_else(|| new_id("conn"));
             db.execute(
-                "UPDATE access_grants SET id=lower(hex(randomblob(16))) WHERE connection=?",
-                [&id],
-            )?;
+                "UPDATE access_grants SET id=gen_random_uuid()::text WHERE connection_id=$1",
+                params![&id],
+            )
+            .await?;
             let sealed = key.seal(&id, &serde_json::to_string(&account)?)?;
             db.execute(
-                "INSERT INTO access_connections VALUES(?,?,?,?,?,?,1)
+                "INSERT INTO access_connections VALUES($1,$2,$3,$4,$5,$6,1)
                  ON CONFLICT(id) DO UPDATE
-                 SET label=excluded.label, sealed=excluded.sealed, revision=revision+1",
+                 SET label=excluded.label, sealed=excluded.sealed, revision=access_connections.revision+1",
                 params![id, a.owner, p, account.id, account.label, sealed],
-            )?;
+            ).await?;
         }
         Mutation::Grant(id, exec) => {
             if a.admin && exec {
                 return Err(denied().into());
             }
-            let valid: bool = db.query_row(
+            let valid: bool = db.one(
                 "SELECT EXISTS(SELECT 1 FROM access_connections c JOIN access_policy p ON
-                 p.provider=c.provider WHERE p.space=? AND c.owner=? AND c.provider=? AND c.id=? AND
-                 p.enabled AND (NOT ? OR p.allow_exec) AND (NOT ? OR p.allow_shared))",
+                 p.provider_key=c.provider_key WHERE p.space_id=$1 AND c.owner=$2 AND c.provider_key=$3 AND c.id=$4 AND
+                 p.enabled AND (NOT $5 OR p.allow_exec) AND (NOT $6 OR p.allow_shared))",
                 params![a.space, a.owner, p, id, exec, a.admin],
                 |r| r.get(0),
-            )?;
+            ).await?;
             if !valid {
                 return Err(denied().into());
             }
             db.execute(
-                "INSERT INTO access_grants VALUES(?,?,?,?,?,?)
-                 ON CONFLICT(space, owner, provider) DO UPDATE
-                 SET id=excluded.id, connection=excluded.connection, allow_exec=excluded.allow_exec",
+                "INSERT INTO access_grants VALUES($1,$2,$3,$4,$5,$6)
+                 ON CONFLICT(space_id, owner, provider_key) DO UPDATE
+                 SET id=excluded.id, connection_id=excluded.connection_id, allow_exec=excluded.allow_exec",
                 params![new_id("grant"), a.space, a.owner, p, id, exec],
-            )?;
+            ).await?;
         }
         Mutation::Revoke => {
             // A tombstone prevents a revoked personal identity silently becoming shared.
             db.execute(
                 "UPDATE access_grants
-                 SET connection=NULL, id=lower(hex(randomblob(16))), allow_exec=0
-                 WHERE space=? AND owner=? AND provider=?",
+                 SET connection_id=NULL, id=gen_random_uuid()::text, allow_exec = FALSE
+                 WHERE space_id=$1 AND owner=$2 AND provider_key=$3",
                 binding,
-            )?;
+            )
+            .await?;
         }
         Mutation::Cancel => {
             db.execute(
                 "DELETE FROM access_pending
-                 WHERE principal=? AND run IN (SELECT id FROM runs WHERE space_id=?)",
+                 WHERE principal=$1 AND run_id IN (SELECT id FROM runs WHERE space_id=$2)",
                 params![a.owner, a.space],
-            )?;
+            )
+            .await?;
         }
         Mutation::Delete(id) => {
             db.execute(
                 "UPDATE access_grants
-                 SET connection=NULL, id=lower(hex(randomblob(16))), allow_exec=0
-                 WHERE connection=? AND owner=?",
+                 SET connection_id=NULL, id=gen_random_uuid()::text, allow_exec = FALSE
+                 WHERE connection_id=$1 AND owner=$2",
                 params![id, a.owner],
-            )?;
-            if db.execute(
-                "DELETE FROM access_connections WHERE id=? AND owner=?",
-                params![id, a.owner],
-            )? != 1
+            )
+            .await?;
+            if db
+                .execute(
+                    "DELETE FROM access_connections WHERE id=$1 AND owner=$2",
+                    params![id, a.owner],
+                )
+                .await?
+                != 1
             {
                 return Err(denied().into());
             }
         }
         _ => return Err(denied().into()),
     }
-    db.execute("DELETE FROM access_pending WHERE expires<=?", [now])?;
+    db.execute(
+        "DELETE FROM access_pending WHERE expires_at<=$1",
+        params![now],
+    )
+    .await?;
     Ok(())
 }

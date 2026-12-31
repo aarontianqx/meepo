@@ -2,28 +2,22 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::num::NonZeroUsize;
-
+mod support;
 use meepo_core::{RunStatus, SessionKind, SessionStatus};
 use meepo_server_domain::{
     CardRecord, ChatMessage, HistoryEntry, ImStore, NewSpace, OpenWindow, SessionStore, SpaceStore,
 };
-use meepo_server_store::{SecretKey, SqliteStore};
+use meepo_server_store::{PgStore, SecretKey};
 use serde_json::json;
+use support::TestDb;
 
 const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const CHANNEL: &str = "chn_1";
 
-async fn open() -> (SqliteStore, String, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
+async fn open() -> (PgStore, String, TestDb) {
+    let dir = TestDb::new().await;
     let key = SecretKey::parse(KEY).unwrap();
-    let store = SqliteStore::open(
-        &dir.path().join("im.db"),
-        NonZeroUsize::new(2).unwrap(),
-        key,
-    )
-    .await
-    .unwrap();
+    let store = PgStore::open(&dir.url, key).await.unwrap();
     let input = NewSpace {
         name: "s".to_owned(),
         ..NewSpace::default()

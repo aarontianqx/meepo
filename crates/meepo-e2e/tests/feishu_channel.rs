@@ -116,7 +116,7 @@ mod private_chat {
                 } else {
                     10
                 }));
-            let stack = stack.restart_after(|_| {}).await;
+            let stack = stack.restart_after(async |_, _| {}).await;
             feishu.connected().await;
             eventually("delivery result", || async {
                 let runs = stack.console.get(&path).await;

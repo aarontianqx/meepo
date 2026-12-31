@@ -2,9 +2,9 @@
 //! Each row snapshots the maximum scope. Current bindings and membership can only narrow it.
 mod query;
 
+use crate::db::{Connection, OptionalExtension, params};
 use meepo_core::{DomainError, Session, SessionStatus, new_id};
 use meepo_server_domain::{CardRecord, ChatMessage, ChatTurn, Initiator, ShareConfirmation, Turn};
-use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
     error::StoreError,
@@ -31,16 +31,16 @@ impl Authority {
         self.request.as_deref()
     }
 
-    pub(crate) fn save(&self, db: &Connection, id: &str) -> Result<()> {
+    pub(crate) async fn save(&self, db: &Connection, id: &str) -> Result<()> {
         if matches!(self.mode.as_str(), "dm" | "group" | "share" | "offer")
             && let Some(person) = &self.person
         {
-            crate::access::origin(db, id, person)?;
+            crate::access::origin(db, id, person).await?;
         }
         db.execute(
             "INSERT INTO search_authority
-             (subject,space,source,person,link,member,generation,service,mode,request)
-             VALUES(?,?,?,?,?,?,?,?,?,?)",
+             (subject_id,space_id,source_id,person_id,link,member,generation,service,mode,request)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
             params![
                 id,
                 self.space,
@@ -53,15 +53,16 @@ impl Authority {
                 self.mode,
                 self.request
             ],
-        )?;
+        )
+        .await?;
         Ok(())
     }
-    fn load(db: &Connection, id: &str) -> Result<Option<Self>> {
+    async fn load(db: &Connection, id: &str) -> Result<Option<Self>> {
         let row = db
-            .query_row(
-                "SELECT space,source,person,link,member,generation,service,mode,request
-             FROM search_authority WHERE subject=?",
-                [id],
+            .one(
+                "SELECT space_id,source_id,person_id,link,member,generation,service,mode,request
+             FROM search_authority WHERE subject_id=$1",
+                params![id],
                 |r| {
                     Ok(Self {
                         space: r.get(0)?,
@@ -76,36 +77,39 @@ impl Authority {
                     })
                 },
             )
+            .await
             .optional()?;
         Ok(row)
     }
 
-    fn valid(&self, db: &Connection) -> Result<bool> {
+    async fn valid(&self, db: &Connection) -> Result<bool> {
         let sql="SELECT
-          (?2 IS NULL OR EXISTS(SELECT 1 FROM search_sources s JOIN channels c ON c.id=s.channel_id
-                                 WHERE s.id=?2 AND c.space_id=?1))
-          AND (?3 IS NULL OR EXISTS(SELECT 1 FROM im_people WHERE id=?3
-                                 AND (?4 IS NULL OR (link=?4 AND member=?5))))
-          AND (?5 IS NULL OR EXISTS(SELECT 1 FROM space_members WHERE space_id=?1
-                                 AND user_id=?5 AND generation=?6
-                                 AND (?3 IS NOT NULL OR role IN ('owner','operator'))))
-          AND (?7 IS NULL OR EXISTS(SELECT 1 FROM webhook_tokens WHERE space_id=?1 AND search_grant=?7))";
-        Ok(db.query_row(
-            sql,
-            params![
-                self.space,
-                self.source,
-                self.person,
-                self.link,
-                self.member,
-                self.generation,
-                self.service
-            ],
-            |r| r.get(0),
-        )?)
+          ($2 IS NULL OR EXISTS(SELECT 1 FROM search_sources s JOIN channels c ON c.id=s.channel_id
+                                 WHERE s.id=$2 AND c.space_id=$1))
+          AND ($3 IS NULL OR EXISTS(SELECT 1 FROM im_people WHERE id=$3
+                                 AND ($4 IS NULL OR (link=$4 AND member=$5))))
+          AND ($5 IS NULL OR EXISTS(SELECT 1 FROM space_members WHERE space_id=$1
+                                 AND user_id=$5 AND generation=$6
+                                 AND ($3 IS NOT NULL OR role IN ('owner','operator'))))
+          AND ($7 IS NULL OR EXISTS(SELECT 1 FROM webhook_tokens WHERE space_id=$1 AND search_grant=$7))";
+        Ok(db
+            .one(
+                sql,
+                params![
+                    self.space,
+                    self.source,
+                    self.person,
+                    self.link,
+                    self.member,
+                    self.generation,
+                    self.service
+                ],
+                |r| r.get(0),
+            )
+            .await?)
     }
-    fn scopes(&self, db: &Connection) -> Result<Vec<&'static str>> {
-        if !self.valid(db)? {
+    async fn scopes(&self, db: &Connection) -> Result<Vec<&'static str>> {
+        if !self.valid(db).await? {
             return Ok(vec![]);
         }
         Ok(match self.mode.as_str() {
@@ -123,7 +127,12 @@ impl Authority {
     }
 }
 
-pub(crate) fn delegate(db: &Connection, space: &str, id: &str, actor: Initiator) -> Result<()> {
+pub(crate) async fn delegate(
+    db: &Connection,
+    space: &str,
+    id: &str,
+    actor: Initiator,
+) -> Result<()> {
     let mut a = Authority {
         space: space.into(),
         mode: "background".into(),
@@ -131,16 +140,17 @@ pub(crate) fn delegate(db: &Connection, space: &str, id: &str, actor: Initiator)
     };
     match actor {
         Initiator::System => return Ok(()),
-        Initiator::Run(parent) => return inherit(db, space, &parent, id),
+        Initiator::Run(parent) => return inherit(db, space, &parent, id).await,
         Initiator::Console(user) => {
             a.mode = "console".into();
             a.generation = db
-                .query_row(
+                .one(
                     "SELECT generation FROM space_members
-                  WHERE space_id=? AND user_id=? AND role IN ('owner','operator')",
+                  WHERE space_id=$1 AND user_id=$2 AND role IN ('owner','operator')",
                     params![space, user],
                     |r| r.get(0),
                 )
+                .await
                 .optional()?;
             if a.generation.is_none() {
                 a.mode = "unknown".into();
@@ -149,11 +159,12 @@ pub(crate) fn delegate(db: &Connection, space: &str, id: &str, actor: Initiator)
         }
         Initiator::Webhook(hash) => {
             a.service = db
-                .query_row(
-                    "SELECT search_grant FROM webhook_tokens WHERE space_id=? AND token_hash=?",
+                .one(
+                    "SELECT search_grant FROM webhook_tokens WHERE space_id=$1 AND token_hash=$2",
                     params![space, hash],
                     |r| r.get(0),
                 )
+                .await
                 .optional()?
                 .ok_or_else(|| DomainError::Unauthorized("Webhook credential changed".into()))?;
             if a.service.is_none() {
@@ -161,12 +172,12 @@ pub(crate) fn delegate(db: &Connection, space: &str, id: &str, actor: Initiator)
             }
         }
     }
-    a.save(db, id)
+    a.save(db, id).await
 }
 
-pub(crate) fn inherit(db: &Connection, space: &str, parent: &str, id: &str) -> Result<()> {
-    db.execute("INSERT OR IGNORE INTO access_origins(subject,principal,channel,sender) SELECT ?,principal,channel,sender FROM access_origins WHERE subject=?",params![id,parent])?;
-    if let Some(mut a) = Authority::load(db, parent)?
+pub(crate) async fn inherit(db: &Connection, space: &str, parent: &str, id: &str) -> Result<()> {
+    db.execute("INSERT INTO access_origins(subject_id,principal,channel_id,sender) SELECT $1,principal,channel_id,sender FROM access_origins WHERE subject_id=$2 ON CONFLICT DO NOTHING",params![id,parent]).await?;
+    if let Some(mut a) = Authority::load(db, parent).await?
         && a.space == space
         && !matches!(a.mode.as_str(), "share" | "offer" | "unknown")
     {
@@ -175,45 +186,50 @@ pub(crate) fn inherit(db: &Connection, space: &str, parent: &str, id: &str) -> R
         }
         a.request = None;
         a.mode = "background".into();
-        a.save(db, id)?;
+        a.save(db, id).await?;
     }
     Ok(())
 }
 
 /// An authorization continuation completes the same interactive request.
 /// Preserve its original scope ceiling and the live membership checks.
-pub(crate) fn resume(db: &Connection, parent: &str, id: &str) -> Result<()> {
-    let a = Authority::load(db, parent)?
+pub(crate) async fn resume(db: &Connection, parent: &str, id: &str) -> Result<()> {
+    let a = Authority::load(db, parent)
+        .await?
         .filter(|a| matches!(a.mode.as_str(), "dm" | "group"))
         .ok_or_else(|| DomainError::Fenced("Request no longer interactive".into()))?;
-    a.save(db, id)?;
-    db.execute("UPDATE access_origins SET resumed=1 WHERE subject=?", [id])?;
+    a.save(db, id).await?;
+    db.execute(
+        "UPDATE access_origins SET resumed = TRUE WHERE subject_id=$1",
+        params![id],
+    )
+    .await?;
     Ok(())
 }
 
-pub(crate) fn mergeable(db: &Connection, first: &str, next: &str) -> Result<bool> {
-    let Some(a) = Authority::load(db, first)? else {
+pub(crate) async fn mergeable(db: &Connection, first: &str, next: &str) -> Result<bool> {
+    let Some(a) = Authority::load(db, first).await? else {
         return Ok(false);
     };
     Ok(a.request.is_none()
         && a.mode != "background"
-        && Authority::load(db, next)?.as_ref() == Some(&a))
+        && Authority::load(db, next).await?.as_ref() == Some(&a))
 }
 
-pub(crate) fn isolated(db: &Connection, id: &str) -> Result<bool> {
-    Ok(db.query_row(
-      "SELECT EXISTS(SELECT 1 FROM search_authority WHERE subject=? AND mode IN ('offer','share'))",
-      [id],|r|r.get(0))?)
+pub(crate) async fn isolated(db: &Connection, id: &str) -> Result<bool> {
+    Ok(db.one(
+      "SELECT EXISTS(SELECT 1 FROM search_authority WHERE subject_id=$1 AND mode IN ('offer','share'))",
+      params![id],|r|r.get(0)).await?)
 }
 
-pub(crate) fn access(
+pub(crate) async fn access(
     db: &Connection,
     id: &str,
 ) -> Result<(
     Vec<&'static str>,
     Option<meepo_protocol::dispatch::PrivateShare>,
 )> {
-    let Some(a) = Authority::load(db, id)? else {
+    let Some(a) = Authority::load(db, id).await? else {
         return Ok((vec![], None));
     };
     use meepo_protocol::dispatch::PrivateShare;
@@ -225,14 +241,21 @@ pub(crate) fn access(
         _ => None,
     };
     // Never fall through to a regular session runner if a share becomes unavailable.
-    Ok((a.scopes(db)?, share))
+    Ok((a.scopes(db).await?, share))
 }
 
-pub(crate) fn offer(db: &Connection, id: &str) -> Result<bool> {
-    Ok(Authority::load(db, id)?.is_some_and(|a| a.mode == "offer"))
+pub(crate) async fn offer(db: &Connection, id: &str) -> Result<bool> {
+    Ok(Authority::load(db, id)
+        .await?
+        .is_some_and(|a| a.mode == "offer"))
 }
 
-pub(crate) fn unverified(db: &Connection, session: &Session, id: &str, turn: &Turn) -> Result<()> {
+pub(crate) async fn unverified(
+    db: &Connection,
+    session: &Session,
+    id: &str,
+    turn: &Turn,
+) -> Result<()> {
     if let Turn::Chat(chat) = turn {
         Authority {
             space: session.space_id.clone(),
@@ -240,29 +263,30 @@ pub(crate) fn unverified(db: &Connection, session: &Session, id: &str, turn: &Tu
             mode: "unknown".into(),
             ..Default::default()
         }
-        .save(db, id)?;
+        .save(db, id)
+        .await?;
     }
     Ok(())
 }
 
 /// Passive discussion is searchable only inside the original conversation.
-pub(crate) fn passive(
+pub(crate) async fn passive(
     db: &Connection,
     channel: &str,
     s: &Session,
     message: &ChatMessage,
     now: i64,
 ) -> Result<()> {
-    if let Some(a) = inbound(db, channel, s, message, now)? {
+    if let Some(a) = inbound(db, channel, s, message, now).await? {
         db.execute(
-            "UPDATE visible_messages SET local_only=1 WHERE source=? AND session=? AND external=?",
+            "UPDATE visible_messages SET local_only = TRUE WHERE source_id=$1 AND session_id=$2 AND external_id=$3",
             params![a.source, s.id, message.message_id],
-        )?;
+        ).await?;
     }
     Ok(())
 }
 
-pub(crate) fn inbound(
+pub(crate) async fn inbound(
     db: &Connection,
     channel: &str,
     session: &Session,
@@ -280,36 +304,40 @@ pub(crate) fn inbound(
         return Err(DomainError::Unauthorized("Wrong input window".into()).into());
     }
     let source: String = db
-        .query_row(
+        .one(
             "SELECT s.id FROM search_sources s JOIN channels c ON c.id=s.channel_id
-          WHERE c.id=? AND c.space_id=? AND c.app_id=? AND s.chat=?",
+          WHERE c.id=$1 AND c.space_id=$2 AND c.app_id=$3 AND s.chat_id=$4",
             params![channel, session.space_id, direct.app_id, chat],
             |r| r.get(0),
         )
+        .await
         .optional()?
         .ok_or_else(|| DomainError::Unauthorized("Chat binding changed".into()))?;
     db.execute(
-        "INSERT INTO im_people(id,channel_id,sender,display_name) VALUES(?,?,?,?)
+        "INSERT INTO im_people(id,channel_id,sender,display_name) VALUES($1,$2,$3,$4)
          ON CONFLICT(channel_id,sender) DO UPDATE SET display_name=excluded.display_name",
         params![new_id("person"), channel, m.author_id, m.author_name],
-    )?;
-    let mut a = db.query_row(
-        "SELECT p.id,p.link,p.member,m.generation FROM im_people p
-         LEFT JOIN space_members m ON m.space_id=? AND m.user_id=p.member
-         WHERE p.channel_id=? AND p.sender=?",
-        params![session.space_id, channel, m.author_id],
-        |r| {
-            Ok(Authority {
-                space: session.space_id.clone(),
-                person: r.get(0)?,
-                link: r.get(1)?,
-                member: r.get(2)?,
-                generation: r.get(3)?,
-                source: Some(source.clone()),
-                ..Default::default()
-            })
-        },
-    )?;
+    )
+    .await?;
+    let mut a = db
+        .one(
+            "SELECT p.id,p.link,p.member,m.generation FROM im_people p
+         LEFT JOIN space_members m ON m.space_id=$1 AND m.user_id=p.member
+         WHERE p.channel_id=$2 AND p.sender=$3",
+            params![session.space_id, channel, m.author_id],
+            |r| {
+                Ok(Authority {
+                    space: session.space_id.clone(),
+                    person: r.get(0)?,
+                    link: r.get(1)?,
+                    member: r.get(2)?,
+                    generation: r.get(3)?,
+                    source: Some(source.clone()),
+                    ..Default::default()
+                })
+            },
+        )
+        .await?;
     let text = direct.text.trim();
     if !text.is_empty() {
         let recipient = if direct.private {
@@ -323,9 +351,9 @@ pub(crate) fn inbound(
             &m.author_name
         };
         db.execute(
-            "INSERT OR IGNORE INTO visible_messages
-             (source,session,external,speaker,recipient,label,author,body,at,recorded)
-             VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO visible_messages
+             (source_id,session_id,external_id,speaker_id,recipient_id,label,author,body,recorded_at,recorded)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING",
             params![
                 source,
                 session.id,
@@ -338,7 +366,8 @@ pub(crate) fn inbound(
                 m.sent_at.unwrap_or(now),
                 m.sent_at.is_none()
             ],
-        )?;
+        )
+        .await?;
     }
     a.mode = if direct.private {
         "dm"
@@ -379,7 +408,7 @@ fn asks_private(text: &str) -> bool {
 
 pub(crate) const SHARE_WINDOW_MS: i64 = 15 * 60 * 1000;
 
-pub(crate) fn confirm(
+pub(crate) async fn confirm(
     db: &Connection,
     channel: &str,
     id: &str,
@@ -387,17 +416,17 @@ pub(crate) fn confirm(
     now: i64,
 ) -> Result<ShareConfirmation> {
     use ShareConfirmation::*;
-    let Some(mut a) = Authority::load(db, id)? else {
+    let Some(mut a) = Authority::load(db, id).await? else {
         return Ok(Unavailable);
     };
     if a.mode != "offer" {
         return Ok(Unavailable);
     }
     let record = db
-        .query_row(
-            "SELECT r.session_id,p.display_name,r.completed_at,g.used
-           FROM runs r JOIN im_people p ON p.id=? JOIN search_authority g ON g.subject=r.id
-          WHERE r.id=? AND r.status='completed' AND p.channel_id=? AND p.sender=?",
+        .one(
+            "SELECT r.session_id,p.display_name,r.completed_at,g.used<>0
+           FROM runs r JOIN im_people p ON p.id=$1 JOIN search_authority g ON g.subject_id=r.id
+          WHERE r.id=$2 AND r.status='completed' AND p.channel_id=$3 AND p.sender=$4",
             params![a.person, id, channel, sender],
             |r| {
                 Ok((
@@ -408,6 +437,7 @@ pub(crate) fn confirm(
                 ))
             },
         )
+        .await
         .optional()?;
     let Some((sid, name, completed, used)) = record else {
         return Ok(Unavailable);
@@ -418,17 +448,20 @@ pub(crate) fn confirm(
     if now.saturating_sub(completed) >= SHARE_WINDOW_MS {
         return Ok(Expired);
     }
-    if !a.valid(db)? {
+    if !a.valid(db).await? {
         return Ok(AccessChanged);
     }
-    let session = load_session(db, &sid)?;
+    let session = load_session(db, &sid).await?;
     if session.status == SessionStatus::Closed {
         return Ok(Unavailable);
     }
-    if db.execute(
-        "UPDATE search_authority SET used=1 WHERE subject=? AND used=0",
-        [id],
-    )? != 1
+    if db
+        .execute(
+            "UPDATE search_authority SET used=1 WHERE subject_id=$1 AND used=0",
+            params![id],
+        )
+        .await?
+        != 1
     {
         return Ok(AlreadyConfirmed);
     }
@@ -441,19 +474,19 @@ pub(crate) fn confirm(
         sent_at: Some(now),
         attachments: vec![],
     });
-    let (_, run) = queue_publication(db, &session, &turn, now)?;
+    let (_, run) = queue_publication(db, &session, &turn, now).await?;
     a.mode = "share".into();
-    a.save(db, &run.id)?;
+    a.save(db, &run.id).await?;
     Ok(Accepted)
 }
 
 /// Settled includes silent and failed runs too. Require both actual delivery and
 /// a completed final answer present in the rendered card.
-pub(crate) fn delivered(db: &Connection, card: &CardRecord, now: i64) -> Result<()> {
+pub(crate) async fn delivered(db: &Connection, card: &CardRecord, now: i64) -> Result<()> {
     if !card.settled || card.state["replied"] != true || card.state["phase"] != "completed" {
         return Ok(());
     }
-    let Some(a) = Authority::load(db, &card.run_id)? else {
+    let Some(a) = Authority::load(db, &card.run_id).await? else {
         return Ok(());
     };
     // Consent notices change after delivery and are not conversation evidence.
@@ -461,15 +494,16 @@ pub(crate) fn delivered(db: &Connection, card: &CardRecord, now: i64) -> Result<
         return Ok(());
     }
     let row = db
-        .query_row(
-            "SELECT r.session_id,json_extract(e.event,'$.resultSummary')
+        .one(
+            "SELECT r.session_id,(event_fields(e.event) #>> '{resultSummary}')
            FROM runs r JOIN run_events e ON e.run_id=r.id AND e.seq=r.acked_seq
            JOIN sessions s ON s.id=r.session_id
-           JOIN search_sources b ON b.id=? AND b.channel_id=s.channel_id
-          WHERE r.id=? AND r.status='completed' AND s.channel_id=? AND s.closed_at IS NULL",
+           JOIN search_sources b ON b.id=$1 AND b.channel_id=s.channel_id
+          WHERE r.id=$2 AND r.status='completed' AND s.channel_id=$3 AND s.closed_at IS NULL",
             params![a.source, card.run_id, card.channel_id],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
         )
+        .await
         .optional()?;
     if let Some((session, Some(answer))) = row
         && !answer.trim().is_empty()
@@ -479,10 +513,10 @@ pub(crate) fn delivered(db: &Connection, card: &CardRecord, now: i64) -> Result<
     {
         let recipient = if a.mode == "dm" { a.person } else { None };
         db.execute(
-            "INSERT OR IGNORE INTO visible_messages
-             (source,session,external,recipient,label,author,body,at,recorded)
-             VALUES(?,?,?,?,coalesce((SELECT label FROM visible_messages
-               WHERE session=? ORDER BY id DESC LIMIT 1),''),'Assistant',?,?,1)",
+            "INSERT INTO visible_messages
+             (source_id,session_id,external_id,recipient_id,label,author,body,recorded_at,recorded)
+             VALUES($1,$2,$3,$4,coalesce((SELECT label FROM visible_messages
+               WHERE session_id=$5 ORDER BY id DESC LIMIT 1),''),'Assistant',$6,$7,true) ON CONFLICT DO NOTHING",
             params![
                 a.source,
                 session,
@@ -492,7 +526,7 @@ pub(crate) fn delivered(db: &Connection, card: &CardRecord, now: i64) -> Result<
                 answer,
                 now
             ],
-        )?;
+        ).await?;
     }
     Ok(())
 }

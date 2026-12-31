@@ -8,7 +8,7 @@ For full architecture and behavioral specifications, start at [`specs/README.md`
 
 ## Local setup
 
-Requires [rustup](https://rustup.rs/) (the compiler pinned in `rust-toolchain.toml` installs itself on first use), Node.js 22+ and pnpm 11+ (the console, Moon and the spec checks). `cargo install cargo-deny --locked` enables the dependency audit (`cargo deny check`). SQLite is embedded; no external database server or container is required.
+Requires [rustup](https://rustup.rs/) (the compiler pinned in `rust-toolchain.toml` installs itself on first use), Node.js 22+ and pnpm 11+ (the console, Moon and the spec checks). `cargo install cargo-deny --locked` enables the dependency audit (`cargo deny check`). The Server requires PostgreSQL 17 with a UTF-8 database. Workers need no database connection. `pnpm check` and `pnpm test` start a disposable local PostgreSQL container with Docker unless you supply `MEEPO_TEST_DATABASE_URL`. For direct Cargo tests, set that variable to a separate disposable database named `meepo_test` with schema creation privileges. Each case creates and drops a private schema.
 
 ```bash
 pnpm install
@@ -22,6 +22,16 @@ The server and worker are Rust binaries. The React console in `apps/meepo-consol
 
 ### 1. Start the server
 
+Provision a dedicated empty database. Run `meepo-server db init` once as its schema administrator. This applies the SQL under [db/schema](db/schema/) in a single transaction. For local development the same account can run the Server.
+
+```bash
+createdb meepo
+export MEEPO_DATABASE_URL=postgresql://localhost/meepo
+cargo run -p meepo-server -- db init
+```
+
+For deployments, use a separate runtime role and inject its connection URL from a secret store. Grant database connect, schema usage, select/insert/update/delete on tables, select on views, sequence usage and function execution. Keep schema creation and ownership with the administrator. Apply equivalent default privileges for new objects. Use TLS with certificate verification across network boundaries. Run `meepo-server db check` with the runtime URL to check object availability and permissions. Startup performs the same checks without applying DDL.
+
 ```bash
 export MEEPO_SECRET_KEY=$(openssl rand -hex 32)   # keep it with the database backups
 export MEEPO_ADMIN_TOKEN=<admin-token>
@@ -31,7 +41,7 @@ MEEPO_CONSOLE_DIST=apps/meepo-console/dist cargo run --release -p meepo-server
 | Variable                             | Meaning                                                                                                                                                      |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `MEEPO_SECRET_KEY` (required)        | 64 hex characters; encrypts provider and channel secrets stored in the database                                                                              |
-| `MEEPO_DB`                           | SQLite file (default `meepo.db`)                                                                                                                             |
+| `MEEPO_DATABASE_URL`                 | Required PostgreSQL connection URL. Keep credentials out of logs and command arguments.                                                                      |
 | `MEEPO_TURN_TIMEOUT_SECONDS`         | Positive seconds per interactive run. Omit for unlimited duration.                                                                                           |
 | `MEEPO_INBOX_TTL_SECONDS`            | Positive seconds to retry incoming chat events before acceptance, default `86400`. Fixed on first receipt.                                                   |
 | `MEEPO_TICKET_TIMEOUT_SECONDS`       | Positive seconds per running ticket attempt, default `7200`.                                                                                                 |
@@ -270,8 +280,8 @@ The smoke test starts a Worker, creates a Space and checks replies, file tools, 
 
 ## Operations
 
-- **Single control-plane instance**: Embedded SQLite and per-channel Feishu WebSocket connections assume a single `meepo-server` process. Back up SQLite with the SQLite backup API, or after stopping the server (copying WAL files safely).
-- **Upgrades**: SQLite schema migrations apply automatically on startup without wiping data; always back up the database before upgrading. Use matching development builds and drain active workers before upgrading.
+- Run one active Server. Stop the old instance before starting its replacement. Check `GET /healthz` for process liveness and `GET /readyz` for writable database connectivity. Channel connectivity and Worker availability are separate checks.
+- Back up PostgreSQL before upgrades. Keep the encryption key separately and test restoring both. Review the canonical schema diff and apply required SQL as the schema administrator before restarting. Use matching Server and Worker builds and drain active Workers before upgrading.
 - **Security boundaries**: Channel secrets and OAuth refresh tokens stay on the Server. Native downloads use its media proxy. Enabled managed commands can receive a short-lived bot or personal token. Model API keys are encrypted at rest on the server and injected over the worker WebSocket per dispatch: use `wss://` (TLS) whenever workers connect across network boundaries, and enroll only workers whose host operators are trusted with the space's model credentials.
 
 Use a separate Feishu application for each active deployment. Simultaneous long connections for one application can split incoming events between deployments.

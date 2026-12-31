@@ -6,8 +6,8 @@ use crate::{
 use meepo_protocol::tool::Operation;
 use meepo_server_domain::Turn;
 
-pub(super) fn current(db: &Db, w: &Window) -> Tx<bool> {
-    let channel = crate::channel::load_channel(db, &w.channel)?;
+pub(super) async fn current(db: &Db, w: &Window) -> Tx<bool> {
+    let channel = crate::channel::load_channel(db, &w.channel).await?;
     Ok(channel.space_id == w.space
         && channel.app_id == w.app
         && if w.direct {
@@ -17,7 +17,7 @@ pub(super) fn current(db: &Db, w: &Window) -> Tx<bool> {
         })
 }
 
-pub(super) fn authorize(
+pub(super) async fn authorize(
     db: &Db,
     key: &SecretKey,
     worker: &str,
@@ -26,18 +26,18 @@ pub(super) fn authorize(
     channel: Option<meepo_server_domain::ChannelKind>,
     now: i64,
 ) -> Tx<Decision> {
-    if crate::retrieval::isolated(db, &r.run_id)? {
+    if crate::retrieval::isolated(db, &r.run_id).await? {
         return Err(denied().into());
     }
     let (space, person, interactive): (String, Option<String>, bool) = db
-        .query_row(
+        .one(
             "SELECT r.space_id, o.principal, a.mode IN ('dm','group') AND NOT o.resumed AND
              r.session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM runs n
-             WHERE n.session_id=r.session_id AND n.rowid>r.rowid) FROM runs r
-             LEFT JOIN access_origins o ON o.subject=r.id
-             LEFT JOIN search_authority a ON a.subject=r.id
-             WHERE r.id=? AND r.worker_id=? AND r.dispatch_epoch=? AND r.status='running' AND
-             r.lease_expires_at>? AND (r.deadline_at IS NULL OR r.deadline_at>?)",
+             WHERE n.session_id=r.session_id AND n.ordinal>r.ordinal) FROM runs r
+             LEFT JOIN access_origins o ON o.subject_id=r.id
+             LEFT JOIN search_authority a ON a.subject_id=r.id
+             WHERE r.id=$1 AND r.worker_id=$2 AND r.dispatch_epoch=$3 AND r.status='running' AND
+             r.lease_expires_at>$4 AND (r.deadline_at IS NULL OR r.deadline_at>$5)",
             params![r.run_id, worker, r.dispatch_epoch, now, now],
             |row| {
                 Ok((
@@ -47,6 +47,7 @@ pub(super) fn authorize(
                 ))
             },
         )
+        .await
         .optional()?
         .ok_or_else(|| DomainError::Fenced("Execution expired".into()))?;
 
@@ -57,13 +58,13 @@ pub(super) fn authorize(
         r.operation,
         Operation::Status | Operation::ApplicationStatus
     );
-    let audit = |outcome: &str| -> Tx<()> {
+    let audit = async |outcome: &str| -> Tx<()> {
         if status {
             return Ok(());
         }
         db.execute(
-            "INSERT INTO access_audit(space, owner, provider, worker, command, operation, outcome, at)
-             VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO access_audit(space_id, owner, provider_key, worker_id, command, operation, outcome, recorded_at)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
             params![
                 space,
                 personal,
@@ -74,34 +75,35 @@ pub(super) fn authorize(
                 outcome,
                 now
             ],
-        )?;
+        ).await?;
         Ok(())
     };
     if !spaces.is_empty() && !spaces.contains(&space) {
-        audit("out_of_scope")?;
+        audit("out_of_scope").await?;
         return Ok(Decision::Block("provider unavailable in this space"));
     }
     let Some(v) = db
-        .query_row(
-            "SELECT * FROM access_policy WHERE space=? AND provider=? AND enabled",
+        .one(
+            "SELECT * FROM access_policy WHERE space_id=$1 AND provider_key=$2 AND enabled",
             params![space, p],
             policy,
         )
+        .await
         .optional()?
     else {
-        audit("disabled")?;
+        audit("disabled").await?;
         return Ok(Decision::Block("provider disabled in this space"));
     };
     let application = if let Some(kind) = channel {
         // A removed IM origin cannot silently acquire a replacement bot. Console
         // and webhook runs have no origin and resolve the target in their own space.
         let binding = db
-            .query_row(
+            .one(
                 "SELECT c.id,c.app_id FROM run_applications a
-            JOIN channels c ON c.id=a.channel AND c.app_id=a.app AND c.space_id=? AND c.kind=a.kind
-            LEFT JOIN access_origins o ON o.subject=a.run
-            WHERE a.run=? AND a.kind=? AND (o.channel IS NULL OR EXISTS(
-              SELECT 1 FROM channels src WHERE src.id=o.channel AND src.space_id=c.space_id))",
+            JOIN channels c ON c.id=a.channel_id AND c.app_id=a.app_id AND c.space_id=$1 AND c.kind=a.kind
+            LEFT JOIN access_origins o ON o.subject_id=a.run_id
+            WHERE a.run_id=$2 AND a.kind=$3 AND (o.channel_id IS NULL OR EXISTS(
+              SELECT 1 FROM channels src WHERE src.id=o.channel_id AND src.space_id=c.space_id))",
                 params![space, r.run_id, kind.as_str()],
                 |row| {
                     Ok(Application {
@@ -111,9 +113,10 @@ pub(super) fn authorize(
                     })
                 },
             )
+            .await
             .optional()?;
         let Some(binding) = binding else {
-            audit("channel_unavailable")?;
+            audit("channel_unavailable").await?;
             return Ok(Decision::Block(
                 "channel missing or changed during this run",
             ));
@@ -127,7 +130,7 @@ pub(super) fn authorize(
         Operation::Application | Operation::ApplicationStatus
     ) {
         return if let Some(binding) = application {
-            audit("application")?;
+            audit("application").await?;
             Ok(Decision::Application(binding))
         } else {
             Ok(Decision::Block("provider has no application identity"))
@@ -135,11 +138,14 @@ pub(super) fn authorize(
     }
     if r.operation == Operation::Wait {
         let armed = interactive
-            && db.execute(
-                "UPDATE access_pending SET armed=1
-                 WHERE run=? AND provider=? AND principal=? AND expires>?",
-                params![r.run_id, p, personal, now],
-            )? == 1;
+            && db
+                .execute(
+                    "UPDATE access_pending SET armed = TRUE
+                 WHERE run_id=$1 AND provider_key=$2 AND principal=$3 AND expires_at>$4",
+                    params![r.run_id, p, personal, now],
+                )
+                .await?
+                == 1;
         return Ok(if armed {
             Decision::Missing
         } else {
@@ -147,16 +153,16 @@ pub(super) fn authorize(
         });
     }
     if r.operation == Operation::Exec && !v.allow_exec {
-        audit("forbidden")?;
+        audit("forbidden").await?;
         return Ok(Decision::Block("custom execution disabled in this space"));
     }
     let grant = db
-        .query_row(
-            "SELECT g.id, g.owner, g.connection, g.allow_exec, pin.grant_id
+        .one(
+            "SELECT g.id, g.owner, g.connection_id, g.allow_exec, pin.grant_id
              FROM access_grants g
-             LEFT JOIN access_pins pin ON pin.run=?1 AND pin.provider=g.provider
-             WHERE g.space=?2 AND g.provider=?3 AND g.owner IN (?4,?5)
-             ORDER BY g.owner=?4 DESC LIMIT 1",
+             LEFT JOIN access_pins pin ON pin.run_id=$1 AND pin.provider_key=g.provider_key
+             WHERE g.space_id=$2 AND g.provider_key=$3 AND g.owner IN ($4,$5)
+             ORDER BY g.owner=$4 DESC LIMIT 1",
             params![r.run_id, space, p, personal, shared],
             |row| {
                 Ok((
@@ -168,6 +174,7 @@ pub(super) fn authorize(
                 ))
             },
         )
+        .await
         .optional()?;
     if let Some((grant, owner, Some(connection), exec, pin)) = grant
         && (owner != shared
@@ -175,7 +182,7 @@ pub(super) fn authorize(
         && (r.operation != Operation::Exec || exec)
     {
         if pin.as_ref() != Some(&grant) {
-            audit("changed")?;
+            audit("changed").await?;
             return Ok(Decision::Block(
                 "account changed during this run. Start a new request",
             ));
@@ -187,17 +194,19 @@ pub(super) fn authorize(
                 exec: exec && v.allow_exec,
             });
         }
-        let (sealed, revision): (Vec<u8>, i64) = db.query_row(
-            "SELECT sealed, revision FROM access_connections
-             WHERE id=? AND provider=? AND owner=?",
-            params![connection, p, owner],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let (sealed, revision): (Vec<u8>, i64) = db
+            .one(
+                "SELECT sealed, revision FROM access_connections
+             WHERE id=$1 AND provider_key=$2 AND owner=$3",
+                params![connection, p, owner],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .await?;
         let account: Account = serde_json::from_str(&key.open(&connection, &sealed)?)?;
         if let Some(app) = application
             && account.fields.get("client_id") != Some(&app.app)
         {
-            audit("changed")?;
+            audit("changed").await?;
             return Ok(Decision::Block(
                 "OAuth application changed. Reconnect via /auth",
             ));
@@ -207,12 +216,14 @@ pub(super) fn authorize(
                 "shared"
             } else {
                 "personal"
-            })?;
+            })
+            .await?;
         }
         db.execute(
-            "DELETE FROM access_pending WHERE run=? AND provider=?",
+            "DELETE FROM access_pending WHERE run_id=$1 AND provider_key=$2",
             params![r.run_id, p],
-        )?;
+        )
+        .await?;
         return Ok(Decision::Allow(Permit {
             space,
             grant,
@@ -221,17 +232,17 @@ pub(super) fn authorize(
             account,
         }));
     }
-    audit("missing")?;
+    audit("missing").await?;
     if person.is_none() {
         return Ok(Decision::Block("this task has no personal identity"));
     }
     if !status && interactive {
         db.execute(
-            "INSERT INTO access_pending(run, provider, principal, requires_exec, expires)
-             VALUES(?,?,?,?,?)
-             ON CONFLICT(run) DO UPDATE
-             SET provider=excluded.provider, requires_exec=excluded.requires_exec
-             WHERE NOT armed",
+            "INSERT INTO access_pending(run_id, provider_key, principal, requires_exec, expires_at)
+             VALUES($1,$2,$3,$4,$5)
+             ON CONFLICT(run_id) DO UPDATE
+             SET provider_key=excluded.provider_key, requires_exec=excluded.requires_exec
+             WHERE NOT access_pending.armed",
             params![
                 r.run_id,
                 p,
@@ -239,39 +250,41 @@ pub(super) fn authorize(
                 r.operation == Operation::Exec,
                 now + 1800000
             ],
-        )?;
+        )
+        .await?;
     }
     Ok(Decision::Missing)
 }
 
-pub(super) fn advance(db: &Db, now: i64) -> Tx<Vec<Pending>> {
+pub(super) async fn advance(db: &Db, now: i64) -> Tx<Vec<Pending>> {
     db.execute(
         "DELETE FROM access_pending
-         WHERE expires<=? OR EXISTS(SELECT 1 FROM runs r
+         WHERE expires_at<=$1 OR EXISTS(SELECT 1 FROM runs r
          JOIN sessions s ON r.session_id=s.id
-         WHERE r.id=access_pending.run AND (s.closed_at IS NOT NULL OR r.status NOT IN
+         WHERE r.id=access_pending.run_id AND (s.closed_at IS NOT NULL OR r.status NOT IN
          ('running','completed') OR (r.status='completed' AND NOT armed)))",
-        [now],
-    )?;
-    let mut stmt = db.prepare(
-        "SELECT a.run, a.provider, r.session_id, o.channel, o.sender, c.app_id, r.space_id,
+        params![now],
+    )
+    .await?;
+    let stmt = db.statement(
+        "SELECT a.run_id, a.provider_key, r.session_id, o.channel_id, o.sender, c.app_id, r.space_id,
          a.principal, a.notified, EXISTS(SELECT 1 FROM access_grants g
-         JOIN access_policy p USING(space, provider)
-         WHERE g.space=r.space_id AND g.owner=a.principal AND g.provider=a.provider AND
-         g.connection IS NOT NULL AND p.enabled AND (NOT a.requires_exec OR (g.allow_exec AND
+         JOIN access_policy p USING(space_id, provider_key)
+         WHERE g.space_id=r.space_id AND g.owner=a.principal AND g.provider_key=a.provider_key AND
+         g.connection_id IS NOT NULL AND p.enabled AND (NOT a.requires_exec OR (g.allow_exec AND
          p.allow_exec))) FROM access_pending a
-         JOIN runs r ON a.run=r.id
-         JOIN access_origins o ON o.subject=r.id
-         JOIN channels c ON o.channel=c.id
+         JOIN runs r ON a.run_id=r.id
+         JOIN access_origins o ON o.subject_id=r.id
+         JOIN channels c ON o.channel_id=c.id
          WHERE r.status='completed' AND a.armed ORDER BY r.completed_at",
-    )?;
-    let mut rows = stmt.query([])?;
+    );
+    let mut rows = stmt.rows(&[]).await?;
     let mut due = vec![];
-    while let Some(r) = rows.next()? {
+    for r in rows.by_ref() {
         let run: String = r.get(0)?;
         let provider: String = r.get(1)?;
         let sid: String = r.get(2)?;
-        let s = load_session(db, &sid)?;
+        let s = load_session(db, &sid).await?;
         let Some(anchor) = s.anchor_message_id.clone() else {
             continue;
         };
@@ -286,7 +299,7 @@ pub(super) fn advance(db: &Db, now: i64) -> Tx<Vec<Pending>> {
             thread: s.kind == meepo_core::SessionKind::Thread,
             anchor,
         };
-        if w.actor().owner != r.get::<_, String>(7)? || !current(db, &w)? {
+        if w.actor().owner != r.get::<_, String>(7)? || !current(db, &w).await? {
             continue;
         }
         if r.get::<_, bool>(9)? {
@@ -299,7 +312,11 @@ pub(super) fn advance(db: &Db, now: i64) -> Tx<Vec<Pending>> {
     let mut notices = vec![];
     for (run, provider, window, session) in due {
         if let Some(s) = session {
-            if db.execute("DELETE FROM access_pending WHERE run=?", [&run])? != 1 {
+            if db
+                .execute("DELETE FROM access_pending WHERE run_id=$1", params![&run])
+                .await?
+                != 1
+            {
                 continue;
             }
             let turn = Turn::System {
@@ -307,8 +324,8 @@ pub(super) fn advance(db: &Db, now: i64) -> Tx<Vec<Pending>> {
                     "Authorization for {provider} is now available. Check prior results and current state, then continue only the unfinished user request. Never repeat completed actions."
                 ),
             };
-            let (_, next) = queue_turn(db, &s, &turn, now)?;
-            crate::retrieval::resume(db, &run, &next.id)?;
+            let (_, next) = queue_turn(db, &s, &turn, now).await?;
+            crate::retrieval::resume(db, &run, &next.id).await?;
         } else {
             notices.push(Pending {
                 run,

@@ -1,10 +1,9 @@
-//! Tickets, schedules and webhook dedup through the SQLite store: the attempt state machine,
+//! Tickets, schedules and webhook dedup through the PostgreSQL store: the attempt state machine,
 //! cancel fencing, receipts and the atomic schedule fire.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::num::NonZeroUsize;
-
+mod support;
 use meepo_core::{
     DomainError, ScheduleAction, ScheduleStatus, ScheduleTiming, Space, Ticket, TicketStatus,
 };
@@ -15,27 +14,24 @@ use meepo_server_domain::{
     NewSchedule, NewSpace, NewTicket, ProviderInput, RegistryStore, ScheduleStore, SessionStore,
     SpaceStore, TicketStore, WebhookKey, WorkerInfo, WorkerStore, hash_token,
 };
-use meepo_server_store::{SecretKey, SqliteStore};
+use meepo_server_store::{PgStore, SecretKey};
+use support::TestDb;
 
 const LEASE: i64 = 45_000;
 const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 struct Fixture {
-    _dir: tempfile::TempDir,
-    store: SqliteStore,
+    _dir: TestDb,
+    store: PgStore,
     space: Space,
 }
 
 async fn fixture() -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SqliteStore::open(
-        &dir.path().join("t.db"),
-        NonZeroUsize::new(2).unwrap(),
-        SecretKey::parse(KEY).unwrap(),
-    )
-    .await
-    .unwrap()
-    .with_recovery(0);
+    let dir = TestDb::new().await;
+    let store = PgStore::open(&dir.url, SecretKey::parse(KEY).unwrap())
+        .await
+        .unwrap()
+        .with_recovery(0);
     let space = store
         .create_space(
             "owner",

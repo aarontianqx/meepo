@@ -4,20 +4,20 @@ use meepo_protocol::tool::{AccessRequest, Operation};
 use meepo_server_domain::access::*;
 
 impl Fixture {
-    fn enroll_worker(&self) {
-        self.db
-            .execute_batch(
-                "INSERT INTO workers(id,hostname,os,arch,tags,max_slots,version,last_seen_at)
+    async fn enroll_worker(&self) {
+        sqlx::raw_sql(
+            "INSERT INTO workers(id,hostname,os,arch,tags,max_slots,version,last_seen_at)
          VALUES('w','test','linux','test','[]',2,'test',1);
          INSERT INTO enrollments(id,token_hash,issued_by_user_id,worker_id,created_at)
          VALUES('e','example','owner','w',1);",
-            )
-            .unwrap();
-        self.db
-            .execute(
-                "INSERT INTO enrollment_spaces(enrollment_id,space_id) VALUES('e',?)",
-                [&self.space],
-            )
+        )
+        .execute(&self.db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO enrollment_spaces(enrollment_id,space_id) VALUES('e',$1)")
+            .bind(&self.space)
+            .execute(&self.db)
+            .await
             .unwrap();
     }
 
@@ -79,13 +79,12 @@ impl Fixture {
             .await
             .unwrap()
     }
-    fn finish(&self, id: &str) {
-        self.db.execute("UPDATE sessions SET anchor_message_id='anchor' WHERE id=(SELECT session_id FROM runs WHERE id=?)",[id]).unwrap();
-        self.db
-            .execute(
-                "UPDATE runs SET status='completed',completed_at=101 WHERE id=?",
-                [id],
-            )
+    async fn finish(&self, id: &str) {
+        sqlx::query("UPDATE sessions SET anchor_message_id='anchor' WHERE id=(SELECT session_id FROM runs WHERE id=$1)").bind(id).execute(&self.db).await.unwrap();
+        sqlx::query("UPDATE runs SET status='completed',completed_at=101 WHERE id=$1")
+            .bind(id)
+            .execute(&self.db)
+            .await
             .unwrap();
     }
 }
@@ -144,7 +143,7 @@ async fn owner_pins_fences_and_no_fallback_after_revoke() {
     );
     f.grant(a.clone(), "next").await;
     assert!(matches!(f.resolve(&run).await, Decision::Block(_)));
-    f.finish(&run);
+    f.finish(&run).await;
     let other = f.send("a", "thread", "bob", "other turn").await;
     assert!(matches!(f.resolve(&other).await,Decision::Allow(p) if p.account.id=="shared"));
     let mut custom = request(&other);
@@ -153,7 +152,7 @@ async fn owner_pins_fences_and_no_fallback_after_revoke() {
         db.authorize("w".into(), custom, vec![], None, 99).await,
         Ok(Decision::Missing)
     ));
-    f.finish(&other);
+    f.finish(&other).await;
     db.change(a, "demo".into(), Mutation::Revoke, 105)
         .await
         .unwrap();
@@ -176,7 +175,7 @@ async fn only_an_explicit_block_resumes_once_for_the_same_person() {
                 Ok(Decision::Missing)
             ));
         }
-        f.finish(&run);
+        f.finish(&run).await;
     }
     f.send("a", "superseded", "bob", "new goal").await;
     let due = db.advance(110).await.unwrap();
@@ -192,18 +191,18 @@ async fn only_an_explicit_block_resumes_once_for_the_same_person() {
     for _ in 0..2 {
         assert!(db.advance(140).await.unwrap().is_empty())
     }
-    let resumed: String =
-        f.db.query_row("SELECT id FROM runs WHERE status='queued'", [], |r| {
-            r.get(0)
-        })
+    let resumed: String = sqlx::query_scalar("SELECT id FROM runs WHERE status='queued'")
+        .fetch_one(&f.db)
+        .await
         .unwrap();
     assert_eq!(
-        f.db.query_row("SELECT count(*) FROM runs WHERE status='queued'", [], |r| r
-            .get::<_, i64>(0))
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM runs WHERE status='queued'")
+            .fetch_one(&f.db)
+            .await
             .unwrap(),
         1
     );
-    f.start(&resumed);
+    f.start(&resumed).await;
     assert!(matches!(f.resolve(&resumed).await,Decision::Allow(p) if p.account.id=="first"));
 }
 
@@ -211,7 +210,7 @@ async fn only_an_explicit_block_resumes_once_for_the_same_person() {
 async fn switching_away_from_shared_stops_only_the_switching_senders_processes() {
     use meepo_protocol::tool::AccessCheck;
     let f = Fixture::new().await;
-    f.enroll_worker();
+    f.enroll_worker().await;
     f.policy().await;
     f.grant(Actor::manager(f.space.clone()), "shared").await;
     let mut report = AccessCheck {
@@ -224,7 +223,7 @@ async fn switching_away_from_shared_stops_only_the_switching_senders_processes()
             panic!("shared grant missing")
         };
         report.grants.push(format!("{}/{}", p.grant, run));
-        f.finish(&run);
+        f.finish(&run).await;
     }
     assert_eq!(
         f.store
@@ -255,8 +254,9 @@ async fn binding_probes_never_arm_waits_or_record_usage_and_require_the_lease() 
     ));
     for table in ["access_pending", "access_audit"] {
         assert_eq!(
-            f.db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
-                .get::<_, i64>(0))
+            sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
+                .fetch_one(&f.db)
+                .await
                 .unwrap(),
             0
         );
@@ -267,7 +267,7 @@ async fn binding_probes_never_arm_waits_or_record_usage_and_require_the_lease() 
         f.store.authorize("w".into(), wait, vec![], None, 99).await,
         Ok(Decision::Block(_))
     ));
-    f.finish(&run);
+    f.finish(&run).await;
     assert!(
         f.store
             .authorize("w".into(), probe, vec![], None, 101)
@@ -318,7 +318,7 @@ async fn shared_identity_requires_the_space_switch_and_is_never_an_executor() {
 async fn application_identity_tracks_channel_between_runs_only() {
     use meepo_server_domain::{ChannelInput, ChannelKind, ChannelPatch, ChannelStore};
     let f = Fixture::new().await;
-    f.enroll_worker();
+    f.enroll_worker().await;
     f.policy().await;
     let run = f.send("a", "thread", "guest", "first").await;
     let mut r = request(&run);
@@ -417,7 +417,7 @@ async fn application_identity_tracks_channel_between_runs_only() {
         Decision::Block(_)
     ));
     assert!(f.store.check("w".into(), report).await.unwrap().is_empty());
-    f.finish(&run);
+    f.finish(&run).await;
     r.run_id = f
         .send_on((&f.space, &f.channel, "new"), "a", "again", "guest", "next")
         .await;
@@ -460,6 +460,6 @@ async fn channel_oauth_requires_the_matching_personal_grant_even_when_sharing_is
             "alice" => assert!(matches!(decision, Decision::Block(_))),
             _ => assert!(matches!(decision, Decision::Allow(p) if p.account.id == "personal")),
         }
-        f.finish(&run);
+        f.finish(&run).await;
     }
 }

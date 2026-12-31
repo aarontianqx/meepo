@@ -14,10 +14,20 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
+    let database_url = env("MEEPO_DATABASE_URL").context("MEEPO_DATABASE_URL is required")?;
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if !args.is_empty() {
+        if args == ["db", "init"] {
+            meepo_server_store::schema::init(&database_url).await?;
+        } else if args != ["db", "check"] {
+            anyhow::bail!("usage: meepo-server [db init | db check | identity doctor]");
+        }
+        meepo_server_store::schema::verify(&database_url).await?;
+        println!("PostgreSQL schema ready");
+        return Ok(());
+    }
     let config = Config {
-        db_path: env("MEEPO_DB")
-            .unwrap_or_else(|_| "meepo.db".to_owned())
-            .into(),
+        database_url,
         listen: env("MEEPO_LISTEN")
             .unwrap_or_else(|_| "127.0.0.1:8080".to_owned())
             .parse()

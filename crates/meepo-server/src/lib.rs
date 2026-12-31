@@ -4,7 +4,7 @@ mod extensions;
 mod identity;
 pub use identity::doctor as identity_doctor;
 use std::net::SocketAddr;
-use std::num::NonZeroUsize;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +19,7 @@ use meepo_server_http::{
     ADMIN_USER, AppState, HeaderAuthenticator, Services, router, serve, spawn_background,
 };
 pub use meepo_server_store::SecretKey;
-use meepo_server_store::{OpenError, SqliteStore};
+use meepo_server_store::{OpenError, PgStore};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -29,7 +29,7 @@ const QUESTION_SWEEP_EVERY: Duration = Duration::from_secs(5);
 
 /// What the server needs to start.
 pub struct Config {
-    pub db_path: PathBuf,
+    pub database_url: String,
     pub listen: SocketAddr,
     /// Deployment-owned extension manifest, watched for atomic replacements.
     pub extensions_config: Option<PathBuf>,
@@ -102,9 +102,9 @@ pub async fn start_with_clock(
             "no way to sign in: set an admin token or allow header identity",
         ));
     }
-    let readers = NonZeroUsize::MIN.saturating_add(3);
+
     let store = Arc::new(
-        SqliteStore::open(&config.db_path, readers, config.secret_key)
+        PgStore::open(&config.database_url, config.secret_key)
             .await?
             .with_recovery(config.recovery_seconds)
             .with_timeouts(config.turn_timeout_seconds, config.ticket_timeout_seconds),
@@ -181,6 +181,7 @@ pub async fn start_with_clock(
             schedules,
             housekeeping,
             authenticator: Arc::new(authenticator),
+            readiness: store.clone(),
         },
         wake,
         clock,

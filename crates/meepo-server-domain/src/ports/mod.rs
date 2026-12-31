@@ -2,6 +2,7 @@
 //! one atomic transaction.
 
 /// Server-selected origin. It never comes from model arguments or HTTP input.
+#[derive(Clone)]
 pub enum Initiator {
     System,
     Console(String),
@@ -90,4 +91,10 @@ impl<T> Store for T where
         + OutboundStore
         + QuestionStore
 {
+}
+
+/// A writable control plane can accept work even while a Channel reconnects.
+#[async_trait::async_trait]
+pub trait Readiness: Send + Sync {
+    async fn ready(&self) -> bool;
 }

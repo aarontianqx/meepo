@@ -23,6 +23,7 @@ pub struct Services {
     pub schedules: Arc<ScheduleService>,
     pub housekeeping: Arc<Housekeeping>,
     pub authenticator: Arc<dyn Authenticator>,
+    pub readiness: Arc<dyn meepo_server_domain::Readiness>,
 }
 
 /// The composition of the server's services, built once at startup.
@@ -34,6 +35,7 @@ pub struct AppState {
     pub schedules: Arc<ScheduleService>,
     pub housekeeping: Arc<Housekeeping>,
     pub authenticator: Arc<dyn Authenticator>,
+    pub readiness: Arc<dyn meepo_server_domain::Readiness>,
     pub clock: Arc<dyn Clock>,
     /// The built console SPA to serve at `/`, when present.
     pub console_dist: Option<PathBuf>,
@@ -61,6 +63,7 @@ impl AppState {
             schedules,
             housekeeping,
             authenticator,
+            readiness,
         } = services;
         Arc::new(AppState {
             access,
@@ -70,6 +73,7 @@ impl AppState {
             schedules,
             housekeeping,
             authenticator,
+            readiness,
             clock,
             console_dist,
             live: LiveBus::default(),

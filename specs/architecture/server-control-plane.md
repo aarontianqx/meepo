@@ -87,6 +87,12 @@ The server validates a candidate before publishing it. An invalid initial manife
 
 ## 2. Atomic Cross-Entity Transactions
 
+PostgreSQL holds authoritative Server state. Each read observes one repeatable, read-only snapshot. A state transition runs at serializable isolation. Retry serialization failures and deadlocks by replaying the entire transaction, at most eight attempts in total. Only database effects may occur inside a replayable transition. Caller cancellation does not cancel an accepted write. Errors and panics roll back all its changes.
+
+Worker capacity and eligible queue entries are locked during dispatch. At most one dispatched or running Run may belong to a Session, and a Ticket attempt may have at most one Run. Session change revisions are allocated in commit order within a Space. Gaps are valid. Event payloads retain escaped control characters for replay even when the corresponding text cannot be represented in a searchable field.
+
+The schema administrator provisions tables, views, functions, indexes and lifecycle triggers before application startup. The runtime checks object availability and permissions without applying DDL. `GET /healthz` reports process liveness. `GET /readyz` returns 200 when a writable primary answers the Server probe and 503 on failure or timeout. Worker and Channel availability do not gate database readiness.
+
 Domain services compute state transitions, while persistence ports commit multi-entity mutations atomically so crashes or concurrent requests never leave orphaned runs, duplicate transcripts, or lost receipts.
 
 ### Transaction boundaries and cancellation contract
@@ -124,7 +130,7 @@ Query bounds: incremental session event reads (`seq > afterSeq`) return at most 
 
 ## 4. Current Implementation Notes
 
-- **Single-replica assumptions**: In-process timers, SQLite write serialization, in-memory console stream grants (`30s` TTL), and per-space webhook rate counters (`60/min`) assume a single `meepo-server` instance.
+- **Single-replica assumptions**: In-process timers, in-memory console stream grants (`30s` TTL), and per-space webhook rate counters (`60/min`) assume a single `meepo-server` instance.
 - **Worker readiness barrier**: The server sends no `run.dispatch` to a connection before its `worker.ready`; workers also gate locally.
 - **Webhook rate limit**: A fixed one-minute window per space held in memory; a restart resets the counters.
 - **Tool rate limits**: `im_send` (20 posts per hour per session or ticket) and `ask_user_question` (10 questions per hour per session) use in-memory sliding windows that a restart resets.

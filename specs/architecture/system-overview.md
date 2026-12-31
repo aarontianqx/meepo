@@ -68,7 +68,7 @@ Schedule (at | cron) ──fires──► Ticket | Turn ──dispatched as─�
 
 ## 3. Current Implementation Notes
 
-- **Single-instance control plane**: The server currently runs as a single process backed by embedded SQLite and serves the built console SPA directly. Per-channel Feishu WebSocket long connections deliver each event to one connected client instance, which likewise assumes a single active gateway replica. Horizontal scale-out (PostgreSQL storage adapter, webhook event ingestion, shared connection ownership) is deferred.
+- **Single-instance control plane**: The server currently runs as a single process backed by PostgreSQL and serves the built console SPA directly. Per-channel Feishu WebSocket long connections deliver each event to one connected client instance, which likewise assumes a single active gateway replica. Horizontal scale-out (webhook event ingestion, shared connection ownership) is deferred.
 - **Authenticator**: Until edge SSO/JWT verification is wired, the `Authenticator` adapter accepts a configured admin bearer token (`MEEPO_ADMIN_TOKEN`, the global `admin`) and, only when `MEEPO_ALLOW_INSECURE_HEADER_AUTH=1` explicitly opts in for a trusted network or local development, the `x-meepo-user-id` / `x-meepo-user-name` headers (defaulting to `dev-user`). Without either, requests are refused.
 
 ## 4. Contract Ownership
@@ -86,5 +86,5 @@ Schedule (at | cron) ──fires──► Ticket | Turn ──dispatched as─�
 | System prompt assembly, refresh rules, rehydration     | [Prompt and Context Assembly](../features/prompt-and-context.md)  |
 | Ticket state machine, retry policy, receipts           | [Ticket Pipeline](../features/ticket-pipeline.md)                 |
 | `Schedule → Ticket \| Turn → Run` timing and tools     | [Triggers and Scheduling](../features/triggers-and-scheduling.md) |
-| Curated memory entries, trigram search                 | [Space Memory](../features/memory.md)                             |
+| Curated memory entries, literal search                 | [Space Memory](../features/memory.md)                             |
 | Console pages, role capabilities, live observation     | [Management Console](../features/console.md)                      |

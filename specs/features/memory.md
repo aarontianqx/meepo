@@ -1,6 +1,6 @@
 # Feature: Space Memory
 
-> **Scope**: Specifies Meepo's curated, space-scoped long-term knowledge store — entry constraints, tombstone-backed optimistic concurrency, paginated on-demand retrieval, trigram substring retrieval, agent tool contracts, and HTTP/RPC parity.
+> **Scope**: Specifies Meepo's curated, space-scoped long-term knowledge store — entry constraints, tombstone-backed optimistic concurrency, paginated on-demand retrieval, literal substring retrieval, agent tool contracts, and HTTP/RPC parity.
 
 ## 1. Purpose and Entry Model
 
@@ -38,9 +38,9 @@ List and search tools accept `cursor?` (zero-based result offset, default 0) and
 
 ## 3. Retrieval Contract (`memory_search`)
 
-`memory_search` performs **literal/trigram substring matching** (explicitly _not_ vector/semantic similarity) across `path`, `description`, `keywords`, and `content` for non-deleted entries in `spaceId` (optionally filtered by `prefix`):
+`memory_search` performs **literal/literal substring matching** (explicitly _not_ vector/semantic similarity) across `path`, `description`, `keywords`, and `content` for non-deleted entries in `spaceId` (optionally filtered by `prefix`):
 
-- **CJK and short-query support**: Substring matching works uniformly across English identifiers and Chinese phrases without word-segmentation gaps — queries of `≥ 3` characters use trigram full-text indexing (SQLite FTS5 `tokenize='trigram'`, mappable to `pg_trgm` on PostgreSQL), while `1–2` character queries (such as `"重试"`) fall back to exact substring `LIKE` matching so two-character Chinese terms are reliably found.
+- **CJK and short-query support**. Two or more characters use consecutive Unicode character pairs to identify candidates without a word dictionary. Each match must contain the complete case-folded substring within a single field or keyword. A single character uses direct matching. Prefix filtering treats underscores, percent signs and backslashes literally.
 - **Deterministic ranking**: Results sort by:
   1. `pinned DESC`
   2. Weighted field match score (`path = 8`, `description = 4`, `keywords = 2`, `content = 1`) `DESC`

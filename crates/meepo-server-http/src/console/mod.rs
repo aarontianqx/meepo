@@ -41,6 +41,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .layer(middleware::from_fn_with_state(state.clone(), identify));
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
         .merge(tickets::ingress())
         .merge(api)
         .merge(stream::routes())
@@ -82,6 +83,17 @@ struct HealthStatus {
     status: &'static str,
     uptime_seconds: u64,
     timestamp: i64,
+}
+
+async fn readyz(State(state): State<Arc<AppState>>) -> axum::http::StatusCode {
+    if tokio::time::timeout(std::time::Duration::from_secs(2), state.readiness.ready())
+        .await
+        .unwrap_or(false)
+    {
+        axum::http::StatusCode::OK
+    } else {
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    }
 }
 
 async fn healthz(State(state): State<Arc<AppState>>) -> Json<HealthStatus> {

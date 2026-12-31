@@ -1,13 +1,13 @@
-//! Space memory in SQLite: entries with tombstones, and trigram search.
+//! Space memory with revisioned tombstones and literal field search.
 
+use crate::db::{Connection, OptionalExtension, Row, params};
 use async_trait::async_trait;
 use meepo_core::{DomainError, MemoryEntry, MemoryMetadata, Refusal};
 use meepo_server_domain::{MEMORY_MAX_ENTRIES, MemoryStore, MemoryWrite};
-use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 
 use crate::error::StoreError;
 use crate::rows::{int, uint};
-use crate::store::SqliteStore;
+use crate::store::PgStore;
 
 const COLUMNS: &str =
     "path, description, keywords, content, revision, pinned, updated_at, updated_by";
@@ -24,7 +24,7 @@ struct Row_ {
     updated_by: String,
 }
 
-fn raw(row: &Row) -> rusqlite::Result<Row_> {
+fn raw(row: &Row) -> crate::db::Result<Row_> {
     Ok(Row_ {
         path: row.get(0)?,
         description: row.get(1)?,
@@ -52,18 +52,6 @@ fn entry(row: Row_) -> Result<MemoryEntry, StoreError> {
     })
 }
 
-/// Escapes `%`, `_` and the escape character for `LIKE ... ESCAPE '\'`.
-fn like(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for c in value.chars() {
-        if matches!(c, '\\' | '%' | '_') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
 fn conflict(current: u64) -> StoreError {
     DomainError::Refused {
         kind: Refusal::Conflict,
@@ -75,26 +63,28 @@ fn conflict(current: u64) -> StoreError {
 }
 
 #[async_trait]
-impl MemoryStore for SqliteStore {
+impl MemoryStore for PgStore {
     async fn list_memory(
         &self,
         space_id: &str,
         prefix: &str,
         limit: u32,
     ) -> Result<Vec<MemoryMetadata>, DomainError> {
-        let (space_id, prefix) = (space_id.to_owned(), format!("{}%", like(prefix)));
+        let (space_id, prefix) = (space_id.to_owned(), prefix.to_owned());
         self.read(move |conn| {
-            let mut statement = conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM memory_entries \
-                 WHERE space_id = ?1 AND deleted = 0 AND path LIKE ?2 ESCAPE '\\' \
-                 ORDER BY pinned DESC, path LIMIT ?3"
-            ))?;
-            let rows = statement.query_map(params![space_id, prefix, limit], raw)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(entry(row?)?.meta);
-            }
-            Ok(out)
+            Box::pin(async move {
+                let statement = conn.statement(&format!(
+                    "SELECT {COLUMNS} FROM memory_entries \
+                 WHERE space_id = $1 AND deleted = FALSE AND starts_with(path,$2) \
+                 ORDER BY pinned DESC, path LIMIT $3"
+                ));
+                let rows = statement.map(params![space_id, prefix, limit], raw).await?;
+                let mut out = Vec::new();
+                for row in rows {
+                    out.push(entry(row?)?.meta);
+                }
+                Ok(out)
+            })
         })
         .await
     }
@@ -106,17 +96,20 @@ impl MemoryStore for SqliteStore {
     ) -> Result<Option<MemoryEntry>, DomainError> {
         let (space_id, path) = (space_id.to_owned(), path.to_owned());
         self.read(move |conn| {
-            let row = conn
-                .query_row(
-                    &format!(
-                        "SELECT {COLUMNS} FROM memory_entries \
-                         WHERE space_id = ?1 AND path = ?2 AND deleted = 0"
-                    ),
-                    params![space_id, path],
-                    raw,
-                )
-                .optional()?;
-            row.map(entry).transpose()
+            Box::pin(async move {
+                let row = conn
+                    .one(
+                        &format!(
+                            "SELECT {COLUMNS} FROM memory_entries \
+                         WHERE space_id = $1 AND path = $2 AND deleted = FALSE"
+                        ),
+                        params![space_id, path],
+                        raw,
+                    )
+                    .await
+                    .optional()?;
+                row.map(entry).transpose()
+            })
         })
         .await
     }
@@ -127,34 +120,24 @@ impl MemoryStore for SqliteStore {
         query: &str,
         prefix: &str,
     ) -> Result<Vec<MemoryEntry>, DomainError> {
-        let (space_id, query, prefix) = (space_id.to_owned(), query.to_owned(), like(prefix));
+        let (space_id, query, prefix) = (space_id.to_owned(), query.to_owned(), prefix.to_owned());
         self.read(move |conn| {
-            // The trigram index needs three characters; shorter queries scan with LIKE.
-            let (filter, mut binds) = if query.chars().count() >= 3 {
-                (
-                    "rowid IN (SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?3)",
-                    vec![format!("\"{}\"", query.replace('"', "\"\""))],
-                )
-            } else {
-                let term = format!("%{}%", like(&query));
-                (
-                    "(path LIKE ?3 ESCAPE '\\' OR description LIKE ?3 ESCAPE '\\' \
-                     OR keywords LIKE ?3 ESCAPE '\\' OR content LIKE ?3 ESCAPE '\\')",
-                    vec![term],
-                )
-            };
-            binds.insert(0, format!("{prefix}%"));
-            binds.insert(0, space_id);
-            let mut statement = conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM memory_entries \
-                 WHERE space_id = ?1 AND deleted = 0 AND path LIKE ?2 ESCAPE '\\' AND {filter}"
-            ))?;
-            let rows = statement.query_map(params_from_iter(binds), raw)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(entry(row?)?);
-            }
-            Ok(out)
+            Box::pin(async move {
+                let filter = if query.chars().nth(1).is_some() {
+                    "AND memory_terms(path, description, keywords, content) @> search_pairs($3)"
+                } else {
+                    ""
+                };
+                let statement = conn.statement(&format!(
+                    "SELECT {COLUMNS} FROM memory_entries
+                     WHERE space_id=$1 AND NOT deleted AND starts_with(path,$2) {filter}
+                       AND (strpos(lower(path),lower($3))>0 OR strpos(lower(description),lower($3))>0
+                         OR EXISTS (SELECT FROM jsonb_array_elements_text(keywords) k WHERE strpos(lower(k),lower($3))>0)
+                         OR strpos(lower(content),lower($3))>0)"
+                ));
+                let rows = statement.map(params![space_id, prefix, query], raw).await?;
+                rows.map(|row| entry(row?)).collect()
+            })
         })
         .await
     }
@@ -167,8 +150,8 @@ impl MemoryStore for SqliteStore {
         now: i64,
     ) -> Result<MemoryMetadata, DomainError> {
         let space_id = space_id.to_owned();
-        self.write(move |tx| {
-            let current = existing(tx, &space_id, &write.path)?;
+        self.write(move |tx| Box::pin(async move {
+            let current = existing(tx, &space_id, &write.path).await?;
             let active = current.as_ref().filter(|row| !row.deleted);
             // A tombstone reads as revision 0 ("does not exist"), the value that recreates it.
             let current_revision = active.map_or(0, |row| row.revision);
@@ -181,11 +164,11 @@ impl MemoryStore for SqliteStore {
                 return Err(conflict(current_revision));
             }
             if active.is_none() {
-                let count: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM memory_entries WHERE space_id = ?1 AND deleted = 0",
-                    [&space_id],
+                let count: i64 = tx.one(
+                    "SELECT COUNT(*) FROM memory_entries WHERE space_id = $1 AND deleted = FALSE",
+                    params![&space_id],
                     |row| row.get(0),
-                )?;
+                ).await?;
                 if count >= MEMORY_MAX_ENTRIES as i64 {
                     return Err(DomainError::Refused {
                         kind: Refusal::Validation,
@@ -204,13 +187,13 @@ impl MemoryStore for SqliteStore {
             };
             let pinned = write.pinned.unwrap_or_else(|| active.is_some_and(|row| row.pinned));
             tx.execute(
-                "INSERT INTO memory_entries \
-                 (space_id, path, description, keywords, content, revision, pinned, updated_at, updated_by, deleted) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0) \
-                 ON CONFLICT (space_id, path) DO UPDATE SET description = excluded.description, \
-                 keywords = excluded.keywords, content = excluded.content, \
-                 revision = excluded.revision, pinned = excluded.pinned, \
-                 updated_at = excluded.updated_at, updated_by = excluded.updated_by, deleted = 0",
+                "INSERT INTO memory_entries
+                 (space_id, path, description, keywords, content, revision, pinned, updated_at, updated_by, deleted)
+                 VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, false)
+                 ON CONFLICT (space_id, path) DO UPDATE SET description = excluded.description,
+                 keywords = excluded.keywords, content = excluded.content,
+                 revision = excluded.revision, pinned = excluded.pinned,
+                 updated_at = excluded.updated_at, updated_by = excluded.updated_by, deleted = FALSE",
                 params![
                     space_id,
                     write.path,
@@ -222,7 +205,7 @@ impl MemoryStore for SqliteStore {
                     now,
                     serde_json::to_string(&write.actor)?,
                 ],
-            )?;
+            ).await?;
             Ok(MemoryMetadata {
                 path: write.path,
                 description: write.description,
@@ -232,7 +215,7 @@ impl MemoryStore for SqliteStore {
                 updated_at: now,
                 updated_by: write.actor,
             })
-        })
+        }))
         .await
     }
 
@@ -244,18 +227,21 @@ impl MemoryStore for SqliteStore {
     ) -> Result<u64, DomainError> {
         let (space_id, path) = (space_id.to_owned(), path.to_owned());
         self.write(move |tx| {
-            let row = existing(tx, &space_id, &path)?
-                .filter(|row| !row.deleted)
-                .ok_or_else(|| DomainError::NotFound("memory entry".to_owned()))?;
-            if row.revision != expected_revision {
-                return Err(conflict(row.revision));
-            }
-            tx.execute(
-                "UPDATE memory_entries SET deleted = 1, revision = revision + 1, content = '' \
-                 WHERE space_id = ?1 AND path = ?2",
+            Box::pin(async move {
+                let row = existing(tx, &space_id, &path)
+                    .await?
+                    .filter(|row| !row.deleted)
+                    .ok_or_else(|| DomainError::NotFound("memory entry".to_owned()))?;
+                if row.revision != expected_revision {
+                    return Err(conflict(row.revision));
+                }
+                tx.execute(
+                "UPDATE memory_entries SET deleted = TRUE, revision = revision + 1, content = '' \
+                 WHERE space_id = $1 AND path = $2",
                 params![space_id, path],
-            )?;
-            Ok(row.revision + 1)
+            ).await?;
+                Ok(row.revision + 1)
+            })
         })
         .await
     }
@@ -269,11 +255,15 @@ struct Stored {
     pinned: bool,
 }
 
-fn existing(conn: &Connection, space_id: &str, path: &str) -> Result<Option<Stored>, StoreError> {
+async fn existing(
+    conn: &Connection,
+    space_id: &str,
+    path: &str,
+) -> Result<Option<Stored>, StoreError> {
     Ok(conn
-        .query_row(
+        .one(
             "SELECT revision, deleted, keywords, pinned FROM memory_entries \
-             WHERE space_id = ?1 AND path = ?2",
+             WHERE space_id = $1 AND path = $2",
             params![space_id, path],
             |row| {
                 Ok(Stored {
@@ -284,5 +274,6 @@ fn existing(conn: &Connection, space_id: &str, path: &str) -> Result<Option<Stor
                 })
             },
         )
+        .await
         .optional()?)
 }

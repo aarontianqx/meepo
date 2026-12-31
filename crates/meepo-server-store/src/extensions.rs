@@ -1,5 +1,6 @@
 //! A reserved call without a receipt may already have reached its destination.
-use crate::{rows::load_run, store::SqliteStore};
+use crate::db::{OptionalExtension, params};
+use crate::{rows::load_run, store::PgStore};
 use async_trait::async_trait;
 use meepo_core::{DomainError, RunStatus};
 use meepo_protocol::tool::ToolCallParams;
@@ -7,25 +8,24 @@ use meepo_server_domain::{
     check_owner,
     extensions::{BindingInput, BindingView, ExtensionStore, Reservation, Selection},
 };
-use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
 const STATS: &str = "WITH history AS (
     SELECT c.error, c.elapsed_ms, c.started_at, c.queued_ms, c.truncated FROM extension_calls c
-    JOIN runs r ON r.id=c.run_id WHERE r.space_id=?1 AND c.alias=?2
+    JOIN runs r ON r.id=c.run_id WHERE r.space_id=$1 AND c.alias=$2
 )
 SELECT count(*), count(error), CAST(coalesce(avg(elapsed_ms),0) AS INTEGER),
     (SELECT error FROM history WHERE error IS NOT NULL ORDER BY started_at DESC LIMIT 1),
-    CAST(coalesce(avg(queued_ms),0) AS INTEGER),coalesce(sum(truncated),0)
+    CAST(coalesce(avg(queued_ms),0) AS INTEGER),coalesce(count(*) FILTER(WHERE truncated),0)
 FROM history";
 
 #[async_trait]
-impl ExtensionStore for SqliteStore {
+impl ExtensionStore for PgStore {
     async fn recover_calls(&self) -> Result<(), DomainError> {
-        self.write(|tx|{
-            tx.execute("UPDATE extension_calls SET error='outcome_unknown' WHERE result IS NULL AND error IS NULL",[])?;
+        self.write(|tx|Box::pin(async move {
+            tx.execute("UPDATE extension_calls SET error='outcome_unknown' WHERE result IS NULL AND error IS NULL",&[]).await?;
             Ok(())
-        }).await
+        })).await
     }
 
     async fn selections(
@@ -36,57 +36,60 @@ impl ExtensionStore for SqliteStore {
         let space = space.to_owned();
         let secrets = self.secrets.clone();
         self.read(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT alias,revision,installation,export,credential \
+            Box::pin(async move {
+                let stmt = conn.statement(
+                    "SELECT alias,revision,installation,export,credential \
                  FROM extension_bindings \
-                 WHERE space_id=? ORDER BY alias",
-            )?;
-            let mut rows = stmt.query([&space])?;
-            let mut out = Vec::new();
-            while let Some(row) = rows.next()? {
-                let alias: String = row.get(0)?;
-                let sealed: Option<Vec<u8>> = row.get(4)?;
-                let key = if for_dispatch {
-                    sealed
-                        .as_ref()
-                        .map(|v| secrets.open(&format!("extension/{space}/{alias}"), v))
-                        .transpose()?
-                } else {
-                    None
-                };
-                let (calls, failures, average_ms, last_error, average_queue_ms, truncated) =
-                    if for_dispatch {
-                        (0, 0, 0, None, 0, 0)
+                 WHERE space_id=$1 ORDER BY alias",
+                );
+                let rows = stmt.rows(params![&space]).await?;
+                let mut out = Vec::new();
+                for row in rows {
+                    let alias: String = row.get(0)?;
+                    let sealed: Option<Vec<u8>> = row.get(4)?;
+                    let key = if for_dispatch {
+                        sealed
+                            .as_ref()
+                            .map(|v| secrets.open(&format!("extension/{space}/{alias}"), v))
+                            .transpose()?
                     } else {
-                        conn.query_row(STATS, params![space, alias], |r| {
-                            Ok((
-                                r.get(0)?,
-                                r.get(1)?,
-                                r.get(2)?,
-                                r.get(3)?,
-                                r.get(4)?,
-                                r.get(5)?,
-                            ))
-                        })?
+                        None
                     };
-                out.push(Selection {
-                    view: BindingView {
-                        alias,
-                        revision: row.get(1)?,
-                        installation_id: row.get(2)?,
-                        export_name: row.get(3)?,
-                        has_key: sealed.is_some(),
-                        calls,
-                        failures,
-                        average_ms,
-                        average_queue_ms,
-                        truncated,
-                        last_error,
-                    },
-                    key,
-                });
-            }
-            Ok(out)
+                    let (calls, failures, average_ms, last_error, average_queue_ms, truncated) =
+                        if for_dispatch {
+                            (0, 0, 0, None, 0, 0)
+                        } else {
+                            conn.one(STATS, params![space, alias], |r| {
+                                Ok((
+                                    r.get(0)?,
+                                    r.get(1)?,
+                                    r.get(2)?,
+                                    r.get(3)?,
+                                    r.get(4)?,
+                                    r.get(5)?,
+                                ))
+                            })
+                            .await?
+                        };
+                    out.push(Selection {
+                        view: BindingView {
+                            alias,
+                            revision: row.get(1)?,
+                            installation_id: row.get(2)?,
+                            export_name: row.get(3)?,
+                            has_key: sealed.is_some(),
+                            calls,
+                            failures,
+                            average_ms,
+                            average_queue_ms,
+                            truncated,
+                            last_error,
+                        },
+                        key,
+                    });
+                }
+                Ok(out)
+            })
         })
         .await
     }
@@ -100,16 +103,16 @@ impl ExtensionStore for SqliteStore {
         let space = space.to_owned();
         let user = user.to_owned();
         let secrets = self.secrets.clone();
-        self.write(move |tx| {
-            let owner: bool = tx.query_row(
+        self.write(move |tx| Box::pin(async move {
+            let owner: bool = tx.one(
                 "SELECT EXISTS(SELECT 1 \
                  FROM space_members \
-                 WHERE space_id=? \
-                 AND user_id=? \
+                 WHERE space_id=$1 \
+                 AND user_id=$2 \
                  AND role='owner')",
                 params![space, user],
                 |r| r.get(0),
-            )?;
+            ).await?;
             if !owner {
                 return Err(DomainError::Unauthorized("space owner required".into()).into());
             }
@@ -122,11 +125,11 @@ impl ExtensionStore for SqliteStore {
                 clear_credential,
             } = input;
             let old = tx
-                .query_row(
+                .one(
                     "SELECT revision,installation,export,credential \
                  FROM extension_bindings \
-                 WHERE space_id=? \
-                 AND alias=?",
+                 WHERE space_id=$1 \
+                 AND alias=$2",
                     params![space, alias],
                     |r| {
                         Ok((
@@ -136,7 +139,7 @@ impl ExtensionStore for SqliteStore {
                             r.get::<_, Option<Vec<u8>>>(3)?,
                         ))
                     },
-                )
+                ).await
                 .optional()?
                 .unwrap_or_default();
             if old.0 != revision {
@@ -155,15 +158,15 @@ impl ExtensionStore for SqliteStore {
                 old.3
             };
             tx.execute(
-                "INSERT OR REPLACE INTO extension_bindings VALUES(?,?,?,?,?,?)",
+                "INSERT INTO extension_bindings VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(space_id,alias) DO UPDATE SET revision=excluded.revision,installation=excluded.installation,export=excluded.export,credential=excluded.credential",
                 params![space, alias, next, installation_id, export_name, sealed],
-            )?;
+            ).await?;
             tx.execute(
-                "INSERT INTO extension_changes VALUES(?,?,?,?,?,?,?)",
+                "INSERT INTO extension_changes VALUES($1,$2,$3,$4,$5,$6,$7)",
                 params![space, alias, next, user, now, installation_id, export_name],
-            )?;
+            ).await?;
             Ok(())
-        })
+        }))
         .await
     }
     async fn reserve(
@@ -174,55 +177,58 @@ impl ExtensionStore for SqliteStore {
     ) -> Result<Reservation, DomainError> {
         let worker = worker.to_owned();
         let p = p.clone();
-        self.write(move |tx| {
-            let run = load_run(tx, &p.run_id)?;
+        self.write(move |tx| Box::pin(async move {
+            let run = load_run(tx, &p.run_id).await?;
             check_owner(&run, &worker, p.dispatch_epoch, now)?;
             if run.status != RunStatus::Running {
                 return Err(DomainError::Fenced("inactive run".into()).into());
             }
-            let mut events = tx.prepare(
+            let events = tx.statement(
                 "SELECT event \
                  FROM run_events \
-                 WHERE run_id=? \
-                 AND ((json_extract(event,'$.type')='tool_call' AND json_extract(event,'$.toolCallId')=?2)
-                   OR (json_extract(event,'$.type')='subagent' AND json_extract(event,'$.progress.state')='tool_call'
-                   AND json_extract(event,'$.progress.toolCallId')=?2))
+                 WHERE run_id=$1 \
+                 AND (((event_fields(event) #>> '{type}')='tool_call' AND (event_fields(event) #>> '{toolCallId}')=$2)
+                   OR ((event_fields(event) #>> '{type}')='subagent' AND (event_fields(event) #>> '{progress,state}')='tool_call'
+                   AND (event_fields(event) #>> '{progress,toolCallId}')=$2))
                  LIMIT 2",
-            )?;
-            let mut rows = events.query(params![p.run_id, p.idempotency_key])?;
+            );
+            let mut rows = events.rows(params![p.run_id, p.idempotency_key]).await?;
             let event = rows
-                .next()?
+                .next()
                 .map(|r| r.get::<_, String>(0))
                 .transpose()?
                 .unwrap_or_default();
             let e: Value = serde_json::from_str(&event).unwrap_or_default();
             use sha2::Digest;
-            let matches=if e["type"]=="subagent"{
-                let progress=&e["progress"];
-                progress["toolName"]==p.name && progress["argsDigest"]==format!("{:x}",sha2::Sha256::digest(p.args.to_string()))
-            }else{e["toolName"]==p.name && e["args"]==p.args};
-            if rows.next()?.is_some() || !matches {
+            let matches = if e["type"] == "subagent" {
+                let progress = &e["progress"];
+                progress["toolName"] == p.name
+                    && progress["argsDigest"] == format!("{:x}", sha2::Sha256::digest(p.args.to_string()))
+            } else {
+                e["toolName"] == p.name && e["args"] == p.args
+            };
+            if rows.next().is_some() || !matches {
                 return Err(DomainError::Validation(
                     "call does not match a unique acknowledged event".into(),
                 )
                 .into());
             }
             if tx.execute(
-                "INSERT OR IGNORE INTO extension_calls(run_id,call_id,binding,alias,started_at) \
-                 VALUES(?,?,?,?,?)",
+                "INSERT INTO extension_calls(run_id,call_id,binding,alias,started_at)
+                 VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
                 params![p.run_id, p.idempotency_key, p.binding_id, p.name, now],
-            )? == 1
+            ).await? == 1
             {
                 return Ok(Reservation::New);
             }
-            let (binding, result, error): (String, Option<String>, Option<String>) = tx.query_row(
+            let (binding, result, error): (String, Option<String>, Option<String>) = tx.one(
                 "SELECT binding,result,error \
                  FROM extension_calls \
-                 WHERE run_id=? \
-                 AND call_id=?",
+                 WHERE run_id=$1 \
+                 AND call_id=$2",
                 params![p.run_id, p.idempotency_key],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?;
+            ).await?;
             if Some(binding) != p.binding_id {
                 return Err(DomainError::Conflict("binding changed".into()).into());
             }
@@ -232,7 +238,7 @@ impl ExtensionStore for SqliteStore {
                     error.unwrap_or_else(|| "outcome_unknown".into()),
                 )),
             }))
-        })
+        }))
         .await
     }
     async fn finish_call(
@@ -247,37 +253,43 @@ impl ExtensionStore for SqliteStore {
         let result = outcome.as_ref().ok().map(Value::to_string);
         let error = outcome.as_ref().err().copied();
         self.write(move |tx| {
-            tx.execute(
-                "UPDATE extension_calls \
-                 SET result=?,error=?,elapsed_ms=?,queued_ms=?,truncated=? \
-                 WHERE run_id=? \
-                 AND call_id=? \
-                 AND binding=?",
-                params![
-                    result,
-                    error,
-                    ms,
-                    queued_ms,
-                    truncated,
-                    p.run_id,
-                    p.idempotency_key,
-                    p.binding_id
-                ],
-            )?;
-            Ok(())
+            Box::pin(async move {
+                tx.execute(
+                    "UPDATE extension_calls \
+                 SET result=$1,error=$2,elapsed_ms=$3,queued_ms=$4,truncated=$5 \
+                 WHERE run_id=$6 \
+                 AND call_id=$7 \
+                 AND binding=$8",
+                    params![
+                        result,
+                        error,
+                        ms,
+                        queued_ms,
+                        truncated,
+                        p.run_id,
+                        p.idempotency_key,
+                        p.binding_id
+                    ],
+                )
+                .await?;
+                Ok(())
+            })
         })
         .await
     }
     async fn active_runs(&self) -> Result<Vec<(String, u32)>, DomainError> {
         self.read(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id,dispatch_epoch \
+            Box::pin(async move {
+                let stmt = conn.statement(
+                    "SELECT id,dispatch_epoch \
                  FROM runs \
                  WHERE status IN ('dispatched','running')",
-            )?;
-            Ok(stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<Vec<_>, _>>()?)
+                );
+                Ok(stmt
+                    .map(&[], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .await?
+                    .collect::<Result<Vec<_>, _>>()?)
+            })
         })
         .await
     }

@@ -1,24 +1,22 @@
-//! The console-facing ports of the store: the upgrade from the first schema, space deletion,
+//! The console-facing ports of the store: space deletion,
 //! rebinding and the derived session state.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::num::NonZeroUsize;
-
+mod support;
 use meepo_core::{RunStatus, SessionStatus};
 use meepo_server_domain::{
     EnrollmentStore, IssueEnrollment, NewSpace, SessionStore, SpaceStore, Turn, WorkerInfo,
     WorkerStore, hash_token,
 };
-use meepo_server_store::{Connection, SecretKey, SqliteStore};
+use meepo_server_store::{PgStore, SecretKey};
+use support::TestDb;
 
 const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-async fn open(path: &std::path::Path) -> SqliteStore {
+async fn open(path: &str) -> PgStore {
     let key = SecretKey::parse(KEY).unwrap();
-    SqliteStore::open(path, NonZeroUsize::new(2).unwrap(), key)
-        .await
-        .unwrap()
+    PgStore::open(path, key).await.unwrap()
 }
 
 fn user_turn(text: &str) -> Turn {
@@ -42,7 +40,7 @@ fn info(worker_id: &str) -> WorkerInfo {
 }
 
 /// A worker `id` enrolled for `space_id` and authenticated.
-async fn enroll(store: &SqliteStore, space_id: &str, id: &str) {
+async fn enroll(store: &PgStore, space_id: &str, id: &str) {
     let input = IssueEnrollment {
         space_ids: vec![space_id.to_owned()],
         issued_by: "owner".to_owned(),
@@ -57,7 +55,7 @@ async fn enroll(store: &SqliteStore, space_id: &str, id: &str) {
         .unwrap();
 }
 
-async fn space(store: &SqliteStore) -> String {
+async fn space(store: &PgStore) -> String {
     let input = NewSpace {
         name: "s".to_owned(),
         ..NewSpace::default()
@@ -66,58 +64,9 @@ async fn space(store: &SqliteStore) -> String {
 }
 
 #[tokio::test]
-async fn a_database_from_the_first_schema_upgrades_with_its_history() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("old.db");
-    {
-        let conn = Connection::open(&path).unwrap();
-        for sql in [
-            include_str!("../migrations/0001_init.sql"),
-            include_str!("../migrations/0002_prompt.sql"),
-            include_str!("../migrations/0003_registry.sql"),
-        ] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", 3).unwrap();
-        conn.execute_batch(
-            "INSERT INTO spaces (id, name, created_at) VALUES ('sp', 'old', 100);
-             INSERT INTO sessions (id, space_id, created_at) VALUES ('ses', 'sp', 100);
-             INSERT INTO mailbox (session_id, role, content, created_at) VALUES
-               ('ses', 'user', 'hi', 101), ('ses', 'assistant', 'hello', 102);
-             INSERT INTO enrollments (id, space_id, token_hash, worker_id, created_at)
-               VALUES ('en', 'sp', 'h', 'w1', 100);",
-        )
-        .unwrap();
-    }
-    let store = open(&path).await;
-
-    let events = store.session_events("ses", 0, 100).await.unwrap();
-    let shown: Vec<_> = events
-        .iter()
-        .map(|e| {
-            (
-                e.seq,
-                e.kind.as_str(),
-                e.payload["content"].as_str().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        shown,
-        [(1, "user_message", "hi"), (2, "assistant_text", "hello")]
-    );
-    let session = store.get_session("ses").await.unwrap();
-    assert_eq!(session.status, SessionStatus::Idle);
-    let tokens = store.list_enrollments("sp").await.unwrap();
-    assert_eq!(tokens[0].space_ids, ["sp"]);
-    assert_eq!(tokens[0].worker_id.as_deref(), Some("w1"));
-    assert_eq!(store.get_space("sp").await.unwrap().updated_at, 100);
-}
-
-#[tokio::test]
 async fn deleting_a_space_removes_everything_and_names_what_to_stop() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(&dir.path().join("t.db")).await;
+    let dir = TestDb::new().await;
+    let store = open(&dir.url).await;
     let space_id = space(&store).await;
     enroll(&store, &space_id, "w1").await;
     let session = store.create_session(&space_id, "u", 1).await.unwrap();
@@ -136,8 +85,8 @@ async fn deleting_a_space_removes_everything_and_names_what_to_stop() {
 
 #[tokio::test]
 async fn closing_a_session_drops_queued_runs_and_marks_it_closed() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(&dir.path().join("t.db")).await;
+    let dir = TestDb::new().await;
+    let store = open(&dir.url).await;
     let space_id = space(&store).await;
     let session = store.create_session(&space_id, "u", 1).await.unwrap();
     let (_, run) = store
@@ -168,8 +117,8 @@ async fn closing_a_session_drops_queued_runs_and_marks_it_closed() {
 
 #[tokio::test]
 async fn the_first_worker_binds_the_space_and_an_explicit_switch_needs_an_enrolled_one() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(&dir.path().join("t.db")).await;
+    let dir = TestDb::new().await;
+    let store = open(&dir.url).await;
     let space_id = space(&store).await;
     assert!(
         store
@@ -219,8 +168,8 @@ async fn the_first_worker_binds_the_space_and_an_explicit_switch_needs_an_enroll
 #[tokio::test]
 async fn extension_credentials_are_owner_managed_and_bound_to_one_space_and_installation() {
     use meepo_server_domain::extensions::{BindingInput, ExtensionStore};
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("store.db");
+    let dir = TestDb::new().await;
+    let path = dir.url.clone();
     let store = open(&path).await;
     let choose = |revision, id: &str, key: Option<&str>| BindingInput {
         alias: "lookup".into(),
@@ -264,20 +213,20 @@ async fn extension_credentials_are_owner_managed_and_bound_to_one_space_and_inst
         );
         ids.push(space.id);
     }
-    let db = Connection::open(&path).unwrap();
-    let ciphertext: Vec<u8> = db
-        .query_row(
-            "SELECT credential FROM extension_bindings WHERE space_id=?",
-            [&ids[0]],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let db = &dir.pool;
+    let ciphertext: Vec<u8> =
+        sqlx::query_scalar("SELECT credential FROM extension_bindings WHERE space_id=$1")
+            .bind(&ids[0])
+            .fetch_one(db)
+            .await
+            .unwrap();
     assert_ne!(ciphertext, b"sample-first");
-    db.execute(
-        "UPDATE extension_bindings SET credential=? WHERE space_id=?",
-        rusqlite::params![ciphertext, ids[1]],
-    )
-    .unwrap();
+    sqlx::query("UPDATE extension_bindings SET credential=$1 WHERE space_id=$2")
+        .bind(&ciphertext)
+        .bind(&ids[1])
+        .execute(db)
+        .await
+        .unwrap();
     assert!(store.selections(&ids[1], true).await.is_err());
     store
         .select(&ids[0], "first", choose(1, "other", None), 3)
@@ -291,12 +240,11 @@ async fn extension_credentials_are_owner_managed_and_bound_to_one_space_and_inst
     store.delete_space(&ids[0]).await.unwrap();
     assert!(store.selections(&ids[0], false).await.unwrap().is_empty());
     assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM extension_changes WHERE space_id=?",
-            [&ids[0]],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM extension_changes WHERE space_id=$1")
+            .bind(&ids[0])
+            .fetch_one(db)
+            .await
+            .unwrap(),
         0
     );
 }

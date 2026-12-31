@@ -9,7 +9,7 @@ This directory holds the authoritative architectural and functional specificatio
 - **Implementation Sufficiency**: Together, the evergreen specifications define Meepo's domain models, invariants, state machines, wire protocols, HTTP APIs, prompt/context assembly rules, security boundaries, limits, and failure semantics with enough precision to build an interoperable or clean-room implementation in any language without reading the current codebase.
 - **Abstraction Discipline**: Specifications stay at the level of system boundaries, logical schemas, observable contracts, and behavioral invariants. Framework-internal mechanics, private helper names, test-double limitations, and historical database migration numbers do not belong in evergreen documents.
 - **Preserved Rationale**: Non-obvious constraints carry concise inline explanations of _why_ they exist (for example, protecting prompt prefix caches, preventing silent loss of uncommitted local files, avoiding duplicate external side effects, or keeping secrets out of group chat cards) so future contributors and coding agents do not inadvertently remove load-bearing decisions.
-- **Cohesive Maintenance**: Evergreen documents always describe the current system as an integrated whole. When requirements evolve, update the relevant sections cleanly in place rather than appending dated patch notes. Stage-specific limitations (such as single-replica SQLite or pending edge SSO) are isolated in `Current Implementation Notes` sections at the end of the relevant document; point-in-time planning, ADRs, and refactoring backlogs live exclusively in `specs/proposals/` and must never be linked from evergreen specs.
+- **Cohesive Maintenance**: Evergreen documents always describe the current system as an integrated whole. When requirements evolve, update the relevant sections cleanly in place rather than appending dated patch notes. Stage-specific limitations (such as single-replica PostgreSQL or pending edge SSO) are isolated in `Current Implementation Notes` sections at the end of the relevant document; point-in-time planning, ADRs, and refactoring backlogs live exclusively in `specs/proposals/` and must never be linked from evergreen specs.
 - **Language Convention**: Evergreen specifications (`specs/architecture/`, `specs/features/`, and this file), `README.md`, and `AGENTS.md` are written in clear English (retaining exact user-facing strings verbatim where specified); `specs/proposals/` may be written in the developer's preferred language.
 
 ## 2. Authoring Mechanics and Maintenance Rules
@@ -28,7 +28,7 @@ Each kind of contract has **one authoritative home**. Other documents summarize 
 
 1. **Title & Scope Banner**: Every file in `specs/architecture/` and `specs/features/` must open with `# <Title>` followed immediately by `> **Scope**: <1–2 sentences defining what this document owns and pointing to adjacent contract owners>` (verified mechanically by `pnpm check`).
 2. **Present-Tense Contracts + Inline Rationale**: State rules as timeless invariants. Attach `*Rationale: ...*` wherever a constraint looks counter-intuitive at first glance (e.g., why skill updates travel with fresh input, why `thread` sessions do not follow space rebinds, why tool pills omit arguments).
-3. **Isolated Stage Constraints**: Place temporary implementation caveats (single-process SQLite, header dev auth, unimplemented UI test suites) at the bottom under `## Current Implementation Notes` (or numbered equivalent) so readers never mistake temporary scope for architectural intent.
+3. **Isolated Stage Constraints**: Place temporary implementation caveats (single-process scheduling, header dev auth, unimplemented UI test suites) at the bottom under `## Current Implementation Notes` (or numbered equivalent) so readers never mistake temporary scope for architectural intent.
 
 ### 2.3 Change-to-Spec Routing Checklist
 
@@ -57,7 +57,7 @@ Any code change that alters an observable contract or invariant must update its 
   - _Don't_: `"Update (R5): Schema 20 deletes legacy session_compactions rows because v18/v19 could not track inherited degradation."`
   - _Do_: `"Degraded prefix caches never overwrite clean caches at the same boundary and are excluded from cold-start snapshots so subsequent cold starts retry from raw events."`
 - **State domain invariants, not internal test-double debt**
-  - _Don't_: `"MemoryTicketRepository only saves rows, whereas SqliteTicketRepository.save() also fences runs; refactoring TicketRepository is pending."`
+  - _Don't_: `"MemoryTicketRepository only saves rows, whereas PersistentTicketRepository.save() also fences runs; refactoring TicketRepository is pending."`
   - _Do_: Specify the atomic ticket-cancellation + run-fencing + receipt invariant in `server-control-plane.md` (and track interface cleanup in `specs/proposals/`).
 
 ## 3. Core Domain Glossary
@@ -104,7 +104,7 @@ Read these to understand domain workflows, user-facing behavior, and state machi
 3. [**Prompt and Context Assembly**](features/prompt-and-context.md) — Two-stage system prompt rendering, refresh timing, turn message framing, and cold-start event rehydration.
 4. [**Ticket Pipeline**](features/ticket-pipeline.md) — Asynchronous task state machine, conservative retry policy, idempotency keys, cancellation, and origin receipts.
 5. [**Triggers and Scheduling**](features/triggers-and-scheduling.md) — Unified `Schedule → Ticket | Turn | Run` execution model, timing, concurrency and reporting policies, and agent scheduling tools.
-6. [**Space Memory**](features/memory.md) — Entry constraints, tombstone-backed revisions, paginated retrieval, trigram search, and memory tools.
+6. [**Space Memory**](features/memory.md) — Entry constraints, tombstone-backed revisions, paginated retrieval, literal search, and memory tools.
 7. [**Management Console**](features/console.md) — Administrative and observational UI capabilities, role matrix, live transcript viewing, mailbox injection, and manual review.
 8. [**Session Subagents**](features/subagents.md) — Delegation, profiles, execution limits and local recovery.
 

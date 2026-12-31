@@ -75,6 +75,7 @@ pub struct WorkerViewer {
 
 #[derive(schemars::JsonSchema, Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(Clone)]
 pub struct MaintenanceChange {
     pub scope: PauseScope,
     pub action: MaintenanceAction,

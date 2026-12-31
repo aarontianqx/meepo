@@ -507,8 +507,7 @@ async fn a_server_extension_is_space_scoped_event_gated_and_revocable() {
     let path = format!("/api/spaces/{}/extensions", space.id);
     let other_path = format!("/api/spaces/{}/extensions", other["id"].as_str().unwrap());
     let stack = stack
-        .restart_after(|db| {
-            let dir = db.parent().unwrap();
+        .restart_after(async |_, dir| {
             std::fs::write(
                 dir.join("extensions.toml"),
                 format!(

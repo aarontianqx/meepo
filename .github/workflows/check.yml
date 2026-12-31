@@ -28,7 +28,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
+      - if: runner.os == 'macOS'
+        run: |
+          brew install postgresql@17
+          export PATH="$(brew --prefix postgresql@17)/bin:$PATH"
+          initdb -D "$RUNNER_TEMP/pg" -E UTF8 --locale=C -U postgres
+          pg_ctl -D "$RUNNER_TEMP/pg" -l "$RUNNER_TEMP/pg.log" -w start
+          createdb -U postgres meepo_test
+          echo "MEEPO_TEST_DATABASE_URL=postgresql://postgres@localhost/meepo_test" >> "$GITHUB_ENV"
+      - run: bash scripts/with-postgres.sh cargo test --workspace --locked
   deny:
     runs-on: ubuntu-latest
     steps:

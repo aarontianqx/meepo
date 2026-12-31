@@ -1,21 +1,19 @@
-//! Space memory in SQLite: the entry cap, the search index and cleanup with the space.
+//! Space memory in PostgreSQL: the entry cap, the search index and cleanup with the space.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::num::NonZeroUsize;
-
+mod support;
 use meepo_core::{DomainError, MemoryActor};
 use meepo_server_domain::{MemoryStore, MemoryWrite, NewSpace, SpaceStore};
-use meepo_server_store::{SecretKey, SqliteStore};
+use meepo_server_store::{PgStore, SecretKey};
+use support::TestDb;
 
 const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-async fn store_with_space() -> (SqliteStore, String, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
+async fn store_with_space() -> (PgStore, String, TestDb) {
+    let dir = TestDb::new().await;
     let key = SecretKey::parse(KEY).unwrap();
-    let store = SqliteStore::open(&dir.path().join("m.db"), NonZeroUsize::new(2).unwrap(), key)
-        .await
-        .unwrap();
+    let store = PgStore::open(&dir.url, key).await.unwrap();
     let input = NewSpace {
         name: "s".to_owned(),
         ..NewSpace::default()

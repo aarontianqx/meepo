@@ -5,6 +5,8 @@
 pub mod chat;
 pub mod feishu;
 pub mod models;
+#[path = "../../../meepo-server-store/tests/support/mod.rs"]
+mod postgres;
 pub mod proxy;
 pub mod raw;
 
@@ -60,6 +62,7 @@ pub struct Stack {
     /// The console build and the Feishu endpoint the server was started with.
     settings: (Option<std::path::PathBuf>, Option<String>),
     dir: tempfile::TempDir,
+    pub db: postgres::TestDb,
 }
 
 impl Stack {
@@ -83,37 +86,44 @@ impl Stack {
     ) -> Stack {
         let dir = tempfile::tempdir().unwrap();
         let clock = Arc::new(ManualClock(AtomicI64::new(1_000_000)));
-        Stack::launch(dir, clock, console_dist, feishu_base_url).await
+        Stack::launch(
+            dir,
+            postgres::TestDb::new().await,
+            clock,
+            console_dist,
+            feishu_base_url,
+        )
+        .await
     }
 
-    pub fn db_path(&self) -> std::path::PathBuf {
-        self.dir.path().join("meepo.db")
-    }
-
-    /// Stops the server, lets `edit` change its database file, and starts a server on it again:
-    /// a restart, with whatever `edit` left behind as if a crash had.
-    pub async fn restart_after(self, edit: impl FnOnce(&std::path::Path)) -> Stack {
+    /// Edit durable state with the server stopped to simulate crash recovery.
+    pub async fn restart_after(
+        self,
+        edit: impl AsyncFnOnce(&sqlx::PgPool, &std::path::Path),
+    ) -> Stack {
         let Stack {
             server,
             clock,
             settings,
             dir,
+            db,
             ..
         } = self;
         server.stop().await;
-        edit(&dir.path().join("meepo.db"));
-        Stack::launch(dir, clock, settings.0, settings.1).await
+        edit(&db.pool, dir.path()).await;
+        Stack::launch(dir, db, clock, settings.0, settings.1).await
     }
 
     async fn launch(
         dir: tempfile::TempDir,
+        db: postgres::TestDb,
         clock: Arc<ManualClock>,
         console_dist: Option<std::path::PathBuf>,
         feishu_base_url: Option<String>,
     ) -> Stack {
         let settings = (console_dist.clone(), feishu_base_url.clone());
         let config = Config {
-            db_path: dir.path().join("meepo.db"),
+            database_url: db.url.clone(),
             listen: "127.0.0.1:0".parse().unwrap(),
             extensions_config: Some(dir.path().join("extensions.toml"))
                 .filter(|path| path.exists()),
@@ -140,6 +150,7 @@ impl Stack {
             server,
             clock,
             console,
+            db,
             settings,
             dir,
         }

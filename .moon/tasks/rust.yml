@@ -13,6 +13,7 @@ tasks:
       - 'src/**/*'
       - 'Cargo.toml'
       - '/Cargo.lock'
+      - '/db/schema/*.sql'
       - '/Cargo.toml'
 
   format-check:
@@ -35,6 +36,7 @@ tasks:
     inputs:
       - '**/*'
       - '/Cargo.lock'
+      - '/db/schema/*.sql'
       - '/Cargo.toml'
       - '/clippy.toml'
       - '/rustfmt.toml'
@@ -47,4 +49,5 @@ tasks:
     inputs:
       - '**/*'
       - '/Cargo.lock'
+      - '/db/schema/*.sql'
       - '/Cargo.toml'

@@ -3,8 +3,6 @@
 
 mod support;
 
-use std::path::Path;
-
 use support::chat::{Chat, chat, prompt};
 use support::feishu::{Say, message_event};
 use support::models::{ScriptedModels, reply, text};
@@ -12,24 +10,21 @@ use support::models::{ScriptedModels, reply, text};
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Stores `event` in the channel's inbox as if the server had died right after acknowledging it.
-fn leave_in_inbox(db: &Path, channel_id: &str, message_id: &str, event: &str, received_at: i64) {
-    let conn = rusqlite::Connection::open(db).unwrap();
-    conn.execute(
-        "INSERT INTO inbound_inbox (channel_id, message_id, event, received_at,window,urgent,sent_at,expires_at) \
-         VALUES (?1, ?2, ?3, ?4,?2,0,?4,?4+86400000)",
-        rusqlite::params![channel_id, message_id, event, received_at],
-    )
-    .unwrap();
+async fn leave_in_inbox(
+    db: &sqlx::PgPool,
+    channel_id: &str,
+    message_id: &str,
+    event: &str,
+    received_at: i64,
+) {
+    sqlx::query("INSERT INTO inbound_inbox(channel_id,message_id,event,received_at,window_key,urgent,sent_at,expires_at)
+ VALUES ($1,$2,$3::jsonb,$4,$2,false,$4,$4+86400000)").bind(channel_id).bind(message_id).bind(event).bind(received_at).execute(db).await.unwrap();
 }
-
-fn inbox_rows(db: &Path) -> i64 {
-    let conn = rusqlite::Connection::open(db).unwrap();
-    conn.query_row(
-        "SELECT COUNT(*) FROM inbound_inbox WHERE event IS NOT NULL",
-        [],
-        |row| row.get(0),
-    )
-    .unwrap()
+async fn inbox_rows(db: &sqlx::PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM inbound_inbox WHERE event IS NOT NULL")
+        .fetch_one(db)
+        .await
+        .unwrap()
 }
 
 async fn channel_id(chat: &Chat) -> String {
@@ -50,7 +45,9 @@ async fn an_event_left_by_a_crash_is_answered_after_the_restart() {
 
     feishu.forget_connection();
     let stack = stack
-        .restart_after(|db| leave_in_inbox(db, &channel, "om_crash", &event, 1_000_000))
+        .restart_after(async |db, _| {
+            leave_in_inbox(db, &channel, "om_crash", &event, 1_000_000).await
+        })
         .await;
     feishu.connected().await;
 
@@ -73,7 +70,7 @@ async fn an_event_left_by_a_crash_is_answered_after_the_restart() {
     // Handled: nothing is left to replay on the next start.
     feishu.forget_connection();
     stack
-        .restart_after(|db| assert_eq!(inbox_rows(db), 0))
+        .restart_after(async |db, _| assert_eq!(inbox_rows(db).await, 0))
         .await;
 }
 
@@ -86,17 +83,19 @@ async fn an_event_too_old_to_replay_is_dropped() {
 
     feishu.forget_connection();
     let stack = stack
-        .restart_after(|db| leave_in_inbox(db, &channel, "om_old", &event, 1_000_000 - 2 * DAY_MS))
+        .restart_after(async |db, _| {
+            leave_in_inbox(db, &channel, "om_old", &event, 1_000_000 - 2 * DAY_MS).await
+        })
         .await;
     feishu.connected().await;
     // Opening the socket and replaying the inbox are concurrent startup tasks.
     support::eventually("the expired entry to be discarded", || async {
-        inbox_rows(&stack.db_path()) == 0
+        inbox_rows(&stack.db.pool).await == 0
     })
     .await;
     feishu.forget_connection();
     stack
-        .restart_after(|db| assert_eq!(inbox_rows(db), 0))
+        .restart_after(async |db, _| assert_eq!(inbox_rows(db).await, 0))
         .await;
     assert!(feishu.cards().is_empty());
     assert!(feishu.reply_texts().iter().any(|t| t.contains("过期")));
@@ -125,6 +124,6 @@ async fn a_message_handled_live_leaves_no_body() {
 
     feishu.forget_connection();
     stack
-        .restart_after(|db| assert_eq!(inbox_rows(db), 0))
+        .restart_after(async |db, _| assert_eq!(inbox_rows(db).await, 0))
         .await;
 }

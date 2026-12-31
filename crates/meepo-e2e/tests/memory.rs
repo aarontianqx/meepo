@@ -40,7 +40,7 @@ mod console {
         assert_eq!(read["content"], "Retry twice, then 重试策略 applies.");
         assert_eq!(read["nextOffset"], read["totalBytes"]);
 
-        // Three or more characters use the trigram index, two use a scan; both find CJK text.
+        // Multi-character queries match CJK text without word segmentation.
         for query in ["重试策略", "重试", "RETRY"] {
             let hits = alice.get(&url(&format!("/search?q={query}&"))).await;
             assert_eq!(hits.as_array().unwrap().len(), 1, "{query}");

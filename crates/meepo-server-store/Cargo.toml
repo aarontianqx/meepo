@@ -1,6 +1,6 @@
 [package]
 name = "meepo-server-store"
-description = "SQLite adapter for the control plane: a single writer actor plus a read pool"
+description = "PostgreSQL transactions and schema for the control plane"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,21 +9,18 @@ publish.workspace = true
 
 [dependencies]
 jiff.workspace = true
-sha2.workspace=true
+sha2.workspace = true
 aes-gcm.workspace = true
 async-trait.workspace = true
 meepo-core.workspace = true
 meepo-protocol.workspace = true
 meepo-server-domain.workspace = true
-rusqlite.workspace = true
+sqlx.workspace = true
 serde.workspace = true
 tracing.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 tokio.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

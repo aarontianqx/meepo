@@ -1,160 +1,202 @@
-//! The single-writer actor and the read pool.
+//! Each port operation owns one SQLx transaction, including its read snapshot.
+//! Queries bind domain counters as BIGINT and range-check them on the way back.
+pub(crate) use sqlx::Error;
+use sqlx::{
+    Arguments, ColumnIndex, Row as _, TypeInfo, ValueRef,
+    postgres::{PgArguments, PgRow},
+};
+use tokio::sync::Mutex;
+pub(crate) type Result<T> = std::result::Result<T, Error>;
 
-use std::num::NonZeroUsize;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, TryLockError};
-use std::time::Duration;
-
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
-use tokio::sync::{Semaphore, mpsc, oneshot};
-
-use crate::error::{OpenError, TxError};
-
-type Job = Box<dyn FnOnce(&mut Connection) + Send>;
-
-const WRITE_QUEUE: usize = 1024;
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Handle to the database. Cheap to clone; the writer thread stops when the last clone drops.
-#[derive(Clone)]
-pub struct Db {
-    writer: mpsc::Sender<Job>,
-    readers: Arc<Vec<Mutex<Connection>>>,
-    free_readers: Arc<Semaphore>,
-    next_reader: Arc<AtomicUsize>,
+pub(crate) trait Bind: Sync {
+    fn add(&self, args: &mut PgArguments) -> Result<()>;
 }
-
-impl Db {
-    /// Opens (creating if needed) the database at `path` in WAL mode with `readers` read-only
-    /// connections.
-    pub fn open(path: &Path, readers: NonZeroUsize) -> Result<Db, OpenError> {
-        let readers = readers.get();
-        let mut writer_conn = Connection::open(path)?;
-        writer_conn.pragma_update(None, "journal_mode", "WAL")?;
-        writer_conn.pragma_update(None, "synchronous", "NORMAL")?;
-        writer_conn.pragma_update(None, "foreign_keys", "ON")?;
-        writer_conn.busy_timeout(BUSY_TIMEOUT)?; // another process, e.g. a backup, may hold a lock
-
-        let (writer, mut jobs) = mpsc::channel::<Job>(WRITE_QUEUE);
-        std::thread::Builder::new()
-            .name("db-writer".into())
-            .spawn(move || {
-                while let Some(job) = jobs.blocking_recv() {
-                    job(&mut writer_conn);
-                }
-            })?;
-
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let mut pool = Vec::with_capacity(readers);
-        for _ in 0..readers {
-            let conn = Connection::open_with_flags(path, flags)?;
-            conn.busy_timeout(BUSY_TIMEOUT)?;
-            pool.push(Mutex::new(conn));
-        }
-        Ok(Db {
-            writer,
-            readers: Arc::new(pool),
-            free_readers: Arc::new(Semaphore::new(readers)),
-            next_reader: Arc::new(AtomicUsize::new(0)),
-        })
+impl<T: Bind + ?Sized> Bind for &T {
+    fn add(&self, args: &mut PgArguments) -> Result<()> {
+        (*self).add(args)
     }
-
-    /// Runs `f` in a `BEGIN IMMEDIATE` transaction on the writer thread: commit on `Ok`, rollback
-    /// on `Err` or panic.
-    ///
-    /// Once submitted the job runs to completion even if the caller's future is dropped; the
-    /// caller then only loses the result. `f` must not block on I/O or wait on anything, because
-    /// it holds up every other write.
-    pub async fn write<T, E>(
-        &self,
-        f: impl FnOnce(&Transaction) -> Result<T, E> + Send + 'static,
-    ) -> Result<T, TxError<E>>
-    where
-        T: Send + 'static,
-        E: std::error::Error + Send + 'static,
-    {
-        let (reply, response) = oneshot::channel();
-        let job: Job = Box::new(move |conn| {
-            let outcome = catch_unwind(AssertUnwindSafe(|| run_transaction(conn, f)));
-            // The receiver is gone when the caller was cancelled; the commit already happened.
-            let _ = reply.send(outcome.unwrap_or(Err(TxError::Panicked)));
-        });
-        self.writer.send(job).await.map_err(|_| TxError::Closed)?;
-        response.await.map_err(|_| TxError::Closed)?
-    }
-
-    /// Like [`Db::write`] with foreign key enforcement off for the transaction: a schema
-    /// migration may rebuild a table other tables point at, and checks the result itself.
-    /// (`PRAGMA foreign_keys` is a no-op inside a transaction, so it is set around it.)
-    pub async fn write_unchecked<T, E>(
-        &self,
-        f: impl FnOnce(&Transaction) -> Result<T, E> + Send + 'static,
-    ) -> Result<T, TxError<E>>
-    where
-        T: Send + 'static,
-        E: std::error::Error + Send + 'static,
-    {
-        let (reply, response) = oneshot::channel();
-        let job: Job = Box::new(move |conn| {
-            let outcome = catch_unwind(AssertUnwindSafe(|| {
-                conn.pragma_update(None, "foreign_keys", "OFF")?;
-                let result = run_transaction(conn, f);
-                conn.pragma_update(None, "foreign_keys", "ON")?;
-                result
-            }));
-            let _ = reply.send(outcome.unwrap_or(Err(TxError::Panicked)));
-        });
-        self.writer.send(job).await.map_err(|_| TxError::Closed)?;
-        response.await.map_err(|_| TxError::Closed)?
-    }
-
-    /// Runs `f` on a read-only connection from the pool.
-    pub async fn read<T, E>(
-        &self,
-        f: impl FnOnce(&Connection) -> Result<T, E> + Send + 'static,
-    ) -> Result<T, TxError<E>>
-    where
-        T: Send + 'static,
-        E: std::error::Error + Send + 'static,
-    {
-        let permit = self
-            .free_readers
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| TxError::Closed)?;
-        let readers = self.readers.clone();
-        let start = self.next_reader.fetch_add(1, Ordering::Relaxed);
-        let joined = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            // One permit per connection guarantees a free reader exists.
-            for offset in 0..readers.len() {
-                let guard = match readers[(start + offset) % readers.len()].try_lock() {
-                    Ok(guard) => guard,
-                    Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                    Err(TryLockError::WouldBlock) => continue,
-                };
-                return Some(f(&guard));
+}
+macro_rules! scalar {
+    ($ty:ty, $cast:expr) => {
+        impl Bind for $ty {
+            fn add(&self, args: &mut PgArguments) -> Result<()> {
+                args.add(($cast)(self)).map_err(Error::Encode)
             }
-            None
-        })
-        .await;
-        match joined {
-            Ok(Some(result)) => result.map_err(TxError::Domain),
-            Ok(None) => Err(TxError::Closed),
-            Err(_) => Err(TxError::Panicked),
+        }
+        impl Bind for Option<$ty> {
+            fn add(&self, args: &mut PgArguments) -> Result<()> {
+                args.add(self.as_ref().map($cast)).map_err(Error::Encode)
+            }
+        }
+    };
+}
+scalar!(String, String::as_str);
+impl Bind for Option<&str> {
+    fn add(&self, args: &mut PgArguments) -> Result<()> {
+        args.add(*self).map_err(Error::Encode)
+    }
+}
+impl Bind for Option<&String> {
+    fn add(&self, args: &mut PgArguments) -> Result<()> {
+        args.add(self.map(String::as_str)).map_err(Error::Encode)
+    }
+}
+scalar!(Vec<u8>, Vec::as_slice);
+scalar!(Vec<String>, Vec::as_slice);
+scalar!(bool, |v: &bool| *v);
+scalar!(i64, |v: &i64| *v);
+scalar!(i32, |v: &i32| i64::from(*v));
+scalar!(u32, |v: &u32| i64::from(*v));
+impl Bind for str {
+    fn add(&self, args: &mut PgArguments) -> Result<()> {
+        args.add(self).map_err(Error::Encode)
+    }
+}
+pub(crate) type Params<'a> = &'a [&'a dyn Bind];
+macro_rules! params {
+    ($($v:expr),* $(,)?) => { &[$(&$v as &dyn $crate::db::Bind),*] as $crate::db::Params<'_> };
+}
+pub(crate) use params;
+fn arguments(params: Params<'_>) -> Result<PgArguments> {
+    let mut args = PgArguments::default();
+    for param in params {
+        param.add(&mut args)?;
+    }
+    Ok(args)
+}
+
+pub(crate) struct Row(PgRow);
+impl Row {
+    pub fn get<I: ColumnIndex<PgRow>, T: Field>(&self, i: I) -> Result<T> {
+        T::decode(&self.0, i.index(&self.0)?)
+    }
+}
+pub(crate) trait Field: Sized {
+    fn decode(row: &PgRow, i: usize) -> Result<Self>;
+}
+impl<T: Field> Field for Option<T> {
+    fn decode(row: &PgRow, i: usize) -> Result<Self> {
+        if row.try_get_raw(i)?.is_null() {
+            Ok(None)
+        } else {
+            T::decode(row, i).map(Some)
+        }
+    }
+}
+impl Field for String {
+    fn decode(row: &PgRow, i: usize) -> Result<Self> {
+        if matches!(row.try_get_raw(i)?.type_info().name(), "JSONB" | "JSON") {
+            return Ok(row
+                .try_get::<sqlx::types::Json<Box<serde_json::value::RawValue>>, _>(i)?
+                .0
+                .to_string());
+        }
+        row.try_get(i)
+    }
+}
+impl Field for Vec<u8> {
+    fn decode(row: &PgRow, i: usize) -> Result<Self> {
+        row.try_get(i)
+    }
+}
+impl Field for bool {
+    fn decode(row: &PgRow, i: usize) -> Result<Self> {
+        row.try_get(i)
+    }
+}
+impl Field for i64 {
+    fn decode(row: &PgRow, i: usize) -> Result<Self> {
+        match row.try_get_raw(i)?.type_info().name() {
+            "INT4" => row.try_get::<i32, _>(i).map(i64::from),
+            _ => row.try_get(i),
+        }
+    }
+}
+macro_rules! unsigned {
+    ($($ty:ty),*)=>{$(
+        impl Field for $ty{
+            fn decode(row:&PgRow,i:usize)->Result<Self>{
+                Self::try_from(i64::decode(row,i)?).map_err(|e|Error::Decode(Box::new(e)))
+            }
+        }
+    )*}
+}
+unsigned!(u8, u16, u32, u64, usize, i32);
+
+pub(crate) trait OptionalExtension<T> {
+    fn optional(self) -> Result<Option<T>>;
+}
+impl<T> OptionalExtension<T> for Result<T> {
+    fn optional(self) -> Result<Option<T>> {
+        match self {
+            Ok(v) => Ok(Some(v)),
+            Err(Error::RowNotFound) => Ok(None),
+            Err(e) => Err(e),
         }
     }
 }
 
-fn run_transaction<T, E: std::error::Error + 'static>(
-    conn: &mut Connection,
-    f: impl FnOnce(&Transaction) -> Result<T, E>,
-) -> Result<T, TxError<E>> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let value = f(&tx).map_err(TxError::Domain)?; // dropping `tx` rolls back
-    tx.commit()?;
-    Ok(value)
+pub(crate) type Transaction = Connection;
+pub(crate) struct Connection(pub Mutex<sqlx::Transaction<'static, sqlx::Postgres>>);
+impl Connection {
+    pub async fn execute(&self, sql: &str, params: Params<'_>) -> Result<u64> {
+        Ok(sqlx::query_with(sql, arguments(params)?)
+            .execute(&mut **self.0.lock().await)
+            .await?
+            .rows_affected())
+    }
+    pub async fn one<T>(
+        &self,
+        sql: &str,
+        params: Params<'_>,
+        map: impl FnOnce(&Row) -> Result<T>,
+    ) -> Result<T> {
+        let row = sqlx::query_with(sql, arguments(params)?)
+            .fetch_one(&mut **self.0.lock().await)
+            .await?;
+        map(&Row(row))
+    }
+    pub fn statement(&self, sql: &str) -> Statement<'_> {
+        Statement {
+            db: self,
+            sql: sql.into(),
+        }
+    }
+}
+pub(crate) struct Statement<'a> {
+    db: &'a Connection,
+    sql: String,
+}
+impl Statement<'_> {
+    pub async fn one<T>(
+        &self,
+        params: Params<'_>,
+        map: impl FnOnce(&Row) -> Result<T>,
+    ) -> Result<T> {
+        self.db.one(&self.sql, params, map).await
+    }
+    pub async fn execute(&self, params: Params<'_>) -> Result<u64> {
+        self.db.execute(&self.sql, params).await
+    }
+    pub async fn rows(&self, params: Params<'_>) -> Result<std::vec::IntoIter<Row>> {
+        Ok(sqlx::query_with(&self.sql, arguments(params)?)
+            .fetch_all(&mut **self.db.0.lock().await)
+            .await?
+            .into_iter()
+            .map(Row)
+            .collect::<Vec<_>>()
+            .into_iter())
+    }
+    pub async fn map<T>(
+        &self,
+        params: Params<'_>,
+        map: impl Fn(&Row) -> Result<T>,
+    ) -> Result<std::vec::IntoIter<Result<T>>> {
+        Ok(self
+            .rows(params)
+            .await?
+            .map(|r| map(&r))
+            .collect::<Vec<_>>()
+            .into_iter())
+    }
 }

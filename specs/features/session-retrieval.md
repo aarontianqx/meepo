@@ -78,4 +78,4 @@ Return `{items, coverage, truncated, nextCursor?}`. Each item has `sessionRef`, 
 
 ## Current Implementation Notes
 
-A trigram index supports literal search. One- and two-character queries require at most 2,000 visible candidates. Larger sets require narrowing the Session or time range. Confirmation offers use common Chinese and English phrases. The explicit marker works independently of phrase recognition.
+Queries of two or more characters use an index of consecutive Unicode character pairs followed by exact, case-insensitive substring verification. Only single-character queries require at most 2,000 visible candidates. Larger sets require narrowing the Session or time range. Confirmation offers use common Chinese and English phrases. The explicit marker works independently of phrase recognition.

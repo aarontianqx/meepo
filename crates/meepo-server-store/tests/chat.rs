@@ -3,8 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::num::NonZeroUsize;
-
+mod support;
 use meepo_core::{
     DomainError, Question, QuestionAnswer, QuestionOption, QuestionStatus, SessionKind,
 };
@@ -14,21 +13,18 @@ use meepo_server_domain::{
     OutboundStore, QuestionEffects, QuestionStore, Resolution, SessionStore, SpaceStore,
     WorkerStore,
 };
-use meepo_server_store::{SecretKey, SqliteStore};
+use meepo_server_store::{PgStore, SecretKey};
 use serde_json::json;
+use support::TestDb;
 
 const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const CHANNEL: &str = "chn_1";
 
-async fn open() -> (SqliteStore, String, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SqliteStore::open(
-        &dir.path().join("chat.db"),
-        NonZeroUsize::new(2).unwrap(),
-        SecretKey::parse(KEY).unwrap(),
-    )
-    .await
-    .unwrap();
+async fn open() -> (PgStore, String, TestDb) {
+    let dir = TestDb::new().await;
+    let store = PgStore::open(&dir.url, SecretKey::parse(KEY).unwrap())
+        .await
+        .unwrap();
     let space = store
         .create_space(
             "owner",

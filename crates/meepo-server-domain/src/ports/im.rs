@@ -21,12 +21,14 @@ pub struct InboxEntry {
     pub attempts: u32,
 }
 
+#[derive(Clone)]
 pub enum Receipt {
     Handled,
     Retry(&'static str, i64),
     Failed(&'static str),
 }
 
+#[derive(Clone)]
 pub struct WindowStop {
     pub channel: String,
     pub chat: String,

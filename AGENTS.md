@@ -26,8 +26,8 @@ meepo/
     meepo-protocol/        # Worker protocol, shared constants and JSON Schema export
     meepo-core/            # Entities, domain errors, injectable clock, model-facing time format (shared leaf)
     meepo-rpc/             # Symmetric JSON-RPC peer (request/response correlation) used by server and worker
-    meepo-server-domain/   # Services, rules and consumer-defined ports (no axum, no rusqlite)
-    meepo-server-store/    # SQLite adapter of the ports: single writer thread, read pool
+    meepo-server-domain/   # Services, rules and consumer-defined ports (no axum, no SQLx)
+    meepo-server-store/    # PostgreSQL adapter of the ports, transaction pool and schema checks
     meepo-server-http/     # Worker WebSocket hub, console REST and schema export, dispatch and leases
     meepo-feishu/          # Feishu channel: long connection, OpenAPI client, message routing, streaming cards
     meepo-server/          # Composition root and `meepo-server` binary
@@ -38,6 +38,7 @@ meepo/
     meepo-mcp/             # MCP client: config, ref-counted connection generations, MCP tools
     meepo-worker/          # Worker daemon: connection supervisor, run executor, event channel
     meepo-e2e/             # End-to-end and fault-injection tests over real sockets (tests only)
+  db/schema/               # PostgreSQL schema in dependency order
   specs/                   # Specification charter (specs/README.md), architecture, features, and proposals
 ```
 
@@ -53,10 +54,10 @@ meepo/
 - **Server Owns Truth; Worker Owns Live State**: `meepo-server` is the SST for spaces, memory, canonical transcripts, tickets, schedules, and runs. Workers own live agents, task directories, MCP processes, uncommitted files, and each session's model-exact context journal (stateless across tickets, sticky for sessions); never run task commands or manage git repos on the server.
 - **Hard Session Affinity**: `main` sessions follow `space.boundWorkerId` (offline queues and waits; explicit rebind interrupts and migrates them); `thread` sessions pin to their initial worker for life. Tickets are exempt and receive structured objective bundles (never raw chat logs) in fresh `<dataDir>/tickets/<id>/attempt-N` directories.
 - **Slot & Prompt Discipline**: Respect Worker slots and prioritize interactive turns. Start in the task directory without assuming a repository or branch. Freeze session identity and timezone on first preparation. Keep the system prefix and resource checkpoints in the local journal, deliver changes on real inputs and tool results, and refresh the prefix only on committed compaction. Retrieve shared memory on demand.
-- **Cross-Entity Atomicity**: commit every cross-entity transition (enqueue, claim, settle, reset, rebind, close) as one store transaction behind a single port method, and verify it with store tests against real SQLite. Settling a terminal ticket cascades run fencing and the origin receipt in the same transaction; never replace it with a row-only write.
+- **Cross-Entity Atomicity**: commit every cross-entity transition (enqueue, claim, settle, reset, rebind, close) as one store transaction behind a single port method, and verify it with store tests against real PostgreSQL. Settling a terminal ticket cascades run fencing and the origin receipt in the same transaction; never replace it with a row-only write.
 - **Auth & Secret Boundaries**: Read identity only from `Authenticator` request context (no account table); authorize existing resources against their **stored** `spaceId` and reject path/query/body `spaceId` conflicts (global administration includes Worker maintenance, never implicit access to Space content). Channel secrets and refresh tokens stay on the Server. Only enabled managed CLI adapters receive short-lived application tokens under a live Run lease. Worker media endpoints proxy attachments. Dispatched runs carry the model key only in the `run.dispatch` request, never in storage or logs, IM tool pills hide args/results, and worker tool RPCs require an unexpired `running` `runId` lease without mixing `sessionId` and `ticketId`.
 - **History-Only Entries Ride in Prompts**: Imported chat history, other bots' messages and the bot's own posts are history-only transcript entries; they reach the model only inside the prompt of the session's next dispatched turn (delivered once, marked with that run) and never start a turn. Worker attachment downloads go through `POST /worker/media`, which needs the run's live lease and a registered attachment from the current input or a previously started turn in the same session.
-- **Layering, Migrations & Protocol**: `transport → domain → store` one-way, enforced by the Cargo dependency graph; consumer-defined ports live in `meepo-server-domain` and are wired by constructor injection in `meepo-server`. SQLite migrations (`crates/meepo-server-store/migrations/`) are append-only; development peers require matching build IDs. Keep `/ws/worker` contracts in `meepo-protocol` and update both ends together.
+- **Layering, Migrations & Protocol**: `transport → domain → store` one-way, enforced by the Cargo dependency graph; consumer-defined ports live in `meepo-server-domain` and are wired by constructor injection in `meepo-server`. Maintain the canonical PostgreSQL DDL under `db/schema/` and apply schema changes explicitly before startup; development peers require matching build IDs. Keep `/ws/worker` contracts in `meepo-protocol` and update both ends together.
 
 ### Public Repository Hygiene
 
