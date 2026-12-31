@@ -46,6 +46,8 @@ pub fn contract() -> Value {
         RunDispatchParams,
         DispatchResult,
         MediaParams,
+        crate::dispatch::MediaListParams,
+        crate::dispatch::AttachmentPage,
         UploadParams,
         ToolCallParams,
         crate::tool::HistoryResolveParams,

@@ -12,8 +12,22 @@ function render(admin: boolean, authorized: boolean): string {
     audit: [],
     pending: [],
     providers: [
-      { id: 'files', name: 'Files', oauth: false, allowExec: false, description: 'Find files.' },
-      { id: 'docs', name: 'Docs', oauth: true, allowExec: false, description: null },
+      {
+        id: 'files',
+        name: 'Files',
+        channel: null,
+        oauth: false,
+        allowExec: false,
+        description: 'Find files.',
+      },
+      {
+        id: 'docs',
+        name: 'Docs',
+        channel: 'feishu',
+        oauth: true,
+        allowExec: false,
+        description: null,
+      },
     ],
     bindings: [
       {

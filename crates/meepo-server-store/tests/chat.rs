@@ -564,6 +564,85 @@ mod run_attachments {
     use super::*;
 
     #[tokio::test]
+    async fn directory_is_paged_deduplicated_and_never_grants_queued_or_other_session_files() {
+        let (store, space, _dir) = open().await;
+        let session = store
+            .open_window(window(&space, "directory"), 1)
+            .await
+            .unwrap();
+        let mut m = message("outer", "files");
+        m.attachments = (0..22)
+            .map(|i| Attachment {
+                message_id: "outer".into(),
+                file_key: format!("key{i}"),
+                file_name: Some(format!("file{i}")),
+                kind: meepo_protocol::dispatch::MediaKind::File,
+            })
+            .collect();
+        m.attachments.push(m.attachments[0].clone());
+        let later = m.attachments[21].clone();
+        let run = store
+            .post_chat_turn(CHANNEL, &session.id, m, 2)
+            .await
+            .unwrap()
+            .unwrap();
+        let first = store.list_attachments(&run.id, None, 0).await.unwrap();
+        assert_eq!(first.items.len(), 20);
+        assert_eq!(first.next_offset, Some(20));
+        assert!(!serde_json::to_string(&first).unwrap().contains("fileKey"));
+        let rest = store
+            .list_attachments(&run.id, Some("outer".into()), 20)
+            .await
+            .unwrap();
+        assert_eq!(rest.items.len(), 2);
+        assert_eq!(rest.items[1].id, later.reference());
+        assert_eq!(rest.next_offset, None);
+        assert!(
+            store
+                .run_attachment(&run.id, &later.reference())
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .list_attachments(&run.id, Some("different".into()), 0)
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        let other = store.open_window(window(&space, "other"), 3).await.unwrap();
+        for target in [other.id, session.id] {
+            let next = store
+                .post_chat_turn(
+                    CHANNEL,
+                    &target,
+                    message(&format!("next-{target}"), "read"),
+                    4,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                store
+                    .list_attachments(&next.id, None, 0)
+                    .await
+                    .unwrap()
+                    .items
+                    .is_empty()
+            );
+            assert!(
+                store
+                    .run_attachment(&next.id, &later.reference())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_run_may_fetch_exactly_the_attachments_its_turn_carries() {
         let (store, space, _dir) = open().await;
         let session = store.open_window(window(&space, "t"), 1).await.unwrap();

@@ -77,7 +77,7 @@ A **Space** is the sovereign unit of isolation:
 
 ### Channel (ChannelRegistry)
 
-Each **Channel** represents one IM bot credential bound to a single Space:
+Each **Channel** represents one IM bot application in a single Space. The pair `(spaceId, type)` is unique. Updating credentials preserves the Channel ID. A different app ID changes the upstream identity and invalidates sender links and history sources. A secret rotation for the same app preserves them.
 
 | Field            | Type       | Constraints & Semantics                                                              |
 | ---------------- | ---------- | ------------------------------------------------------------------------------------ |

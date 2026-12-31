@@ -770,7 +770,7 @@ impl FeishuApi {
             .map_err(http)
     }
 
-    async fn tenant_token(&self, renew: bool) -> Result<String, ApiError> {
+    pub(crate) async fn tenant_token(&self, renew: bool) -> Result<String, ApiError> {
         const WHAT: &str = "tenant token";
         let mut cached = self.token.lock().await;
         if !renew

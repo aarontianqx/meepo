@@ -22,6 +22,7 @@ struct File {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Installation {
+    channel: Option<meepo_server_domain::ChannelKind>,
     description: Option<String>,
     name: String,
     #[serde(default)]
@@ -55,7 +56,7 @@ struct OAuth {
     #[serde(default)]
     client_id: String,
     client_id_env: Option<String>,
-    secret_env: String,
+    secret_env: Option<String>,
     authorize_url: String,
     token_url: String,
     scope: String,
@@ -121,7 +122,21 @@ impl Registry {
                 {
                     return Err(invalid());
                 }
+                if p.channel.is_some() && p.oauth.is_none() {
+                    return Err(config_error(
+                        "channel credentials require an OAuth installation",
+                    ));
+                }
                 if let Some(o) = &mut p.oauth {
+                    if p.channel.is_some()
+                        && (o.client_id_env.is_some()
+                            || !o.client_id.is_empty()
+                            || o.secret_env.is_some())
+                    {
+                        return Err(config_error(
+                            "channel and explicit OAuth credentials are mutually exclusive",
+                        ));
+                    }
                     if let Some(key) = &o.client_id_env {
                         if !o.client_id.is_empty() {
                             return Err(config_error("set only one of clientId and clientIdEnv"));
@@ -131,10 +146,12 @@ impl Registry {
                     }
                     endpoint(&o.authorize_url)?;
                     endpoint(&o.token_url)?;
-                    if o.client_id.trim().is_empty()
-                        || std::env::var(&o.secret_env)
-                            .ok()
-                            .is_none_or(|v| v.is_empty())
+                    if p.channel.is_none()
+                        && (o.client_id.trim().is_empty()
+                            || o.secret_env
+                                .as_ref()
+                                .and_then(|s| std::env::var(s).ok())
+                                .is_none_or(|v| v.is_empty()))
                     {
                         return Err(invalid());
                     }
@@ -183,11 +200,22 @@ impl Registry {
         }
         serde_json::from_slice(&bytes).map_err(|_| invalid())
     }
-    async fn token(&self, id: &str, grant: Value, now: i64) -> Result<Account> {
+    async fn token(
+        &self,
+        id: &str,
+        grant: Value,
+        now: i64,
+        client: Option<&ClientCredentials>,
+    ) -> Result<Account> {
         let o = self.instance(id)?.oauth.as_ref().ok_or_else(invalid)?;
         let mut args = grant;
-        args["client_id"] = json!(o.client_id);
-        args["client_secret"] = json!(std::env::var(&o.secret_env).map_err(|_| invalid())?);
+        let client_id = client.map_or(&o.client_id, |c| &c.application.app);
+        args["client_id"] = json!(client_id);
+        args["client_secret"] = if let Some(c) = client {
+            json!(c.secret)
+        } else {
+            json!(std::env::var(o.secret_env.as_ref().ok_or_else(invalid)?).map_err(|_| invalid())?)
+        };
         let req = self.http.post(&o.token_url);
         let body = self
             .request(if o.json {
@@ -198,6 +226,7 @@ impl Registry {
             .await?;
         let token = body["access_token"].as_str().ok_or_else(denied)?;
         let mut a = self.verify(id, token).await?;
+        a.fields.insert("client_id".into(), client_id.clone());
         a.expires = Some(
             now + body["expires_in"]
                 .as_i64()
@@ -220,6 +249,7 @@ impl Providers for Registry {
             .iter()
             .filter(|(_, p)| p.spaces.is_empty() || p.spaces.iter().any(|s| s == space))
             .map(|(k, p)| Provider {
+                channel: p.channel,
                 id: k.clone(),
                 name: p.name.clone(),
                 description: p.description.clone(),
@@ -234,11 +264,23 @@ impl Providers for Registry {
     fn exec(&self, id: &str) -> bool {
         self.instance(id).is_ok_and(|p| p.allow_exec)
     }
-    fn authorize_url(&self, id: &str, state: &str, verifier: &str) -> Result<String> {
+    fn channel(&self, id: &str) -> Option<meepo_server_domain::ChannelKind> {
+        self.instance(id).ok()?.channel
+    }
+    fn authorize_url(
+        &self,
+        id: &str,
+        state: &str,
+        verifier: &str,
+        client: Option<&ClientCredentials>,
+    ) -> Result<String> {
         let o = self.instance(id)?.oauth.as_ref().ok_or_else(invalid)?;
         let mut u = endpoint(&o.authorize_url)?;
         u.query_pairs_mut()
-            .append_pair("client_id", &o.client_id)
+            .append_pair(
+                "client_id",
+                client.map_or(&o.client_id, |c| &c.application.app),
+            )
             .append_pair("response_type", "code")
             .append_pair("redirect_uri", &self.redirect())
             .append_pair("state", state)
@@ -250,12 +292,19 @@ impl Providers for Registry {
             .append_pair("code_challenge_method", "S256");
         Ok(u.into())
     }
-    async fn exchange(&self, id: &str, code: &str, verifier: &str, now: i64) -> Result<Account> {
+    async fn exchange(
+        &self,
+        id: &str,
+        code: &str,
+        verifier: &str,
+        now: i64,
+        client: Option<&ClientCredentials>,
+    ) -> Result<Account> {
         let request = json!({
             "grant_type":"authorization_code","code":code,
             "code_verifier":verifier,"redirect_uri":self.redirect()
         });
-        self.token(id, request, now).await
+        self.token(id, request, now, client).await
     }
     async fn verify(&self, id: &str, token: &str) -> Result<Account> {
         let p = self.instance(id)?;
@@ -291,9 +340,6 @@ impl Providers for Registry {
         for (k, path) in &p.fields {
             fields.insert(k.clone(), get(path)?);
         }
-        if let Some(o) = &p.oauth {
-            fields.insert("client_id".into(), o.client_id.clone());
-        }
         fields.insert("token".into(), token.into());
         Ok(Account {
             id: account,
@@ -303,13 +349,20 @@ impl Providers for Registry {
             refresh: None,
         })
     }
-    async fn renew(&self, id: &str, a: &Account, now: i64) -> Result<Account> {
+    async fn renew(
+        &self,
+        id: &str,
+        a: &Account,
+        now: i64,
+        client: Option<&ClientCredentials>,
+    ) -> Result<Account> {
         let old = a.refresh.as_deref().ok_or_else(denied)?;
         let mut next = self
             .token(
                 id,
                 json!({"grant_type":"refresh_token","refresh_token":old}),
                 now,
+                client,
             )
             .await?;
         if next.id != a.id {
@@ -335,7 +388,9 @@ pub async fn doctor() -> Result<()> {
         println!(
             "{}  {}  {}",
             name,
-            if installation.oauth.is_some() {
+            if installation.channel.is_some() {
+                "channel + personal OAuth"
+            } else if installation.oauth.is_some() {
                 "oauth"
             } else {
                 "token"
@@ -347,6 +402,6 @@ pub async fn doctor() -> Result<()> {
             }
         );
     }
-    println!("Configuration valid. Upstream access requires an account.");
+    println!("Configuration valid. Check access from a task in the target space.");
     Ok(())
 }

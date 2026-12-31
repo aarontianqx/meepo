@@ -46,6 +46,12 @@ pub struct Upload {
 
 #[async_trait]
 pub trait ChatPlatform: Send + Sync {
+    /// Mint only for the exact configuration approved by the control plane.
+    async fn application_token(&self, _app: &str, _secret: &str) -> Result<String, DomainError> {
+        Err(DomainError::Unavailable(
+            "Application identity unavailable".into(),
+        ))
+    }
     async fn identity_card(
         &self,
         _window: &crate::access::Window,

@@ -85,6 +85,7 @@ pub struct Account {
 #[derive(Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Provider {
+    pub channel: Option<crate::ChannelKind>,
     pub description: Option<String>,
     pub id: String,
     pub name: String,
@@ -130,13 +131,31 @@ pub struct Dashboard {
     pub workers: Vec<Machine>,
     pub pending: Vec<String>,
 }
+#[derive(Clone, PartialEq, Eq)]
+pub struct Application {
+    pub channel: String,
+    pub app: String,
+    pub space: String,
+}
+impl Application {
+    pub fn handle(&self, provider: &str, run: &str) -> String {
+        let key = crate::hash_token(&format!("{}\0{}\0{}", self.space, self.channel, self.app));
+        format!("app:{provider}:{key}/{run}")
+    }
+}
+pub struct ClientCredentials {
+    pub application: Application,
+    pub secret: String,
+}
 pub struct Permit {
+    pub space: String,
     pub grant: String,
     pub connection: String,
     pub revision: i64,
     pub account: Account,
 }
 pub enum Decision {
+    Application(Application),
     Allow(Permit),
     Block(&'static str),
     Binding { shared: bool, exec: bool },
@@ -155,6 +174,7 @@ pub struct Pending {
 
 #[async_trait]
 pub trait Accounts: Send + Sync {
+    async fn client(&self, space: String, kind: crate::ChannelKind) -> Result<ClientCredentials>;
     async fn dashboard(&self, who: Actor, now: i64) -> Result<Dashboard>;
     async fn change(&self, who: Actor, provider: String, change: Mutation, now: i64) -> Result<()>;
     async fn authorize(
@@ -162,6 +182,7 @@ pub trait Accounts: Send + Sync {
         worker: String,
         req: AccessRequest,
         spaces: Vec<String>,
+        channel: Option<crate::ChannelKind>,
         now: i64,
     ) -> Result<Decision>;
     async fn refresh(&self, permit: Permit, now: i64) -> Result<()>;
@@ -177,10 +198,30 @@ pub trait Providers: Send + Sync {
     fn list(&self, space: &str) -> Vec<Provider>;
     fn scopes(&self, id: &str) -> Result<Vec<String>>;
     fn exec(&self, id: &str) -> bool;
-    fn authorize_url(&self, id: &str, state: &str, verifier: &str) -> Result<String>;
-    async fn exchange(&self, id: &str, code: &str, verifier: &str, now: i64) -> Result<Account>;
+    fn channel(&self, id: &str) -> Option<crate::ChannelKind>;
+    fn authorize_url(
+        &self,
+        id: &str,
+        state: &str,
+        verifier: &str,
+        client: Option<&ClientCredentials>,
+    ) -> Result<String>;
+    async fn exchange(
+        &self,
+        id: &str,
+        code: &str,
+        verifier: &str,
+        now: i64,
+        client: Option<&ClientCredentials>,
+    ) -> Result<Account>;
     async fn verify(&self, id: &str, token: &str) -> Result<Account>;
-    async fn renew(&self, id: &str, account: &Account, now: i64) -> Result<Account>;
+    async fn renew(
+        &self,
+        id: &str,
+        account: &Account,
+        now: i64,
+        client: Option<&ClientCredentials>,
+    ) -> Result<Account>;
 }
 
 pub fn invalid() -> DomainError {

@@ -24,6 +24,8 @@
 
 ### Media retention
 
+Call `download_attachment` without an ID to list received attachments in the current Session. Optional `messageId` filters by outer message and `offset` continues a page. For a download, supply only `id`. Limit automatic image preparation to the first four images per input batch on a vision model. Retain download hints for remaining images. Text-only models and listings never prefetch.
+
 The worker fetches originals through the [media endpoints](worker-protocol.md#media-endpoints) for selected vision input or `download_attachment({id})`, returning `attachments/<resource-digest>/<basename>` relative to the session directory. Names cannot choose directories. Verify the completion digest before cache reuse. Publish only after a bounded transfer completes. At most four transfers run per Worker. Cancellation releases the permit and a failed transfer can be requested again. Keep original bytes locally and supply only processed images to the model.
 
 ## 3. Agent Loop, Tools, and Output Budgets

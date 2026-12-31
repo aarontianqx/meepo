@@ -21,6 +21,7 @@ use crate::state::AppState;
 pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route(WORKER_MEDIA_PATH, post(download))
+        .route(meepo_protocol::limits::MEDIA_LIST_PATH, post(list))
         .route(MEDIA_UPLOAD_PATH, post(upload))
         .with_state(state)
 }
@@ -53,6 +54,19 @@ async fn upload(
         state
             .worker_api
             .send_attachment(params, bytes.to_vec())
+            .await?,
+    ))
+}
+
+async fn list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(params): Json<meepo_protocol::dispatch::MediaListParams>,
+) -> Result<Json<meepo_protocol::dispatch::AttachmentPage>, ApiError> {
+    Ok(Json(
+        state
+            .media
+            .list(&hash_token(worker_token(&headers)?), params)
             .await?,
     ))
 }

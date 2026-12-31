@@ -305,6 +305,7 @@ export interface Entry {
 }
 export interface Provider {
   allowExec: boolean;
+  channel: ChannelKind | null;
   description: string | null;
   id: string;
   name: string;

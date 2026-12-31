@@ -397,7 +397,10 @@ async fn self_requires_verified_links_and_private_access_stays_with_the_receivin
         .await
         .unwrap()
         .id;
-    for (space, app) in [(&f.space, "second"), (&other, "other")] {
+    f.send("a", "same", "second", "release second a").await;
+    f.send("dm", "same", "second", "release second dm").await;
+    {
+        let (space, app) = (&other, "other");
         let channel = f
             .store
             .create_channel(
@@ -433,7 +436,7 @@ async fn self_requires_verified_links_and_private_access_stays_with_the_receivin
     let people = f.store.retrieval_settings(&f.space).await.unwrap().people;
     assert_eq!(people.len(), 2);
     let member = people.iter().find_map(|p| p.member.clone()).unwrap();
-    let person = people.iter().find(|p| p.channel == "second").unwrap();
+    let person = people.iter().find(|p| p.member.is_none()).unwrap();
     f.store
         .change_retrieval(
             &f.space,

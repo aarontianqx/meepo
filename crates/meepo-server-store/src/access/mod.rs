@@ -121,6 +121,33 @@ fn dashboard(db: &Db, a: Actor, now: i64) -> Tx<Dashboard> {
 
 #[async_trait]
 impl Accounts for SqliteStore {
+    async fn client(
+        &self,
+        space: String,
+        kind: meepo_server_domain::ChannelKind,
+    ) -> Result<ClientCredentials> {
+        let key = self.secrets.clone();
+        self.read(move |db| {
+            let (channel, app, sealed): (String, String, Vec<u8>) = db
+                .query_row(
+                    "SELECT id,app_id,app_secret FROM channels WHERE space_id=? AND kind=?",
+                    params![space, kind.as_str()],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?
+                .ok_or_else(denied)?;
+            Ok(ClientCredentials {
+                secret: key.open(&channel, &sealed)?,
+                application: Application {
+                    channel,
+                    app,
+                    space,
+                },
+            })
+        })
+        .await
+    }
+
     async fn dashboard(&self, a: Actor, now: i64) -> Result<Dashboard> {
         self.read(move |db| dashboard(db, a, now)).await
     }
@@ -134,10 +161,11 @@ impl Accounts for SqliteStore {
         w: String,
         r: AccessRequest,
         spaces: Vec<String>,
+        channel: Option<meepo_server_domain::ChannelKind>,
         now: i64,
     ) -> Result<Decision> {
         let key = self.secrets.clone();
-        self.write(move |db| resolve::authorize(db, &key, &w, &r, &spaces, now))
+        self.write(move |db| resolve::authorize(db, &key, &w, &r, &spaces, channel, now))
             .await
     }
     async fn refresh(&self, p: Permit, _now: i64) -> Result<()> {
@@ -203,10 +231,37 @@ fn report_grants(db: &Db, w: String, report: AccessCheck) -> Tx<Vec<LiveGrant>> 
          SELECT 1 FROM access_grants other WHERE other.space=g.space
          AND other.provider=g.provider AND other.owner=o.principal)))",
     )?;
+    let mut applications = db.prepare(
+        "SELECT c.id,c.app_id,c.space_id FROM channels c
+         JOIN runs r ON r.id=? AND r.space_id=c.space_id AND r.worker_id=?
+         JOIN access_policy p ON p.space=c.space_id AND p.provider=? AND p.enabled
+         JOIN enrollment_spaces es ON es.space_id=c.space_id
+         JOIN enrollments e ON e.id=es.enrollment_id AND e.revoked_at IS NULL AND e.worker_id=r.worker_id",
+    )?;
     for handle in report.grants {
         let Some((grant, run)) = handle.split_once('/') else {
             continue;
         };
+        if let Some((provider, _)) = grant.strip_prefix("app:").and_then(|s| s.split_once(':')) {
+            for app in applications.query_map(params![run, w, provider], |r| {
+                Ok(Application {
+                    channel: r.get(0)?,
+                    app: r.get(1)?,
+                    space: r.get(2)?,
+                })
+            })? {
+                let app = app?;
+                if app.handle(provider, run) == handle {
+                    live.push(LiveGrant {
+                        space: app.space,
+                        provider: provider.to_owned(),
+                        handle: handle.clone(),
+                    });
+                    break;
+                }
+            }
+            continue;
+        }
         if let Some((space, provider)) = valid
             .query_row(params![run, grant, w], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?

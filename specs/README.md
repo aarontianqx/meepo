@@ -68,7 +68,7 @@ Every specification uses these terms with strict, non-overlapping meanings:
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Space**           | Tenant and business boundary owning configuration, memberships, channels, memory entries, sessions, tickets, and schedules. Never shares data across spaces.                      |
 | **Space member**    | An owner, operator or ordinary member. Only owners and operators are Space managers with Console access.                                                                          |
-| **Channel**         | One registered IM bot application (e.g., a Feishu app) bound to exactly one Space. A Space may own multiple Channels.                                                             |
+| **Channel**         | One registered IM bot application (e.g., a Feishu app) bound to exactly one Space. Each Space may connect one Channel per platform.                                               |
 | **Window**          | A concrete conversation address under a Channel (`{channelId}:{chatId}:{subId}`) — a private chat, a group main stream, or a group thread.                                        |
 | **Session**         | Durable conversation container bound at most 1:1 (while active) to a Window, pinned to a single Worker (`main` or `thread` kind).                                                 |
 | **Turn**            | One in-session execution unit (`turnRef = {sessionId, sourceId}`) continuing an existing Session's context on its bound Worker.                                                   |

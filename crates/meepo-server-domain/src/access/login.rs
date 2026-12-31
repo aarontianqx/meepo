@@ -74,6 +74,7 @@ impl Sessions {
     }
 }
 struct Flow {
+    application: Option<Application>,
     owner: String,
     space: String,
     provider: String,
@@ -243,6 +244,12 @@ impl Access {
         }
         Ok(d)
     }
+    async fn client(&self, id: &str, space: &str) -> Result<Option<ClientCredentials>> {
+        match self.providers.channel(id) {
+            Some(kind) => self.db.client(space.into(), kind).await.map(Some),
+            None => Ok(None),
+        }
+    }
     pub async fn change(&self, a: Actor, c: Change, browser: &str) -> Result<Option<String>> {
         let now = self.clock.now_ms();
         let d = self.dashboard(a.clone()).await?;
@@ -270,10 +277,14 @@ impl Access {
                 }
                 let state = random();
                 let verifier = format!("{}{}", random(), random());
-                let url = self.providers.authorize_url(&provider, &state, &verifier)?;
+                let client = self.client(&provider, &a.space).await?;
+                let url =
+                    self.providers
+                        .authorize_url(&provider, &state, &verifier, client.as_ref())?;
                 self.sessions.lock().await.oauth.insert(
                     state,
                     Flow {
+                        application: client.map(|c| c.application),
                         owner: a.owner,
                         space: a.space,
                         provider,
@@ -320,9 +331,13 @@ impl Access {
         {
             return Err(denied());
         }
+        let client = self.client(&flow.provider, &a.space).await?;
+        if client.as_ref().map(|c| &c.application) != flow.application.as_ref() {
+            return Err(denied());
+        }
         let account = self
             .providers
-            .exchange(&flow.provider, code, &flow.verifier, now)
+            .exchange(&flow.provider, code, &flow.verifier, now, client.as_ref())
             .await?;
         self.db
             .change(a, flow.provider, Mutation::Save(account), now)
@@ -368,14 +383,48 @@ impl Access {
                 reason: "custom execution disabled by the deployment".into(),
             });
         }
+        let channel = self.providers.channel(&r.provider);
+        let mut probe = r.clone();
+        if r.operation == Operation::Application {
+            probe.operation = Operation::ApplicationStatus;
+        }
         let mut refreshing = None;
         loop {
             let now = self.clock.now_ms();
             match self
                 .db
-                .authorize(worker.into(), r.clone(), spaces.clone(), now)
+                .authorize(worker.into(), probe.clone(), spaces.clone(), channel, now)
                 .await?
             {
+                Decision::Application(binding) => {
+                    if r.operation == Operation::ApplicationStatus {
+                        return Ok(AccessReply::ApplicationAvailable);
+                    }
+                    let fields = self.application_fields(&binding, &r.provider).await;
+                    let Ok(fields) = fields else {
+                        return Ok(AccessReply::Forbidden {
+                            reason: "application credentials unavailable. Check channel connection and configuration".into(),
+                        });
+                    };
+                    // Token renewal can outlive the lease or race a change of application.
+                    let current = self
+                        .db
+                        .authorize(
+                            worker.into(),
+                            r.clone(),
+                            spaces,
+                            channel,
+                            self.clock.now_ms(),
+                        )
+                        .await?;
+                    if !matches!(current, Decision::Application(ref now) if now == &binding) {
+                        return Err(denied());
+                    }
+                    return Ok(AccessReply::Granted {
+                        grant: binding.handle(&r.provider, &r.run_id),
+                        fields,
+                    });
+                }
                 Decision::Missing => return Ok(AccessReply::Required),
                 Decision::Block(reason) => {
                     return Ok(AccessReply::Forbidden {
@@ -413,9 +462,15 @@ impl Access {
                         refreshing = Some(lock.lock_owned().await);
                         continue;
                     }
+                    let client = self.client(&r.provider, &permit.space).await?;
+                    if let Some(c) = &client
+                        && permit.account.fields.get("client_id") != Some(&c.application.app)
+                    {
+                        return Err(denied());
+                    }
                     let renewed = self
                         .providers
-                        .renew(&r.provider, &permit.account, now)
+                        .renew(&r.provider, &permit.account, now, client.as_ref())
                         .await;
                     let Some(account) = renewed
                         .ok()
@@ -428,6 +483,28 @@ impl Access {
                 }
             }
         }
+    }
+    async fn application_fields(
+        &self,
+        binding: &Application,
+        provider: &str,
+    ) -> Result<BTreeMap<String, String>> {
+        let client = self
+            .client(provider, &binding.space)
+            .await?
+            .ok_or_else(denied)?;
+        if &client.application != binding {
+            return Err(denied());
+        }
+        let token = self
+            .platforms
+            .get(&binding.channel)?
+            .application_token(&binding.app, &client.secret)
+            .await?;
+        Ok(BTreeMap::from([
+            ("client_id".into(), binding.app.clone()),
+            ("token".into(), token),
+        ]))
     }
     pub async fn sweep(&self) -> Result<()> {
         let now = self.clock.now_ms();

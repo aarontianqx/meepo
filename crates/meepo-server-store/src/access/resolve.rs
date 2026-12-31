@@ -23,8 +23,12 @@ pub(super) fn authorize(
     worker: &str,
     r: &AccessRequest,
     spaces: &[String],
+    channel: Option<meepo_server_domain::ChannelKind>,
     now: i64,
 ) -> Tx<Decision> {
+    if crate::retrieval::isolated(db, &r.run_id)? {
+        return Err(denied().into());
+    }
     let (space, person, interactive): (String, Option<String>, bool) = db
         .query_row(
             "SELECT r.space_id, o.principal, a.mode IN ('dm','group') AND NOT o.resumed AND
@@ -49,7 +53,10 @@ pub(super) fn authorize(
     let p = &r.provider;
     let personal = person.as_deref().unwrap_or("");
     let shared = format!("space:{space}");
-    let status = r.operation == Operation::Status;
+    let status = matches!(
+        r.operation,
+        Operation::Status | Operation::ApplicationStatus
+    );
     let audit = |outcome: &str| -> Tx<()> {
         if status {
             return Ok(());
@@ -85,6 +92,47 @@ pub(super) fn authorize(
         audit("disabled")?;
         return Ok(Decision::Block("provider disabled in this space"));
     };
+    let application = if let Some(kind) = channel {
+        // A removed IM origin cannot silently acquire a replacement bot. Console
+        // and webhook runs have no origin and resolve the target in their own space.
+        let binding = db
+            .query_row(
+                "SELECT c.id,c.app_id FROM run_applications a
+            JOIN channels c ON c.id=a.channel AND c.app_id=a.app AND c.space_id=? AND c.kind=a.kind
+            LEFT JOIN access_origins o ON o.subject=a.run
+            WHERE a.run=? AND a.kind=? AND (o.channel IS NULL OR EXISTS(
+              SELECT 1 FROM channels src WHERE src.id=o.channel AND src.space_id=c.space_id))",
+                params![space, r.run_id, kind.as_str()],
+                |row| {
+                    Ok(Application {
+                        channel: row.get(0)?,
+                        app: row.get(1)?,
+                        space: space.clone(),
+                    })
+                },
+            )
+            .optional()?;
+        let Some(binding) = binding else {
+            audit("channel_unavailable")?;
+            return Ok(Decision::Block(
+                "channel missing or changed during this run",
+            ));
+        };
+        Some(binding)
+    } else {
+        None
+    };
+    if matches!(
+        r.operation,
+        Operation::Application | Operation::ApplicationStatus
+    ) {
+        return if let Some(binding) = application {
+            audit("application")?;
+            Ok(Decision::Application(binding))
+        } else {
+            Ok(Decision::Block("provider has no application identity"))
+        };
+    }
     if r.operation == Operation::Wait {
         let armed = interactive
             && db.execute(
@@ -122,7 +170,8 @@ pub(super) fn authorize(
         )
         .optional()?;
     if let Some((grant, owner, Some(connection), exec, pin)) = grant
-        && (owner != shared || (v.allow_shared && r.operation != Operation::Exec))
+        && (owner != shared
+            || (channel.is_none() && v.allow_shared && r.operation != Operation::Exec))
         && (r.operation != Operation::Exec || exec)
     {
         if pin.as_ref() != Some(&grant) {
@@ -145,6 +194,14 @@ pub(super) fn authorize(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let account: Account = serde_json::from_str(&key.open(&connection, &sealed)?)?;
+        if let Some(app) = application
+            && account.fields.get("client_id") != Some(&app.app)
+        {
+            audit("changed")?;
+            return Ok(Decision::Block(
+                "OAuth application changed. Reconnect via /auth",
+            ));
+        }
         if account.expires.is_none_or(|expiry| expiry > now + 60_000) {
             audit(if owner == shared {
                 "shared"
@@ -157,6 +214,7 @@ pub(super) fn authorize(
             params![r.run_id, p],
         )?;
         return Ok(Decision::Allow(Permit {
+            space,
             grant,
             connection,
             revision,

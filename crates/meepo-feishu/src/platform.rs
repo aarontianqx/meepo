@@ -21,6 +21,17 @@ pub struct FeishuPlatform {
 
 #[async_trait]
 impl ChatPlatform for FeishuPlatform {
+    async fn application_token(&self, app: &str, secret: &str) -> Result<String, DomainError> {
+        let config = self.api.config();
+        if config.app_id != app || config.app_secret != secret {
+            return Err(DomainError::Unavailable("Channel is reconnecting".into()));
+        }
+        self.api
+            .tenant_token(false)
+            .await
+            .map_err(|_| DomainError::Unavailable("Application token unavailable".into()))
+    }
+
     async fn identity_card(
         &self,
         w: &meepo_server_domain::access::Window,

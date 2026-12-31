@@ -82,6 +82,32 @@ pub struct MediaParams {
     pub attachment_id: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaListParams {
+    pub worker_id: String,
+    pub run_id: String,
+    pub dispatch_epoch: u32,
+    pub message_id: Option<String>,
+    pub offset: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentEntry {
+    pub id: String,
+    pub message_id: String,
+    pub kind: MediaKind,
+    pub file_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentPage {
+    pub items: Vec<AttachmentEntry>,
+    pub next_offset: Option<u32>,
+}
+
 /// The unit of work a run executes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(

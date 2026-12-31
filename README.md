@@ -206,7 +206,7 @@ Validate a server manifest with `cargo run -p meepo-extensions --example inspect
 
 ### Managed tool accounts
 
-For external commands that should use the requesting person's account, follow the [installation examples](specs/features/tool-identity.md#4-installation-contract). Set `MEEPO_IDENTITY_CONFIG` on the Server and `MEEPO_ADAPTERS_CONFIG` on participating Workers, then restart those processes. Both settings are optional. Keep the Server secret key stable. Use HTTPS for the personal page, protect Console routes separately and use WSS for remote Workers. Do not expose trusted development identity headers to untrusted clients.
+For managed commands that use a personal, shared or bot identity, follow the [installation examples](specs/features/tool-identity.md#4-installation-contract). Set `MEEPO_IDENTITY_CONFIG` on the Server and `MEEPO_ADAPTERS_CONFIG` on participating Workers, then restart those processes. Both settings are optional. Keep the Server secret key stable. Use HTTPS for the personal page, protect Console routes separately and use WSS for remote Workers. Do not expose trusted development identity headers to untrusted clients.
 
 For a packaged installation, unpack each role's archive into a separate directory. Keep only the provider directories that are needed on that machine. Put `baseUrl` in the Server directory's root `server.toml`. Run these checks under the same account and environment as the service before restarting it.
 
@@ -223,7 +223,9 @@ meepo-worker identity doctor example-cli profile show
 
 Behind an authenticated HTTPS gateway, forward `/personal` with its query string, `/assets/` and `/personal-api/` on the same origin. Pass `X-Meepo-Personal-Session` on personal requests and redact it from logs. The gateway can use its own cookies and Authorization header. Register the exact `<baseUrl>/personal` callback with the OAuth provider.
 
-In **Settings → Tool accounts**, enable an installed provider and check Worker coverage. Send `/auth` to the bot, open the personal page and confirm the matching code in Feishu. Connect an account and explicitly grant access to this Space. Run `meepo auth status` in a task shell to check its bindings and verify the account with a harmless command. A grant covers all operations the service permits through that CLI, including calls by subagents. Limit permissions at the service. Custom programs require additional consent.
+In **Settings → Tool accounts**, enable an installed provider and check Worker coverage. For a Channel-backed installation, connect one bot per platform in **Channels**. Register its OAuth callback and permissions once. The Server reads the app credentials from the Channel. Do not repeat them in the provider configuration. Verify the bot with a document shared with it. A dual-identity adapter can use the bot without personal login. Only enable it if every admitted participant and background task may use that bot and you trust the Workers with its permissions.
+
+For personal access, send `/auth` to the bot, open the personal page and confirm the matching code in Feishu. Connect an account and explicitly grant access to this Space. Run `meepo auth status` in a task shell to check its bindings and verify the account with a harmless command. A grant covers all operations the service permits through that CLI, including calls by subagents. Limit permissions at the service. Custom programs require additional consent.
 
 For production, keep the Server and Workers under separate operating system identities. Mount the master key and OAuth client secrets only on the Server. Restrict access to the database and backups. A Worker operator can inspect credentials used on that machine. Do not grant access to untrusted Workers.
 
@@ -270,7 +272,7 @@ The smoke test starts a Worker, creates a Space and checks replies, file tools, 
 
 - **Single control-plane instance**: Embedded SQLite and per-channel Feishu WebSocket connections assume a single `meepo-server` process. Back up SQLite with the SQLite backup API, or after stopping the server (copying WAL files safely).
 - **Upgrades**: SQLite schema migrations apply automatically on startup without wiping data; always back up the database before upgrading. Use matching development builds and drain active workers before upgrading.
-- **Security boundaries**: Channel secrets and tenant tokens never leave `meepo-server` (Feishu files and images are proxied through the server's authorized media endpoint). Model API keys are encrypted at rest on the server and injected over the worker WebSocket per dispatch: use `wss://` (TLS) whenever workers connect across network boundaries, and enroll only workers whose host operators are trusted with the space's model credentials.
+- **Security boundaries**: Channel secrets and OAuth refresh tokens stay on the Server. Native downloads use its media proxy. Enabled managed commands can receive a short-lived bot or personal token. Model API keys are encrypted at rest on the server and injected over the worker WebSocket per dispatch: use `wss://` (TLS) whenever workers connect across network boundaries, and enroll only workers whose host operators are trusted with the space's model credentials.
 
 Use a separate Feishu application for each active deployment. Simultaneous long connections for one application can split incoming events between deployments.
 

@@ -38,7 +38,10 @@ export function ChannelModal({
   const [chats, setChats] = useState(channel?.boundChatIds ?? []);
   const [error, setError] = useState<string>();
 
-  const options = space ? [space] : (spaces.data ?? []);
+  const channels = useQuery(keys.channels, api.listChannels);
+  const occupied = (id: string) =>
+    channels.data?.some((c) => c.spaceId === id && c.type === 'feishu' && c.id !== channel?.id);
+  const options = (space ? [space] : (spaces.data ?? [])).filter((s) => !occupied(s.id));
   // With one space there is nothing to choose.
   const targetId = typed
     ? spaceId.trim()
@@ -46,7 +49,11 @@ export function ChannelModal({
 
   const submit = async (): Promise<void> => {
     if (!name.trim() || !appId.trim()) return setError('Name and app id are required.');
+    if (occupied(targetId))
+      return setError('This space already has a Feishu bot. Edit that channel to change the app.');
     if (!targetId) return setError('Pick the space this bot talks to.');
+    if (channel && appId.trim() !== channel.appId && !appSecret.trim())
+      return setError('Enter the secret for the new app.');
     if (!channel && !appSecret.trim())
       return setError('The app secret is required for a new channel.');
     setError(undefined);
@@ -66,6 +73,8 @@ export function ChannelModal({
     if (saved) {
       invalidate(keys.channels);
       invalidate(keys.spaceChannels(base.spaceId));
+      if (channel && channel.spaceId !== base.spaceId)
+        invalidate(keys.spaceChannels(channel.spaceId));
       invalidate(keys.spaces);
       onClose();
     }
@@ -106,7 +115,7 @@ export function ChannelModal({
           hint={
             spaces.data && spaces.data.length === 0
               ? 'You are not a member of any space. Create one first, or enter the id of an existing space.'
-              : 'The space this bot talks to.'
+              : 'Each space can connect one Feishu bot. Only available spaces are listed.'
           }
         >
           <Select
@@ -157,7 +166,13 @@ export function ChannelModal({
         </Field>
         <Field
           label='App secret'
-          hint={channel ? 'Leave blank to keep the stored secret.' : undefined}
+          hint={
+            channel && appId.trim() !== channel.appId
+              ? 'Enter the new app secret. Future runs will use this app. Verify chat access and reconnect personal accounts.'
+              : channel
+                ? 'Leave blank to keep the stored secret.'
+                : undefined
+          }
         >
           <Input
             type='password'

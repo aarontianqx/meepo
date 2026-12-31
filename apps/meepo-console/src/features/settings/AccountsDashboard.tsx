@@ -163,7 +163,9 @@ function AccountCard({
   );
   const hosts = [...new Set(coverage.map((m) => m.name))];
   const recent = data.audit.find(
-    (e) => e.provider === provider && e.outcome === (admin ? 'shared' : 'personal')
+    (e) =>
+      e.provider === provider &&
+      e.outcome === (admin ? (p.channel ? 'application' : 'shared') : 'personal')
   );
   const canGrant = policy.enabled && (!admin || policy.allowShared);
   async function grant(connection: string): Promise<void> {
@@ -230,6 +232,13 @@ function AccountCard({
       {expanded && (
         <div className='stack account-options'>
           {hosts.length > 0 && <small className='muted'>Reported by {hosts.join(', ')}</small>}
+          {admin && p.channel && (
+            <Callout tone='warn'>
+              Enabling this service lets all admitted participants and background tasks use the
+              space bot. Trusted workers receive short-lived credentials with the bot’s permissions.
+              Personal access requires a separate grant.
+            </Callout>
+          )}
           {admin &&
             (['enabled', 'allowShared', 'allowExec'] as const)
               .filter(

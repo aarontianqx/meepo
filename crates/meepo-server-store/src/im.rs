@@ -3,6 +3,7 @@
 mod inbox;
 use async_trait::async_trait;
 use meepo_core::{DomainError, Run, Session, SessionEvent, SessionKind, StoredEvent, new_id};
+use meepo_protocol::dispatch::Attachment;
 use meepo_server_domain::{
     CardRecord, ChatMessage, ChatTurn, Fallout, HistoryEntry, ImStore, LiveRun, OpenWindow,
     ShareCardUpdate, ShareConfirmation, Turn, TurnCursor, validate_message_text,
@@ -18,6 +19,41 @@ use crate::rows::{
 };
 use crate::session::close_session_tx;
 use crate::store::SqliteStore;
+
+// A share and its quoted parent have independent previews. The full catalog
+// stays in the same transaction as the turn, outside the dispatch frame.
+fn attachment_preview(
+    attachments: Vec<Attachment>,
+    text: &mut String,
+) -> (Vec<Attachment>, Vec<(String, Attachment)>) {
+    const PREVIEW: usize = 4;
+    let mut seen = std::collections::HashSet::new();
+    let mut counts = std::collections::BTreeMap::new();
+    let mut preview = Vec::new();
+    let mut catalog = Vec::new();
+    for attachment in attachments {
+        let reference = attachment.reference();
+        if !seen.insert(reference.clone()) {
+            continue;
+        }
+        let count = counts
+            .entry(attachment.message_id.clone())
+            .or_insert(0usize);
+        *count += 1;
+        if *count <= PREVIEW {
+            preview.push(attachment.clone());
+        }
+        catalog.push((reference, attachment));
+    }
+    for (source, count) in counts {
+        if count > PREVIEW {
+            text.push_str(&format!(
+                "\n[附件目录：共 {count} 个已登记资源，预览前 {PREVIEW} 个。用 download_attachment(messageId={source:?}) 分页列出资源。]"
+            ));
+        }
+    }
+    (preview, catalog)
+}
 
 #[async_trait]
 impl ImStore for SqliteStore {
@@ -355,6 +391,8 @@ impl ImStore for SqliteStore {
                 } else {
                     queue_turn
                 };
+            let attachments = std::mem::take(&mut message.attachments);
+            let (preview, catalog) = attachment_preview(attachments, &mut message.text);
             let turn = Turn::Chat(ChatTurn {
                 message_id: message.message_id,
                 text: message.text,
@@ -362,20 +400,19 @@ impl ImStore for SqliteStore {
                 author_name: message.author_name,
                 chat_label: message.chat_label,
                 sent_at: message.sent_at,
-                attachments: message.attachments,
+                attachments: preview,
             });
             let (_, run) = enqueue(tx, &session, &turn, now)?;
-            if let Turn::Chat(chat) = &turn {
-                for attachment in &chat.attachments {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO session_attachments VALUES (?1, ?2, ?3, ?4)",
-                        params![
-                            session_id,
-                            attachment.reference(),
-                            run.id,
-                            serde_json::json!(attachment).to_string()
-                        ],
-                    )?;
+            if !catalog.is_empty() {
+                let mut insert =
+                    tx.prepare_cached("INSERT INTO session_attachments VALUES (?1, ?2, ?3, ?4)")?;
+                for (reference, attachment) in catalog {
+                    insert.execute(params![
+                        session_id,
+                        reference,
+                        run.id,
+                        serde_json::to_string(&attachment)?
+                    ])?;
                 }
             }
             if let Some(authority) = source {

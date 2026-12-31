@@ -4,21 +4,29 @@
 
 ## 1. Principals and grants
 
-A verified IM request carries an immutable principal derived from the application and sender IDs. Display names, message bodies, mentions, the last author in a Session and Console membership cannot select a principal. Different senders in one thread queue separately. Subagents share the Run's principal. Roles limit tool availability and guide behavior. Every available managed command uses the same account rules across roles. Tickets, retries and scheduled work inherit the original delegation even when the creator has no cross-chat retrieval privileges. Replacing a scheduled objective binds the replacement to its editor. Console and webhook work without an IM principal can use only eligible shared accounts.
+A verified IM request carries an immutable principal derived from the application and sender IDs. Display names, message bodies, mentions, the last author in a Session and Console membership cannot select a principal. Different senders in one thread queue separately. Subagents share the Run's principal. Roles limit tool availability and guide behavior. Every available managed command uses the same account rules across roles. Tickets, retries and scheduled work inherit the original delegation even when the creator has no cross-chat retrieval privileges. Replacing a scheduled objective binds the replacement to its editor. Without an IM principal, Console and webhook work can use eligible shared accounts and enabled application identities.
 
-A Provider ID identifies one deployment installation and its upstream account namespace. Keep it stable. Use a fresh ID when changing upstreams, OAuth clients or the meaning of an account ID. A Connection belongs to one principal or to a Space's shared account pool. Its unique key is the owner, installation and verified external ID. Reconnecting the same account replaces its credentials wherever that Connection is granted. Display labels are never used for selection.
+A Provider ID identifies one deployment installation and its upstream account namespace. Keep it stable. Use a fresh ID when changing upstreams, independently configured OAuth clients or the meaning of an account ID. A Connection belongs to one principal or to a Space's shared account pool. Its unique key is the owner, installation and verified external ID. Reconnecting the same account replaces its credentials wherever that Connection is granted. Display labels are never used for selection.
 
 One grant per Space, owner and installation selects a Connection and whether arbitrary execution is allowed. Saving credentials alone does not grant access. Space owners and operators manage shared accounts and enable providers within deployment limits. Personal grants apply to all trusted Workers in that Space, including future enrollments. Users must trust the host operators. A child process can read and copy the credential it receives. A command shim supports correct account selection, not OS isolation. Use separate hosts or OS principals for mutually untrusted workloads.
 
+### Channel applications
+
+A Channel-backed provider uses the Space’s single application for the declared platform. Enabling it authorizes bot access for all admitted participants, including non-members, and background work in that Space. A request on another platform can use that bot without changing the original delivery destination. The upstream service decides what the bot can access, which may include resources outside the requesting chat. This does not create a personal identity or extend native retrieval grants.
+
+A task retains its origin, not a copy of app credentials. At Run start pin the current Channel and application ID per platform. For each application launch verify the lease, Worker, dispatch epoch, provider configuration, Space policy, current application and continued membership of the originating Channel in this Space. Reject isolated publication, missing channels and mid-Run app changes. The Server uses the live Channel connection to obtain a short-lived application token and checks authority again before returning it with the app ID. Changing app credentials reconnects the Channel. The next Run of an existing task uses the current app. A resource or destination inaccessible to that app is an error. Never replay a write merely because a token expired.
+
+Personal OAuth uses the same Channel credentials. Bind the browser flow to the app and check it again on callback. Save the issuing client ID with the account. Reject use or renewal under a different app. Rotating a secret for the same app preserves personal grants. Withdrawing personal consent does not disable the bot, and an explicit personal invocation never falls back to the bot. A running process cannot refresh its environment. Application process checks also reject a disabled provider, a changed application or loss of the Worker’s enrollment.
+
 ## 2. Resolution and revocation
 
-1. On entering running state, pin each selected grant ID. Prefer the personal binding. Only the absence of any personal binding permits a shared selection. A revoked or deleted personal binding leaves an explicit denial of shared fallback. A shared grant requires a Space opt-in and a verified static account. Its upstream permissions apply to the whole command. It never permits arbitrary execution.
+1. For account-backed operations, pin each selected grant ID on entering running state. Prefer the personal binding. Only the absence of any personal binding permits a shared selection. A revoked or deleted personal binding leaves an explicit denial of shared fallback. A shared grant requires a Space opt-in and a verified static account. Its upstream permissions apply to the whole command. It never permits arbitrary execution.
 2. On each managed launch, validate Worker, Run, dispatch epoch, lease, deadline, installed provider, Space policy and current grant ID. A changed grant cannot switch the running operation to a new identity. Authorization errors, expired credentials and insufficient permissions never select an alternate account. A new Run resolves current grants.
 3. The Server verifies upstream account IDs before saving. It encrypts credential bundles with its secret key and binds ciphertext to the Connection ID. Refresh starts within 60 seconds of expiry. Concurrent refreshes serialize per Connection and recheck identity, credential revision and execution authority. The Server keeps client secrets and refresh tokens. Only access fields needed by the integration belong in Worker delivery.
 4. Replacing credentials, switching accounts, revoking, deleting and disabling invalidate affected grants. The Worker checks active managed processes on connection and about every three seconds while online. It stops processes with invalid grants, including jobs promoted from the foreground. Disconnected processes reconcile on reconnect. Process environments do not refresh in place. Revoke issued credentials upstream for immediate invalidation outside Meepo.
 5. The dashboard reports up to 60 recent access decisions for the current principal or the managed Space. Decisions identify the command, installation, Worker, operation, outcome and time. They do not include arguments, command output or credential values. A decision records credential authorization. The upstream service decides whether each action succeeds.
 
-Use `meepo auth status [PROVIDER|COMMAND]` in a task shell to inspect bindings. It returns `accounts` with provider IDs, command names, a personal, shared, missing or unavailable binding and the effective custom execution switch. The command checks the same Run and grant pins as a launch without opening credentials, testing upstream permissions, recording usage, clearing pending requests or triggering a wait. Omit account labels and upstream IDs to avoid disclosing personal information in group tasks.
+Use `meepo auth status [PROVIDER|COMMAND]` in a task shell to inspect bindings. It returns `accounts` with provider IDs, command names, a personal, shared, missing or unavailable binding and the effective custom execution switch. Dual-identity adapters also report an independent `application` status. Availability describes the binding, without contacting the upstream service. The command checks the same Run and grant pins as a launch without opening credentials, testing upstream permissions, recording usage, clearing pending requests or triggering a wait. Omit account labels and upstream IDs to avoid disclosing personal information in group tasks.
 
 ## 3. Login and continuation
 
@@ -62,7 +70,7 @@ scope = "profile"
 json = false
 ```
 
-Use exactly one of `clientId` or `clientIdEnv` (an environment variable name). Only the Server needs the application secret. Register the exact redirect `<baseUrl>/personal`. The token endpoint receives form fields or JSON when `json = true`. It returns `access_token`, integer `expires_in` in seconds and optionally a rotating `refresh_token`. Request the provider's offline scope if required. OAuth also supplies `client_id` to adapters. Shared connections use verified static tokens.
+For standalone OAuth use exactly one of `clientId` or `clientIdEnv` (an environment variable name) and set `secretEnv`. For Channel credentials set `channel = "feishu"` on the provider, keep the OAuth endpoints and scopes, and omit all three client settings. Only the Server needs the application secret. Register the exact redirect `<baseUrl>/personal`. The token endpoint receives form fields or JSON when `json = true`. It returns `access_token`, integer `expires_in` in seconds and optionally a rotating `refresh_token`. Request the provider's offline scope if required. OAuth also supplies `client_id` to adapters. Shared connections use verified static tokens.
 
 ```toml
 # Worker
@@ -83,7 +91,31 @@ EXAMPLE_TOKEN = "token"
 
 The adapter name becomes a command in the Worker-managed PATH. Omit `program` to resolve the adapter name on the daemon PATH before installing task shims. Only absolute PATH entries are eligible. An explicit program must be an absolute executable path. A missing command or a reference to the Worker executable fails startup. Task shells mask the inherited values of mapped and unset variables. Managed launches remove the named keys before applying the selected account. Map process environment names to verified fields, remove alternate credential sources with `unset` and reserve constants for non-secret values. No command catalog is required. An adapter may reserve identity-management prefixes with `deny`, and credential or account override flags with `blockedOptions`. Options match individual arguments, their `=value` forms and attached values on single-letter flags. Denials take precedence over optional offline `local` prefixes. Both prefix lists match exact leading arguments. Keep offline exceptions limited to commands that cannot perform account operations. All other invocations use the granted identity, including commands introduced by later CLI versions. The service enforces permissions. Use a service account with appropriate upstream restrictions when sharing access.
 
-For a CLI supporting external user credentials, map the application ID and user access token together and require user-only operation. For example, an OAuth-backed `lark-cli` adapter can map `LARKSUITE_CLI_APP_ID` to `client_id` and `LARKSUITE_CLI_USER_ACCESS_TOKEN` to `token`, set `LARKSUITE_CLI_STRICT_MODE` to `user` and remove inherited app secrets and tenant tokens. Test with a clean CLI profile. A deployment may register the same application for channel traffic and OAuth. Configure its secret only on the Server. Never give the CLI a bot secret or tenant token.
+An optional `application` table adds a second environment mapping. Its selector accepts `--option value` and `--option=value` before a literal `--`. Omission uses the application. The personal value uses the base mapping. Reject unknown or repeated values. Remove keys from both mappings before launch. Application constants override base constants. Pass the original arguments to the CLI. Choose tools that support strict identity selection and verify with a clean profile.
+
+```toml
+[adapters.lark-cli]
+provider = "example"
+env.LARKSUITE_CLI_APP_ID = "client_id"
+env.LARKSUITE_CLI_USER_ACCESS_TOKEN = "token"
+constants.LARKSUITE_CLI_DEFAULT_AS = "user"
+constants.LARKSUITE_CLI_STRICT_MODE = "user"
+unset = ["LARK_APP_ID", "LARK_APP_SECRET", "LARKSUITE_CLI_APP_SECRET", "LARKSUITE_CLI_PROFILE"]
+deny = [["auth"], ["profile"], ["config"]]
+blockedOptions = ["--app-id", "--app-secret", "--access-token", "--profile", "--config", "--base-url"]
+local = [["--help"], ["-h"], ["--version"], ["help"], ["schema"], ["skills"]]
+
+[adapters.lark-cli.application]
+option = "--as"
+applicationValue = "bot"
+personalValue = "user"
+env.LARKSUITE_CLI_APP_ID = "client_id"
+env.LARKSUITE_CLI_TENANT_ACCESS_TOKEN = "token"
+constants.LARKSUITE_CLI_DEFAULT_AS = "bot"
+constants.LARKSUITE_CLI_STRICT_MODE = "bot"
+```
+
+In this configuration `lark-cli` and `lark-cli ... --as bot` receive the bot token. Only `--as user` selects the personal authorization flow. A bot failure never prompts for a personal grant.
 
 Arbitrary execution uses `meepo auth exec PROVIDER -- PROGRAM [ARG...]` and the separate executor mapping. It is disabled by default. It requires explicit deployment, Space and individual consent. No managed launch may prompt for a token in chat.
 

@@ -618,6 +618,43 @@ impl WorkerStore for SqliteStore {
         .await
     }
 
+    async fn list_attachments(
+        &self,
+        run_id: &str,
+        message_id: Option<String>,
+        offset: u32,
+    ) -> Result<meepo_protocol::dispatch::AttachmentPage, DomainError> {
+        use meepo_protocol::dispatch::{AttachmentEntry, AttachmentPage};
+        let run_id = run_id.to_owned();
+        self.read(move |conn| {
+            let mut q = conn.prepare(
+                "SELECT attachment FROM readable_attachments
+              WHERE run=?1 AND (?2 IS NULL OR json_extract(attachment,'$.messageId')=?2)
+              GROUP BY reference ORDER BY max(turn) DESC, min(position) LIMIT 21 OFFSET ?3",
+            )?;
+            let mut items = Vec::new();
+            for row in q.query_map(params![run_id, message_id, offset], |r| {
+                r.get::<_, String>(0)
+            })? {
+                let a: Attachment = serde_json::from_str(&row?)?;
+                items.push(AttachmentEntry {
+                    id: a.reference(),
+                    message_id: a.message_id,
+                    kind: a.kind,
+                    file_name: a.file_name,
+                });
+            }
+            let next_offset = if items.len() > 20 {
+                items.pop();
+                offset.checked_add(20)
+            } else {
+                None
+            };
+            Ok(AttachmentPage { items, next_offset })
+        })
+        .await
+    }
+
     async fn run_attachment(
         &self,
         run_id: &str,
@@ -626,11 +663,7 @@ impl WorkerStore for SqliteStore {
         let (run_id, reference) = (run_id.to_owned(), reference.to_owned());
         self.read(move |conn| {
             let row=conn.query_row(
-                "SELECT s.channel_id, a.attachment FROM runs r JOIN sessions s ON s.id=r.session_id
-                 JOIN session_attachments a ON a.session_id=s.id JOIN runs origin ON origin.id=a.run_id
-                 JOIN runs owner ON owner.id=COALESCE(origin.merged_into_run_id,origin.id)
-                 WHERE r.id=?1 AND a.reference=?2 AND s.channel_id IS NOT NULL
-                 AND (owner.id=r.id OR (owner.started_at IS NOT NULL AND owner.rowid<r.rowid)) LIMIT 1",
+                "SELECT channel_id,attachment FROM readable_attachments WHERE run=? AND reference=? LIMIT 1",
                 params![run_id,reference],|r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
             Ok(row.and_then(|(id,json)|serde_json::from_str(&json).ok().map(|a|(id,a))))
         }).await

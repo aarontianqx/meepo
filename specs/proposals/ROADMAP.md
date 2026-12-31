@@ -4,6 +4,8 @@
 
 ## 当前状态
 
+- Q 已交付。[飞书身份与消息资源补读](20261231-feishu-resources.md)记录选型与验收结果。现行行为见[工具账号](../features/tool-identity.md)、[消息与附件](../features/interactive-session.md#shared-cards-and-merged-forwards)。
+
 - W 的[工具账号与执行身份](../features/tool-identity.md)已交付。个人中心、Space 共享账号、Worker 命令适配、凭据续期与授权后接续的取舍见[设计记录](20261230-identity.md)。
 
 - A 已交付。[会话控制与卡片](20261229-feishu-session-controls.md)覆盖群话题静音、原会话消息补读、手动压缩、折叠执行信息和按目标接续的计划。现行契约见[交互会话](../features/interactive-session.md)、[执行计划](../architecture/worker-data-plane.md#execution-plans)和[历史检索](../features/session-retrieval.md)。回归用例为 IM-37 至 IM-40。
@@ -30,12 +32,6 @@
 - 由 Console 管理 Worker 的手动清理和自动回收策略，明确操作者、范围及保留条件。当前由机器所有者管理，默认永久保留。本机定向检索已交付。按实际扫描成本评估索引、历史分段和冷数据无损压缩。保留记录不授予跨会话访问权，也不保证模型返回可读推理。
 - 飞书完全未送达的请求可能没有独立回复。若有明确漏收需求，再设计基于断线区间、受请求预算和原始授权约束的定向恢复。独立评估终止重试后的人工投递及防重。
 - L、M 继续覆盖不同协议、负载和长周期故障，沿用[审查验收对照](20261221-architecture-and-experience.md)。对比同等有效上下文、不同历史长度与恢复并发度下的检查点读取量、耗时和内存。多次压缩应保留用户纠正与持续约束，移除失效要求和已完成事项，不将建议转为授权。
-
-### Q. 合并转发中超出首次展开范围的资料（待讨论）
-
-[合并转发与卡片](../features/interactive-session.md#shared-cards-and-merged-forwards)限制首次展开的正文和附件数量。已选取的文件、图片和同一 Session 内已收到的附件按 R 的 08 处理。仍需评估如何按需续读超限正文、展开表格、列出或访问首次未附上的资源，以及跨 Session 附件授权。
-
-补读可评估由 Server 代取，或使用机器所有者已安装并授权的 `lark-cli`。先验证应用身份、资源标识、结果可见范围和失效反馈。基础下载不依赖该 CLI。
 
 ## 实现缺口与待补验证
 

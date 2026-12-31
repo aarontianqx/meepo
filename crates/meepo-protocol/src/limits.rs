@@ -57,6 +57,7 @@ pub const WORKER_CHANNEL_PATH: &str = "/ws/worker";
 /// Path of the media endpoint, where a worker fetches the attachments of its turn over HTTP; the
 /// frames of the worker channel are too small for them.
 pub const WORKER_MEDIA_PATH: &str = "/worker/media";
+pub const MEDIA_LIST_PATH: &str = "/worker/media/list";
 
 /// Maximum raw bytes per inbound or outbound attachment.
 pub const MEDIA_MAX_BYTES: usize = 10 * 1024 * 1024;

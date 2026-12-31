@@ -274,6 +274,14 @@ pub trait WorkerStore: Send + Sync {
         now: i64,
     ) -> Result<(), DomainError>;
 
+    /// List only the resources the same run can download.
+    async fn list_attachments(
+        &self,
+        run_id: &str,
+        message_id: Option<String>,
+        offset: u32,
+    ) -> Result<meepo_protocol::dispatch::AttachmentPage, DomainError>;
+
     /// Resolve only resources explicitly received by this session.
     async fn run_attachment(
         &self,

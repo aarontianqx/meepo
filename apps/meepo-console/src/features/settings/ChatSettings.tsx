@@ -59,11 +59,7 @@ export function ChatSettings(): React.JSX.Element {
           linked Feishu identity can also mention the bot and send <code>/activate</code> in that
           group. All group participants can then use the assistant and its tools.
         </p>
-        {me.isAdmin ? (
-          <Button icon='plus' onClick={() => setConnecting(true)}>
-            Connect another bot
-          </Button>
-        ) : null}
+        {me.isAdmin && !channels.data.some((c) => c.type === 'feishu') ? connect : null}
       </div>
       {channels.data.map((channel) => (
         <ChannelCard key={channel.id} channel={channel} />

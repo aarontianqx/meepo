@@ -40,6 +40,26 @@ pub(crate) fn load_channel(conn: &Connection, id: &str) -> Result<Channel, Store
     .ok_or_else(|| DomainError::NotFound(format!("channel {id}")).into())
 }
 
+fn ensure_platform_free(
+    db: &Connection,
+    space: &str,
+    kind: ChannelKind,
+    except: &str,
+) -> Result<(), StoreError> {
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM channels WHERE space_id=? AND kind=? AND id<>?)",
+        params![space, kind.as_str(), except],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(DomainError::Conflict(format!(
+            "This space already has a {} channel",
+            kind.as_str()
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 /// Fails with `Conflict` when another channel already uses `app_id`.
 fn ensure_app_id_free(conn: &Connection, app_id: &str, except: &str) -> Result<(), StoreError> {
     let taken = conn
@@ -100,6 +120,7 @@ impl ChannelStore for SqliteStore {
             })?;
             let id = new_id("chn");
             ensure_app_id_free(tx, &input.app_id, &id)?;
+            ensure_platform_free(tx, &input.space_id, input.kind, &id)?;
             // `normalize_channel` guarantees the secret is present on create.
             let secret = input.app_secret.as_deref().unwrap_or_default();
             tx.execute(
@@ -138,11 +159,18 @@ impl ChannelStore for SqliteStore {
             }
             if let Some(app_id) = patch.app_id {
                 ensure_app_id_free(tx, &app_id, &channel_id)?;
+                if app_id != channel.app_id && patch.app_secret.is_none() {
+                    return Err(DomainError::Validation(
+                        "Changing appId requires the new appSecret".into(),
+                    )
+                    .into());
+                }
                 channel.app_id = app_id;
             }
             if let Some(space_id) = patch.space_id {
                 load_space(tx, &space_id)
                     .map_err(|_| DomainError::Validation(format!("unknown space {space_id}")))?;
+                ensure_platform_free(tx, &space_id, channel.kind, &channel_id)?;
                 channel.space_id = space_id;
             }
             if let Some(open_ids) = patch.allowed_open_ids {

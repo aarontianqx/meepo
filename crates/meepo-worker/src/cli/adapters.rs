@@ -16,7 +16,18 @@ pub(crate) struct Adapters {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Application {
+    option: String,
+    application_value: String,
+    personal_value: String,
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    constants: BTreeMap<String, String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Adapter {
+    application: Option<Application>,
     provider: String,
     #[serde(default)]
     program: PathBuf,
@@ -53,6 +64,57 @@ fn matches_rule(rules: &[Vec<String>], words: &[String]) -> bool {
     rules.iter().any(|p| !p.is_empty() && words.starts_with(p))
 }
 impl Adapter {
+    fn keys(&self) -> impl Iterator<Item = &String> {
+        self.unset
+            .iter()
+            .chain(self.env.keys())
+            .chain(self.constants.keys())
+            .chain(
+                self.application
+                    .iter()
+                    .flat_map(|a| a.env.keys().chain(a.constants.keys())),
+            )
+    }
+    fn identity(&self, words: &[String]) -> Result<Operation, String> {
+        let Some(a) = &self.application else {
+            return Ok(Operation::Managed);
+        };
+        let error = || {
+            format!(
+                "Use {} {} or {} {} exactly once, or omit it for the application identity.",
+                a.option, a.application_value, a.option, a.personal_value
+            )
+        };
+        let mut selected = None;
+        let mut args = words.iter();
+        while let Some(arg) = args.next() {
+            if arg == "--" {
+                break;
+            }
+            let value = if arg == &a.option {
+                args.next().ok_or_else(error)?.as_str()
+            } else if let Some(value) = arg
+                .strip_prefix(&a.option)
+                .and_then(|s| s.strip_prefix('='))
+            {
+                value
+            } else {
+                continue;
+            };
+            if selected.is_some() {
+                return Err(error());
+            }
+            selected = Some(if value == a.personal_value {
+                Operation::Managed
+            } else if value == a.application_value {
+                Operation::Application
+            } else {
+                return Err(error());
+            });
+        }
+        Ok(selected.unwrap_or(Operation::Application))
+    }
+
     // Only protect identity selection. The CLI owns the meaning of business arguments.
     fn needs_account(&self, words: &[String]) -> Result<bool, String> {
         if matches_rule(&self.deny, words)
@@ -130,6 +192,21 @@ impl Adapters {
                 || matches!(name.as_str(), "meepo" | "meepo-worker")
                 || !valid(&a.provider)
                 || a.env.is_empty()
+                || a.application.as_ref().is_some_and(|app| {
+                    !app.option.starts_with("--")
+                        || !valid(&app.option[2..])
+                        || !valid(&app.personal_value)
+                        || !valid(&app.application_value)
+                        || app.personal_value == app.application_value
+                        || app.env.is_empty()
+                        || !valid_env(&app.env)
+                        || !valid_env(&app.constants)
+                        || app
+                            .env
+                            .keys()
+                            .any(|k| app.constants.contains_key(k) || a.constants.contains_key(k))
+                        || app.constants.keys().any(|k| a.env.contains_key(k))
+                })
                 || a.blocked_options
                     .iter()
                     .any(|opt| !opt.starts_with('-') || opt.len() < 2)
@@ -160,7 +237,7 @@ impl Adapters {
         let keys = self
             .adapters
             .values()
-            .flat_map(|a| a.unset.iter().chain(a.env.keys()))
+            .flat_map(Adapter::keys)
             .chain(self.executors.values().flat_map(|m| m.keys()))
             .collect::<std::collections::BTreeSet<_>>();
         keys.into_iter()
@@ -208,10 +285,31 @@ impl Adapters {
                     Ok(AccessReply::Forbidden { reason }) => (reason, false),
                     _ => ("unavailable".into(), false),
                 };
-                entries.push(
-                    json!({"provider":provider,"commands":commands,"binding":state,
-                    "customExecution":exec && self.executors.contains_key(&provider)}),
-                );
+                let mut info = json!({"provider":provider,"commands":commands,"binding":state,
+                    "customExecution":exec && self.executors.contains_key(&provider)});
+                if self
+                    .adapters
+                    .values()
+                    .any(|a| a.provider == provider && a.application.is_some())
+                {
+                    let state = match ctx
+                        .channel
+                        .access(AccessRequest {
+                            run_id: String::new(),
+                            dispatch_epoch: 0,
+                            provider: provider.clone(),
+                            command: "status".into(),
+                            operation: Operation::ApplicationStatus,
+                        })
+                        .await
+                    {
+                        Ok(AccessReply::ApplicationAvailable) => "available".to_owned(),
+                        Ok(AccessReply::Forbidden { reason }) => reason,
+                        _ => "unavailable".to_owned(),
+                    };
+                    info["application"] = json!(state);
+                }
+                entries.push(info);
             }
             if entries.is_empty() && !name.is_empty() {
                 return Err("Unknown managed provider or command".into());
@@ -240,15 +338,26 @@ impl Adapters {
             }
             "shim" => {
                 let a = self.adapters.get(name).ok_or("Adapter unavailable")?;
-                let plan = Launch {
+                let mut plan = Launch {
                     program: a.program.clone(),
                     env: a.constants.clone(),
-                    remove: a.env.keys().chain(a.unset.iter()).cloned().collect(),
+                    remove: a.keys().cloned().collect(),
                 };
                 if !a.needs_account(args)? {
                     return Ok(json!(plan));
                 };
-                (&a.provider, Operation::Managed, &a.env, plan)
+                let op = a.identity(args)?;
+                let mapping = if op == Operation::Application {
+                    let app = a
+                        .application
+                        .as_ref()
+                        .ok_or("Application identity unavailable")?;
+                    plan.env.extend(app.constants.clone());
+                    &app.env
+                } else {
+                    &a.env
+                };
+                (&a.provider, op, mapping, plan)
             }
             "wait" if !ctx.child => {
                 let r = ctx
@@ -291,7 +400,9 @@ impl Adapters {
             AccessReply::Forbidden { reason } => Err(format!(
                 "IDENTITY_UNAVAILABLE {provider}: {reason}. Do not switch accounts."
             )),
-            AccessReply::Binding { .. } => Err("Invalid authorization reply".into()),
+            AccessReply::ApplicationAvailable | AccessReply::Binding { .. } => {
+                Err("Invalid authorization reply".into())
+            }
             AccessReply::Granted { grant, fields } => {
                 if !job.is_empty() && !ctx.manager.attach_grant(job, ctx.channel.id(), &grant) {
                     return Err("Command expired".into());
@@ -386,7 +497,11 @@ pub async fn doctor(args: &[String]) -> io::Result<()> {
         println!(
             "{}",
             if a.needs_account(words).map_err(io::Error::other)? {
-                "managed"
+                if a.identity(words).map_err(io::Error::other)? == Operation::Application {
+                    "application"
+                } else {
+                    "managed"
+                }
             } else {
                 "local"
             }
@@ -407,6 +522,50 @@ pub async fn doctor(args: &[String]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn application_selection_is_explicit_and_exclusive() {
+        let a: Adapter = toml::from_str(
+            r#"
+            provider="demo"
+            env.PERSONAL="token"
+            [application]
+            option="--as"
+            applicationValue="bot"
+            personalValue="user"
+            env.APP="token"
+        "#,
+        )
+        .unwrap();
+        let select = |line: &str| {
+            a.identity(
+                &line
+                    .split_whitespace()
+                    .map(String::from)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        for line in [
+            "read",
+            "write --as bot",
+            "--as=bot write",
+            "read -- --as user",
+        ] {
+            assert_eq!(select(line).unwrap(), Operation::Application);
+        }
+        for line in ["read --as=user", "--as user write"] {
+            assert_eq!(select(line).unwrap(), Operation::Managed);
+        }
+        for line in [
+            "--as",
+            "--as=auto",
+            "--as user --as=bot",
+            "--as=bot --as bot",
+        ] {
+            assert!(select(line).is_err());
+        }
+        assert!(a.keys().any(|k| k == "APP"));
+        assert!(a.keys().any(|k| k == "PERSONAL"));
+    }
     #[test]
     fn business_commands_need_no_catalog_but_identity_overrides_are_rejected() {
         let a: Adapter = toml::from_str(

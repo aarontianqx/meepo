@@ -462,6 +462,65 @@ mod shared_material {
     }
 
     #[tokio::test]
+    async fn forwards_keep_downloadable_files_after_the_text_and_preview_limits() {
+        use meepo_protocol::dispatch::{Attachment, MediaKind};
+        let c = chat(&[]).await;
+        let mut items = vec![
+            json!({"message_id":"om_pack","msg_type":"merge_forward","chat_id":"oc_dm","sender":{"id":"ou_user","sender_type":"user"}}),
+            json!({"message_id":"om_long","msg_type":"text","body":{"content":json!({"text":"a".repeat(13_000)}).to_string()}}),
+        ];
+        for i in 0..6 {
+            items.push(json!({"message_id":format!("om_file_{i}"),"msg_type":"file",
+                "body":{"content":json!({"file_key":format!("file_{i}"),"file_name":format!("item{i}.csv")}).to_string()}}));
+        }
+        c.feishu.seed_detail("om_pack", items);
+        c.feishu
+            .add_resource("file_5", b"last".to_vec(), "text/csv");
+        let id = Attachment {
+            message_id: "om_pack".into(),
+            file_key: "file_5".into(),
+            file_name: None,
+            kind: MediaKind::File,
+        }
+        .reference();
+        let models = ScriptedModels::new(vec![
+            reply(vec![support::models::call(
+                "list",
+                "download_attachment",
+                json!({"messageId":"om_pack"}),
+            )]),
+            reply(vec![support::models::call(
+                "get",
+                "download_attachment",
+                json!({"id":id}),
+            )]),
+            reply(vec![text("done")]),
+        ]);
+        let worker = c.worker(&models);
+        worker.connected().await;
+        let mut say = Say::dm("om_pack", "");
+        say.message_type = "merge_forward";
+        say.content = Some("Merged and Forwarded Message".into());
+        c.feishu.say(&say).await;
+        c.settled_cards(1).await;
+        let first = prompt(&models, 0);
+        assert!(
+            first.contains("正文已截断")
+                && first.contains("6 个已登记资源")
+                && first.contains("om_pack")
+        );
+        assert!(!first.contains("item5.csv"));
+        assert!(prompt(&models, 1).contains("item5.csv"));
+        assert_eq!(c.feishu.calls("GET", "/om_pack/resources/file_5").len(), 1);
+        assert!(
+            c.feishu
+                .calls("GET", "/om_pack/resources/file_0")
+                .is_empty()
+        );
+        worker.stop().await;
+    }
+
+    #[tokio::test]
     async fn a_quoted_forward_reuses_the_same_expansion() {
         let c = chat(&[]).await;
         forward(&c);
@@ -476,6 +535,7 @@ mod shared_material {
         assert!(
             seen.contains("quoted_message")
                 && seen.contains("| Blue |")
+                && seen.contains("引用来源消息 ID：om_outer")
                 && seen.contains("what release?"),
             "{seen}"
         );

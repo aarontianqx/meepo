@@ -4,6 +4,23 @@ use meepo_protocol::tool::{AccessRequest, Operation};
 use meepo_server_domain::access::*;
 
 impl Fixture {
+    fn enroll_worker(&self) {
+        self.db
+            .execute_batch(
+                "INSERT INTO workers(id,hostname,os,arch,tags,max_slots,version,last_seen_at)
+         VALUES('w','test','linux','test','[]',2,'test',1);
+         INSERT INTO enrollments(id,token_hash,issued_by_user_id,worker_id,created_at)
+         VALUES('e','example','owner','w',1);",
+            )
+            .unwrap();
+        self.db
+            .execute(
+                "INSERT INTO enrollment_spaces(enrollment_id,space_id) VALUES('e',?)",
+                [&self.space],
+            )
+            .unwrap();
+    }
+
     fn actor(&self, sender: &str) -> Actor {
         Actor {
             owner: principal("app", sender),
@@ -27,10 +44,16 @@ impl Fixture {
             .unwrap();
     }
     async fn grant(&self, a: Actor, label: &str) -> String {
+        self.grant_for_client(a, label, None).await
+    }
+    async fn grant_for_client(&self, a: Actor, label: &str, client: Option<&str>) -> String {
         let account = Account {
             id: label.into(),
             label: label.into(),
-            fields: Default::default(),
+            fields: client
+                .into_iter()
+                .map(|id| ("client_id".into(), id.into()))
+                .collect(),
             refresh: None,
             expires: None,
         };
@@ -52,7 +75,7 @@ impl Fixture {
     }
     async fn resolve(&self, run: &str) -> Decision {
         self.store
-            .authorize("w".into(), request(run), vec![], 100)
+            .authorize("w".into(), request(run), vec![], None, 100)
             .await
             .unwrap()
     }
@@ -86,24 +109,24 @@ async fn owner_pins_fences_and_no_fallback_after_revoke() {
     assert!(matches!(f.resolve(&run).await,Decision::Allow(p) if p.account.id=="first"));
     let db = &f.store;
     assert!(
-        db.authorize("other".into(), request(&run), vec![], 99)
+        db.authorize("other".into(), request(&run), vec![], None, 99)
             .await
             .is_err()
     );
     assert!(
-        db.authorize("w".into(), request(&run), vec![], 500)
+        db.authorize("w".into(), request(&run), vec![], None, 500)
             .await
             .is_err()
     );
     assert!(matches!(
-        db.authorize("w".into(), request(&run), vec!["other".into()], 99)
+        db.authorize("w".into(), request(&run), vec!["other".into()], None, 99)
             .await,
         Ok(Decision::Block(_))
     ));
     let mut probe = request(&run);
     probe.operation = Operation::Status;
     assert!(matches!(
-        db.authorize("w".into(), probe, vec![], 99).await,
+        db.authorize("w".into(), probe, vec![], None, 99).await,
         Ok(Decision::Binding {
             shared: false,
             exec: false
@@ -127,7 +150,7 @@ async fn owner_pins_fences_and_no_fallback_after_revoke() {
     let mut custom = request(&other);
     custom.operation = Operation::Exec;
     assert!(matches!(
-        db.authorize("w".into(), custom, vec![], 99).await,
+        db.authorize("w".into(), custom, vec![], None, 99).await,
         Ok(Decision::Missing)
     ));
     f.finish(&other);
@@ -149,7 +172,7 @@ async fn only_an_explicit_block_resumes_once_for_the_same_person() {
             let mut q = request(&run);
             q.operation = Operation::Wait;
             assert!(matches!(
-                db.authorize("w".into(), q, vec![], 100).await,
+                db.authorize("w".into(), q, vec![], None, 100).await,
                 Ok(Decision::Missing)
             ));
         }
@@ -188,18 +211,7 @@ async fn only_an_explicit_block_resumes_once_for_the_same_person() {
 async fn switching_away_from_shared_stops_only_the_switching_senders_processes() {
     use meepo_protocol::tool::AccessCheck;
     let f = Fixture::new().await;
-    f.db.execute_batch(
-        "INSERT INTO workers(id,hostname,os,arch,tags,max_slots,version,last_seen_at)
-         VALUES('w','test','linux','test','[]',2,'test',1);
-         INSERT INTO enrollments(id,token_hash,issued_by_user_id,worker_id,created_at)
-         VALUES('e','example','owner','w',1);",
-    )
-    .unwrap();
-    f.db.execute(
-        "INSERT INTO enrollment_spaces(enrollment_id,space_id) VALUES('e',?)",
-        [&f.space],
-    )
-    .unwrap();
+    f.enroll_worker();
     f.policy().await;
     f.grant(Actor::manager(f.space.clone()), "shared").await;
     let mut report = AccessCheck {
@@ -237,7 +249,7 @@ async fn binding_probes_never_arm_waits_or_record_usage_and_require_the_lease() 
     probe.operation = Operation::Status;
     assert!(matches!(
         f.store
-            .authorize("w".into(), probe.clone(), vec![], 99)
+            .authorize("w".into(), probe.clone(), vec![], None, 99)
             .await,
         Ok(Decision::Missing)
     ));
@@ -252,13 +264,13 @@ async fn binding_probes_never_arm_waits_or_record_usage_and_require_the_lease() 
     let mut wait = probe.clone();
     wait.operation = Operation::Wait;
     assert!(matches!(
-        f.store.authorize("w".into(), wait, vec![], 99).await,
+        f.store.authorize("w".into(), wait, vec![], None, 99).await,
         Ok(Decision::Block(_))
     ));
     f.finish(&run);
     assert!(
         f.store
-            .authorize("w".into(), probe, vec![], 101)
+            .authorize("w".into(), probe, vec![], None, 101)
             .await
             .is_err()
     );
@@ -274,7 +286,7 @@ async fn shared_identity_requires_the_space_switch_and_is_never_an_executor() {
     let mut probe = request(&run);
     probe.operation = Operation::Status;
     assert!(matches!(
-        f.store.authorize("w".into(), probe, vec![], 99).await,
+        f.store.authorize("w".into(), probe, vec![], None, 99).await,
         Ok(Decision::Binding {
             shared: true,
             exec: false
@@ -300,4 +312,154 @@ async fn shared_identity_requires_the_space_switch_and_is_never_an_executor() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn application_identity_tracks_channel_between_runs_only() {
+    use meepo_server_domain::{ChannelInput, ChannelKind, ChannelPatch, ChannelStore};
+    let f = Fixture::new().await;
+    f.enroll_worker();
+    f.policy().await;
+    let run = f.send("a", "thread", "guest", "first").await;
+    let mut r = request(&run);
+    r.operation = Operation::Application;
+    let kind = Some(ChannelKind::Feishu);
+    assert!(matches!(f.resolve(&run).await, Decision::Missing));
+    assert!(matches!(
+        f.store
+            .authorize("w".into(), r.clone(), vec![], None, 100)
+            .await
+            .unwrap(),
+        Decision::Block(_)
+    ));
+    let check = |r| f.store.authorize("w".into(), r, vec![], kind, 100);
+    let Decision::Application(app) = check(r.clone()).await.unwrap() else {
+        panic!("expected the channel application")
+    };
+    assert_eq!(app.app, "app");
+    let report = meepo_protocol::tool::AccessCheck {
+        grants: vec![app.handle("demo", &run)],
+        adapters: Default::default(),
+    };
+    assert!(matches!(
+        f.store
+            .create_channel(
+                ChannelInput {
+                    kind: ChannelKind::Feishu,
+                    name: "second".into(),
+                    space_id: f.space.clone(),
+                    app_id: "new".into(),
+                    app_secret: Some("secret".into()),
+                    allowed_open_ids: vec![],
+                    bound_chat_ids: vec![]
+                },
+                101
+            )
+            .await,
+        Err(meepo_core::DomainError::Conflict(_))
+    ));
+    assert!(matches!(
+        f.store
+            .update_channel(
+                &f.channel,
+                ChannelPatch {
+                    app_id: Some("new".into()),
+                    app_secret: Some("  ".into()),
+                    ..Default::default()
+                },
+                101
+            )
+            .await,
+        Err(meepo_core::DomainError::Validation(_))
+    ));
+    f.store
+        .update_channel(
+            &f.channel,
+            ChannelPatch {
+                app_secret: Some("rotated".into()),
+                ..Default::default()
+            },
+            101,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(check(r.clone()).await.unwrap(), Decision::Application(a) if a.app == "app"));
+    assert_eq!(
+        f.store
+            .check("w".into(), report.clone())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        f.store
+            .client(f.space.clone(), ChannelKind::Feishu)
+            .await
+            .unwrap()
+            .secret,
+        "rotated"
+    );
+    f.store
+        .update_channel(
+            &f.channel,
+            ChannelPatch {
+                app_id: Some("new".into()),
+                app_secret: Some("replacement".into()),
+                ..Default::default()
+            },
+            102,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        check(r.clone()).await.unwrap(),
+        Decision::Block(_)
+    ));
+    assert!(f.store.check("w".into(), report).await.unwrap().is_empty());
+    f.finish(&run);
+    r.run_id = f
+        .send_on((&f.space, &f.channel, "new"), "a", "again", "guest", "next")
+        .await;
+    assert!(matches!(check(r.clone()).await.unwrap(), Decision::Application(a) if a.app == "new"));
+    assert!(
+        f.store
+            .authorize("other".into(), r.clone(), vec![], kind, 100)
+            .await
+            .is_err()
+    );
+    f.store.delete_channel(&f.channel).await.unwrap();
+    assert!(matches!(check(r).await.unwrap(), Decision::Block(_)));
+}
+
+#[tokio::test]
+async fn channel_oauth_requires_the_matching_personal_grant_even_when_sharing_is_enabled() {
+    let f = Fixture::new().await;
+    f.policy().await;
+    f.grant_for_client(Actor::manager(f.space.clone()), "shared", Some("app"))
+        .await;
+    f.grant_for_client(f.actor("alice"), "old", Some("another"))
+        .await;
+    f.grant_for_client(f.actor("bob"), "personal", Some("app"))
+        .await;
+    for sender in ["guest", "alice", "bob"] {
+        let run = f.send("a", "thread", sender, "personal action").await;
+        let decision = f
+            .store
+            .authorize(
+                "w".into(),
+                request(&run),
+                vec![],
+                Some(meepo_server_domain::ChannelKind::Feishu),
+                100,
+            )
+            .await
+            .unwrap();
+        match sender {
+            "guest" => assert!(matches!(decision, Decision::Missing)),
+            "alice" => assert!(matches!(decision, Decision::Block(_))),
+            _ => assert!(matches!(decision, Decision::Allow(p) if p.account.id == "personal")),
+        }
+        f.finish(&run);
+    }
 }

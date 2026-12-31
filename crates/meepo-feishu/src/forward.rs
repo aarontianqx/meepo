@@ -23,6 +23,7 @@ pub(crate) struct MessageDetail {
     pub root: ListedMessage,
     children: HashMap<String, Vec<ListedMessage>>,
     incomplete: bool,
+    capped: bool,
 }
 
 impl MessageDetail {
@@ -32,6 +33,7 @@ impl MessageDetail {
             root,
             children: HashMap::new(),
             incomplete: false,
+            capped: false,
         };
         if detail.root.message_type != "merge_forward" {
             return Some(detail);
@@ -46,7 +48,7 @@ impl MessageDetail {
                 continue;
             }
             if seen.len() > MAX_MESSAGES + 1 {
-                detail.incomplete = true;
+                detail.capped = true;
                 break;
             }
             // The platform may omit the parent on a direct child of the outer container.
@@ -54,11 +56,15 @@ impl MessageDetail {
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .unwrap_or(id);
-            detail
-                .children
-                .entry(parent.into())
-                .or_default()
-                .push(ListedMessage::from_item(item)?);
+            if let Some(child) = ListedMessage::from_item(item) {
+                detail
+                    .children
+                    .entry(parent.into())
+                    .or_default()
+                    .push(child);
+            } else {
+                detail.incomplete = true;
+            }
         }
         Some(detail)
     }
@@ -80,8 +86,15 @@ impl MessageDetail {
         let mut output = String::from("[合并转发]");
         let mut attachments = Vec::new();
         let mut remaining = REFERENCE_CHARS - output.chars().count();
-        let mut truncated =
-            self.incomplete || entries.len() < self.children.values().map(Vec::len).sum();
+        let mut truncated = false;
+        let depth_limited = entries.iter().any(|(depth, child)| {
+            *depth == MAX_DEPTH
+                && !child.deleted
+                && child.message_type == "merge_forward"
+                && self.children.contains_key(&child.message_id)
+        });
+        let mut missing = self.incomplete
+            || (!depth_limited && entries.len() < self.children.values().map(Vec::len).sum());
         let mut aliases = HashMap::new();
         for (depth, child) in &entries {
             let sender = match &child.sender {
@@ -102,6 +115,7 @@ impl MessageDetail {
             } else if child.message_type == "merge_forward"
                 && !self.children.contains_key(&child.message_id)
             {
+                missing = true;
                 ("[合并转发内容不可用]".into(), vec![])
             } else {
                 // Even nested media are resources of the outermost forward on Feishu.
@@ -112,6 +126,11 @@ impl MessageDetail {
                     &child.mentions,
                 )
             };
+            // Later siblings can still contain downloadable resources after text runs out.
+            attachments.extend(media);
+            if truncated {
+                continue;
+            }
             let prefix = "> ".repeat(*depth);
             let entry = format!(
                 "\n{prefix}{sender}{time}\n{prefix}{}",
@@ -121,17 +140,26 @@ impl MessageDetail {
             if size > remaining {
                 output.push_str(&shorten(&entry, remaining));
                 truncated = true;
-                break;
+                continue;
             }
             remaining -= size;
             output.push_str(&entry);
-            attachments.extend(media);
         }
-        if truncated {
-            let note = "\n[部分转发内容缺失或已截断]";
-            output = shorten(&output, REFERENCE_CHARS - note.chars().count() - 1);
-            output.push_str(note);
+        let mut notices = String::new();
+        if missing {
+            notices.push_str("\n[部分转发内容缺失或无法关联]");
         }
+        if self.capped {
+            notices.push_str("\n[转发遍历已达 100 条上限]");
+        }
+        if depth_limited {
+            notices.push_str("\n[转发遍历已达 5 层上限]");
+        }
+        if truncated || output.chars().count() + notices.chars().count() > REFERENCE_CHARS {
+            notices.push_str("\n[转发正文已截断，可按最外层消息 ID 补读]");
+            output = shorten(&output, REFERENCE_CHARS - notices.chars().count() - 1);
+        }
+        output.push_str(&notices);
         Some((output, attachments))
     }
 
@@ -216,7 +244,7 @@ mod tests {
         let detail = MessageDetail::from_items("root", &items).expect("detail");
         let mut entries = Vec::new();
         detail.visit("root", 1, &mut entries);
-        assert!(detail.incomplete);
+        assert!(detail.capped);
         assert_eq!(entries.len(), MAX_DEPTH + 2);
         assert_eq!(entries[0].1.message_id, "deleted");
         assert_eq!(entries[1].1.message_id, "leaf");

@@ -41,6 +41,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0033_access.sql"),
     include_str!("../migrations/0034_access_continuation.sql"),
     include_str!("../migrations/0035_managed_accounts.sql"),
+    include_str!("../migrations/0036_channel_identity.sql"),
+    include_str!("../migrations/0037_attachment_directory.sql"),
 ];
 
 /// Applies every migration the database has not seen, tracked in `PRAGMA user_version`, and

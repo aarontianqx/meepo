@@ -184,6 +184,8 @@ pub struct HistoryTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Operation {
+    Application,
+    ApplicationStatus,
     Managed,
     Status,
     Wait,
@@ -203,6 +205,7 @@ pub struct AccessRequest {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum AccessReply {
+    ApplicationAvailable,
     Granted {
         grant: String,
         fields: std::collections::BTreeMap<String, String>,
