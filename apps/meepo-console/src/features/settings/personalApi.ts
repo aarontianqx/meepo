@@ -4,11 +4,11 @@ export async function personal<T>(path: string, body?: unknown): Promise<T> {
   const res = await fetch('/personal-api/' + path, {
     method: body === undefined ? 'GET' : 'POST',
     cache: 'no-store',
-    credentials: 'omit',
+    credentials: 'same-origin',
     redirect: 'error',
     headers: {
       'content-type': 'application/json',
-      ...(token ? { authorization: 'Bearer ' + token } : {}),
+      ...(token ? { 'X-Meepo-Personal-Session': token } : {}),
     },
     body: JSON.stringify(body),
   });

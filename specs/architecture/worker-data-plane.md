@@ -185,7 +185,7 @@ By default the model receives every allowed declaration. With `toolDiscovery = t
 
 ### Credential-aware commands
 
-[Tool accounts](../features/tool-identity.md) defines installation and selection. Each task shell gets a private Worker CLI endpoint and an execution handle. Configured command names resolve to managed shims ahead of the inherited PATH. The broker checks the live Run, command classification and role before requesting access. The launcher replaces itself with the configured executable and maps only declared fields into that process. It must never print the launch response. Arguments stay local. Missing credentials exit with code 78 and denied resolutions with 77. Explicitly selected local operations omit mapped credentials.
+[Tool accounts](../features/tool-identity.md) defines installation and selection. Each task shell gets a private Worker CLI endpoint and an execution handle. Configured command names resolve to managed shims ahead of the inherited PATH. The broker applies configured identity guards, then resolves the installation against the live Run. Business operations are opaque to the Worker. A status query returns binding metadata only. The launcher replaces itself with the configured executable and maps only declared fields into that process. It must never print the launch response. Arguments stay local. Missing credentials exit with code 78 and denied resolutions with 77. Explicitly selected local operations omit mapped credentials.
 
 The process manager associates grants with a shell before promotion to background. Revoked grants cancel the associated process group on reconciliation. Session retention does not extend the right to request a new credential after the Run ends.
 

@@ -5,7 +5,7 @@ use crate::{Platforms, hash_token};
 use meepo_core::Clock;
 use meepo_protocol::tool::{AccessReply, Operation};
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 
 #[derive(Clone)]
 pub struct Window {
@@ -30,16 +30,48 @@ impl Window {
 
 #[derive(Default)]
 struct Sessions {
-    links: BTreeMap<String, (i64, Window)>,
+    links: BTreeMap<String, Invite>,
     challenges: BTreeMap<String, Challenge>,
     cookies: BTreeMap<String, (i64, Window)>,
     oauth: BTreeMap<String, Flow>,
 }
+// Dropping an unused sender on expiry settles the card. A late or failed
+// platform update cannot affect the authoritative login state.
+struct Invite {
+    until: i64,
+    window: Window,
+    outcome: oneshot::Sender<LoginOutcome>,
+}
 struct Challenge {
+    outcome: Option<oneshot::Sender<LoginOutcome>>,
     window: Window,
     until: i64,
     proof: String,
-    approved: bool,
+}
+impl Sessions {
+    fn confirm(&mut self, channel: &str, sender: &str, id: &str, yes: bool, now: i64) -> bool {
+        let Some(c) = self.challenges.get_mut(id) else {
+            return false;
+        };
+        if c.outcome.is_none()
+            || c.until <= now
+            || c.window.channel != channel
+            || c.window.sender != sender
+        {
+            return false;
+        }
+        if let Some(outcome) = c.outcome.take() {
+            let _ = outcome.send(if yes {
+                LoginOutcome::Approved
+            } else {
+                LoginOutcome::Rejected
+            });
+        }
+        if !yes {
+            self.challenges.remove(id);
+        }
+        true
+    }
 }
 struct Flow {
     owner: String,
@@ -83,38 +115,48 @@ impl Access {
         }
         let id = random();
         let url = format!("{}/personal#{}", self.providers.base(), id);
-        self.sessions
-            .lock()
-            .await
-            .links
-            .insert(id, (self.clock.now_ms() + 600_000, window.clone()));
+        let (outcome, receipt) = oneshot::channel();
+        self.sessions.lock().await.links.insert(
+            id,
+            Invite {
+                until: self.clock.now_ms() + 600_000,
+                window: window.clone(),
+                outcome,
+            },
+        );
         self.platforms
             .get(&window.channel)?
-            .identity_card(&window, Notice::Invite { url, provider })
+            .identity_card(&window, Notice::Invite { url, provider }, receipt)
             .await
     }
     pub async fn challenge(&self, link: &str) -> Result<(String, String, String)> {
         let now = self.clock.now_ms();
-        let (expires, window) = self
+        let Invite {
+            until,
+            window,
+            outcome,
+        } = self
             .sessions
             .lock()
             .await
             .links
             .remove(link)
             .ok_or_else(denied)?;
-        if expires <= now || !self.db.current(window.clone()).await? {
+        if until <= now || !self.db.current(window.clone()).await? {
             return Err(denied());
         }
         let id = random();
+        let _ = outcome.send(LoginOutcome::Opened);
+        let (outcome, receipt) = oneshot::channel();
         let code = id[..8].to_uppercase();
         let proof = random();
         self.sessions.lock().await.challenges.insert(
             id.clone(),
             Challenge {
+                outcome: Some(outcome),
                 until: now + 300000,
                 proof: hash_token(&proof),
                 window: window.clone(),
-                approved: false,
             },
         );
         self.platforms
@@ -125,6 +167,7 @@ impl Access {
                     id: id.clone(),
                     code: code.clone(),
                 },
+                receipt,
             )
             .await?;
         Ok((id, code, proof))
@@ -147,23 +190,10 @@ impl Access {
         self.confirm(channel, sender, &id, true).await
     }
     pub async fn confirm(&self, channel: &str, sender: &str, id: &str, yes: bool) -> bool {
-        let mut sessions = self.sessions.lock().await;
-        let Some(c) = sessions.challenges.get_mut(id) else {
-            return false;
-        };
-        if c.approved
-            || c.until <= self.clock.now_ms()
-            || c.window.channel != channel
-            || c.window.sender != sender
-        {
-            return false;
-        }
-        if yes {
-            c.approved = true
-        } else {
-            sessions.challenges.remove(id);
-        }
-        true
+        self.sessions
+            .lock()
+            .await
+            .confirm(channel, sender, id, yes, self.clock.now_ms())
     }
     pub async fn poll(&self, id: &str, proof: &str) -> Result<Option<String>> {
         let mut s = self.sessions.lock().await;
@@ -171,7 +201,7 @@ impl Access {
         if c.until <= self.clock.now_ms() || hash_token(proof) != c.proof {
             return Err(denied());
         }
-        if !c.approved {
+        if c.outcome.is_some() {
             return Ok(None);
         }
         let w = s.challenges.remove(id).ok_or_else(denied)?.window;
@@ -219,10 +249,12 @@ impl Access {
         let check = |id: &str| d.providers.iter().find(|p| p.id == id).ok_or_else(invalid);
         let (p, m) = match c {
             Change::Configure { provider, policy } if a.admin => {
-                if policy.allow_exec && !check(&provider)?.allow_exec {
+                let installation = check(&provider)?;
+                if (policy.allow_exec && !installation.allow_exec)
+                    || (policy.allow_shared && installation.oauth)
+                {
                     return Err(denied());
                 }
-                check(&provider)?;
                 (provider, Mutation::Configure(policy))
             }
             Change::Connect { provider, token } => {
@@ -322,11 +354,20 @@ impl Access {
                 .command
                 .bytes()
                 .all(|v| v.is_ascii_alphanumeric() || b"_-.".contains(&v))
-            || (r.operation == Operation::Exec && !self.providers.exec(&r.provider))
         {
             return Err(invalid());
         }
-        let spaces = self.providers.scopes(&r.provider)?;
+        let Ok(spaces) = self.providers.scopes(&r.provider) else {
+            return Ok(AccessReply::Forbidden {
+                reason: "provider not installed on the server".into(),
+            });
+        };
+        let can_exec = self.providers.exec(&r.provider);
+        if r.operation == Operation::Exec && !can_exec {
+            return Ok(AccessReply::Forbidden {
+                reason: "custom execution disabled by the deployment".into(),
+            });
+        }
         let mut refreshing = None;
         loop {
             let now = self.clock.now_ms();
@@ -336,7 +377,17 @@ impl Access {
                 .await?
             {
                 Decision::Missing => return Ok(AccessReply::Required),
-                Decision::Block => return Ok(AccessReply::Forbidden),
+                Decision::Block(reason) => {
+                    return Ok(AccessReply::Forbidden {
+                        reason: reason.into(),
+                    });
+                }
+                Decision::Binding { shared, exec } => {
+                    return Ok(AccessReply::Binding {
+                        shared,
+                        exec: exec && can_exec,
+                    });
+                }
                 Decision::Allow(mut permit) => {
                     if permit.account.expires.is_none_or(|e| e > now + 60000) {
                         return Ok(AccessReply::Granted {
@@ -362,13 +413,17 @@ impl Access {
                         refreshing = Some(lock.lock_owned().await);
                         continue;
                     }
-                    permit.account = self
+                    let renewed = self
                         .providers
                         .renew(&r.provider, &permit.account, now)
-                        .await?;
-                    if permit.account.expires.is_none_or(|e| e <= now + 60000) {
-                        return Err(denied());
-                    }
+                        .await;
+                    let Some(account) = renewed
+                        .ok()
+                        .filter(|a| a.expires.is_some_and(|e| e > now + 60000))
+                    else {
+                        return Ok(AccessReply::Forbidden {reason:"account refresh failed. Reconnect via /auth if the problem persists".into()});
+                    };
+                    permit.account = account;
                     self.db.refresh(permit, now).await?;
                 }
             }
@@ -378,7 +433,7 @@ impl Access {
         let now = self.clock.now_ms();
         {
             let mut s = self.sessions.lock().await;
-            s.links.retain(|_, (e, _)| *e > now);
+            s.links.retain(|_, entry| entry.until > now);
             s.challenges.retain(|_, c| c.until > now);
             s.cookies.retain(|_, (e, _)| *e > now);
             s.oauth.retain(|_, f| f.until > now);
@@ -393,5 +448,46 @@ impl Access {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_the_requester_can_settle_a_live_challenge_once() {
+        for (yes, outcome) in [
+            (true, LoginOutcome::Approved),
+            (false, LoginOutcome::Rejected),
+        ] {
+            let (send, mut received) = oneshot::channel();
+            let mut state = Sessions::default();
+            state.challenges.insert(
+                "one".into(),
+                Challenge {
+                    window: Window {
+                        space: "s".into(),
+                        app: "app".into(),
+                        channel: "chat".into(),
+                        chat: "dm".into(),
+                        sender: "sender".into(),
+                        anchor: "msg".into(),
+                        thread: false,
+                        direct: true,
+                    },
+                    until: 100,
+                    proof: "proof".into(),
+                    outcome: Some(send),
+                },
+            );
+            assert!(!state.confirm("chat", "other", "one", yes, 10));
+            assert!(!state.confirm("another", "sender", "one", yes, 10));
+            assert!(!state.confirm("chat", "sender", "one", yes, 100));
+            assert!(received.try_recv().is_err());
+            assert!(state.confirm("chat", "sender", "one", yes, 50));
+            assert_eq!(received.try_recv().unwrap(), outcome);
+            assert_eq!(state.challenges.contains_key("one"), yes);
+            assert!(!state.confirm("chat", "sender", "one", !yes, 51));
+        }
     }
 }

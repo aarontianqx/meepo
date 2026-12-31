@@ -127,9 +127,9 @@ Section links addressed by `settings/<tab>` (real links, so they can be opened i
 
 ### Tool accounts
 
-**Settings → Tool accounts** shows installed providers, shared connections, Worker adapter reports and recent access decisions. A manager can opt the Space into an installation, permit shared reads or writes separately, and allow personal arbitrary execution within the deployment ceiling. The screen never displays credential material or another person's connections.
+**Settings → Tool accounts** shows installed providers, shared connections, Worker adapter reports and recent access decisions. A manager can opt the Space into an installation, enable one shared identity for eligible requests, and allow personal arbitrary execution within the deployment ceiling. The screen never displays credential material or another person's connections.
 
-The separate `/personal` page uses a verified IM login. It shows the current Space, the sender's own accounts, grants, waiting requests and recent decisions. Account verification precedes the separate grant confirmation. Switching a grant affects this Space. Deleting a Connection affects every Space using it. See [Tool accounts](tool-identity.md).
+The separate `/personal` page uses a verified IM login. Accounts & permissions groups authorized services ahead of available services and shows the current Space, the sender's accounts and waiting requests. It summarizes command coverage by Worker count with distinct hostnames in details. Recent decisions describe credential access only. Expanding a service exposes account management and optional custom execution. Account verification precedes the separate grant confirmation. Switching a grant affects this Space. Deleting a Connection affects every Space using it. See [Tool accounts](tool-identity.md).
 
 ## 5. Visual and Interaction Principles
 

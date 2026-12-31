@@ -7,7 +7,7 @@
 - W 的[工具账号与执行身份](../features/tool-identity.md)已交付。个人中心、Space 共享账号、Worker 命令适配、凭据续期与授权后接续的取舍见[设计记录](20261230-identity.md)。
 
 - A 已交付。[会话控制与卡片](20261229-feishu-session-controls.md)覆盖群话题静音、原会话消息补读、手动压缩、折叠执行信息和按目标接续的计划。现行契约见[交互会话](../features/interactive-session.md)、[执行计划](../architecture/worker-data-plane.md#execution-plans)和[历史检索](../features/session-retrieval.md)。回归用例为 IM-37 至 IM-40。
-- X 已交付。[历史检索](../features/session-retrieval.md#5-history-cli)通过内置说明书和执行期 CLI 统一查询已授权消息和当前机器的执行记录。已验证群内同话题、跨话题、私聊子 Agent 及独立任务回查。跨机器取回执行记录、独立登录、用户凭据代理和按需加载更多原生工具仍待讨论。
+- X 已交付。[历史检索](../features/session-retrieval.md#5-history-cli)通过内置说明书和执行期 CLI 统一查询已授权消息和当前机器的执行记录。已验证群内同话题、跨话题、私聊子 Agent 及独立任务回查。任务内身份查询和凭据注入见 W。跨机器取回执行记录、独立登录和按需加载更多原生工具仍待讨论。
 - T 已交付。[提示与上下文](../features/prompt-and-context.md)覆盖稳定前缀、分层指令和压缩刷新。[Worker](../architecture/worker-data-plane.md)负责技能发现、显式调用与项目规则。[记忆](../features/memory.md)改为按需查询。
 
 - E 已交付。[联网搜索、网页阅读和 Harness 评测](20261222-web-evidence.md)覆盖摘要选择、按问题定位、跨轮续读、真实引用、工具发现、子任务开销和多次压缩。[自然任务复测](20261222-web-evidence.md#自然任务复测)后移除了系统提示中重复的工具说明，收窄了默认检索范围的提示。真实飞书群与私聊验收通过。交付意图含糊时的文件处理、浏览器渲染、PDF 与远程代读需另行评估。

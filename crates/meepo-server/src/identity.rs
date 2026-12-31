@@ -2,6 +2,7 @@
 //! or secret reference is taken from an account owner or an agent request.
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use meepo_core::DomainError;
 use meepo_extensions::{Export, Plugin};
 use meepo_server_domain::access::*;
 use reqwest::{Client, RequestBuilder, Url};
@@ -13,18 +14,23 @@ use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct File {
+    #[serde(default)]
     base_url: String,
+    #[serde(default)]
     providers: BTreeMap<String, Installation>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Installation {
+    description: Option<String>,
     name: String,
     #[serde(default)]
     spaces: Vec<String>,
     #[serde(default)]
     allow_exec: bool,
     verify_url: Option<String>,
+    #[serde(default)]
+    verify_method: Method,
     header: Option<String>,
     account: Option<String>,
     label: Option<String>,
@@ -35,10 +41,20 @@ struct Installation {
     #[serde(skip)]
     wasm: Option<Export>,
 }
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum Method {
+    #[default]
+    Get,
+    Post,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OAuth {
+    #[serde(default)]
     client_id: String,
+    client_id_env: Option<String>,
     secret_env: String,
     authorize_url: String,
     token_url: String,
@@ -68,12 +84,29 @@ impl Registry {
         let mut file = File::default();
         if let Some(path) = std::env::var_os("MEEPO_IDENTITY_CONFIG") {
             let path = PathBuf::from(path);
-            file = toml::from_str(
-                &tokio::fs::read_to_string(&path)
+            let parts =
+                meepo_extensions::identity_files::<File>(&path, meepo_extensions::Role::Server)
                     .await
-                    .map_err(|_| invalid())?,
-            )
-            .map_err(|_| invalid())?;
+                    .map_err(|e| DomainError::Validation(e.to_string()))?;
+            for (path, part) in parts {
+                if !part.base_url.is_empty() {
+                    if !file.base_url.is_empty() {
+                        return Err(config_error("duplicate baseUrl"));
+                    }
+                    file.base_url = part.base_url;
+                }
+                for (id, mut p) in part.providers {
+                    if let Some(plugin) = p.plugin.as_mut() {
+                        plugin.path = path.parent().ok_or_else(invalid)?.join(&plugin.path);
+                    }
+                    if file.providers.insert(id.clone(), p).is_some() {
+                        return Err(config_error(&format!("duplicate provider {id}")));
+                    }
+                }
+            }
+            if file.base_url.is_empty() {
+                return Err(config_error("missing baseUrl"));
+            }
             file.base_url = file.base_url.trim_end_matches('/').into();
             let base = endpoint(&file.base_url)?;
             if base.path() != "/" || base.query().is_some() {
@@ -88,7 +121,14 @@ impl Registry {
                 {
                     return Err(invalid());
                 }
-                if let Some(o) = &p.oauth {
+                if let Some(o) = &mut p.oauth {
+                    if let Some(key) = &o.client_id_env {
+                        if !o.client_id.is_empty() {
+                            return Err(config_error("set only one of clientId and clientIdEnv"));
+                        }
+                        o.client_id = std::env::var(key)
+                            .map_err(|_| config_error(&format!("missing client ID for {id}")))?;
+                    }
                     endpoint(&o.authorize_url)?;
                     endpoint(&o.token_url)?;
                     if o.client_id.trim().is_empty()
@@ -103,7 +143,7 @@ impl Registry {
                     p.wasm = Some(
                         meepo_extensions::identity_component(
                             plugin,
-                            path.parent().ok_or_else(invalid)?,
+                            std::path::Path::new("."),
                             "verify",
                         )
                         .await
@@ -182,6 +222,7 @@ impl Providers for Registry {
             .map(|(k, p)| Provider {
                 id: k.clone(),
                 name: p.name.clone(),
+                description: p.description.clone(),
                 oauth: p.oauth.is_some(),
                 allow_exec: p.allow_exec,
             })
@@ -223,7 +264,11 @@ impl Providers for Registry {
                 .await
                 .map_err(|_| denied())?
         } else {
-            let req = self.http.get(p.verify_url.as_deref().ok_or_else(invalid)?);
+            let url = p.verify_url.as_deref().ok_or_else(invalid)?;
+            let req = match p.verify_method {
+                Method::Get => self.http.get(url),
+                Method::Post => self.http.post(url).json(&json!({})),
+            };
             self.request(if let Some(h) = &p.header {
                 req.header(h, token)
             } else {
@@ -275,4 +320,33 @@ impl Providers for Registry {
         }
         Ok(next)
     }
+}
+
+fn config_error(message: &str) -> DomainError {
+    DomainError::Validation(format!("Identity configuration: {message}"))
+}
+
+pub async fn doctor() -> Result<()> {
+    let cfg = Registry::load().await?;
+    if cfg.file.providers.is_empty() {
+        return Err(config_error("no providers installed"));
+    }
+    for (name, installation) in cfg.file.providers {
+        println!(
+            "{}  {}  {}",
+            name,
+            if installation.oauth.is_some() {
+                "oauth"
+            } else {
+                "token"
+            },
+            if installation.wasm.is_some() {
+                "wasm"
+            } else {
+                "http"
+            }
+        );
+    }
+    println!("Configuration valid. Upstream access requires an account.");
+    Ok(())
 }

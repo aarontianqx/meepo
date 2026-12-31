@@ -8,6 +8,9 @@ use meepo_server::{Config, SecretKey, start};
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    if std::env::args().skip(1).eq(["identity", "doctor"]) {
+        return Ok(meepo_server::identity_doctor().await?);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();

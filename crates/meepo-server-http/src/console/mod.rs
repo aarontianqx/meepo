@@ -59,7 +59,7 @@ async fn identify(
     Ok(next.run(request).await)
 }
 
-pub(super) fn credentials_of(headers: &HeaderMap) -> Credentials {
+fn credentials_of(headers: &HeaderMap) -> Credentials {
     let text = |name: &str| {
         headers
             .get(name)

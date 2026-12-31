@@ -390,7 +390,6 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             channel: handle.channel.clone(),
             journal: path.clone(),
             child: false,
-            read_only: false,
             manager: env.processes.clone(),
             conversation_root: run
                 .server_tools

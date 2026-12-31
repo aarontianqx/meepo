@@ -1,6 +1,7 @@
 //! The CLI is another entry point of the Worker executable. A private socket
 //! binds a shell to one immutable Run. No server credentials are exported.
 mod adapters;
+pub use adapters::doctor as identity_doctor;
 mod endpoint;
 mod local;
 mod query;
@@ -36,7 +37,9 @@ type Reply = Result<Value, String>;
 pub fn client(args: Vec<String>) -> Result<(), String> {
     if args.first().is_some_and(|s| s == "auth") {
         if args.len() == 1 || matches!(args[1].as_str(), "-h" | "--help") {
-            println!("meepo auth exec PROVIDER -- PROGRAM [ARG...]\nmeepo auth wait PROVIDER");
+            println!(
+                "meepo auth status [PROVIDER|COMMAND]\nmeepo auth exec PROVIDER -- PROGRAM [ARG...]\nmeepo auth wait PROVIDER"
+            );
             return Ok(());
         }
         return adapters::invoke("meepo", &args[1..]);
@@ -168,15 +171,20 @@ impl Broker {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key.clone(), Arc::new(grant));
+        let mut env = self
+            .adapters
+            .get()
+            .map_or_else(Vec::new, adapters::Adapters::mask);
+        env.extend([
+            (
+                SOCKET.into(),
+                self.paths.socket.to_string_lossy().into_owned(),
+            ),
+            (CONTEXT.into(), key.clone()),
+            ("PATH".into(), self.paths.path.clone()),
+        ]);
         Registration {
-            env: vec![
-                (
-                    SOCKET.into(),
-                    self.paths.socket.to_string_lossy().into_owned(),
-                ),
-                (CONTEXT.into(), key.clone()),
-                ("PATH".into(), self.paths.path.clone()),
-            ],
+            env,
             key,
             broker: self.clone(),
         }
@@ -247,7 +255,6 @@ pub(crate) struct Context {
     pub journal: PathBuf,
     pub conversation_root: Option<PathBuf>,
     pub child: bool,
-    pub read_only: bool,
     pub manager: Arc<meepo_tools::processes::Manager>,
 }
 impl Context {

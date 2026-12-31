@@ -29,8 +29,7 @@ pub(crate) fn origin(db: &Db, id: &str, person: &str) -> Tx<()> {
 fn policy(row: &rusqlite::Row) -> rusqlite::Result<Policy> {
     Ok(Policy {
         enabled: row.get("enabled")?,
-        shared_read: row.get("shared_read")?,
-        shared_write: row.get("shared_write")?,
+        allow_shared: row.get("allow_shared")?,
         allow_exec: row.get("allow_exec")?,
     })
 }
@@ -200,7 +199,7 @@ fn report_grants(db: &Db, w: String, report: AccessCheck) -> Tx<Vec<LiveGrant>> 
          LEFT JOIN access_origins o ON o.subject=r.id
          WHERE g.id=? AND p.enabled AND g.connection IS NOT NULL
          AND e.worker_id=? AND e.revoked_at IS NULL
-         AND (g.owner=o.principal OR (g.owner='space:'||g.space AND NOT EXISTS(
+         AND (g.owner=o.principal OR (g.owner='space:'||g.space AND p.allow_shared AND NOT EXISTS(
          SELECT 1 FROM access_grants other WHERE other.space=g.space
          AND other.provider=g.provider AND other.owner=o.principal)))",
     )?;

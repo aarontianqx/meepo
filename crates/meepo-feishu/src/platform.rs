@@ -5,6 +5,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use meepo_core::{DomainError, Question};
 use meepo_protocol::dispatch::Attachment;
+use meepo_server_domain::access::LoginOutcome;
 use meepo_server_domain::{
     CardTarget, ChatPlatform, MEDIA_MAX_BYTES, Media, PostTarget, PostedCard,
 };
@@ -24,6 +25,7 @@ impl ChatPlatform for FeishuPlatform {
         &self,
         w: &meepo_server_domain::access::Window,
         n: meepo_server_domain::access::Notice,
+        outcome: tokio::sync::oneshot::Receiver<LoginOutcome>,
     ) -> Result<(), DomainError> {
         use meepo_server_domain::access::Notice;
         use serde_json::json;
@@ -63,7 +65,8 @@ impl ChatPlatform for FeishuPlatform {
         };
         let card = json!({"schema":"2.0","body":{"elements":elements}}).to_string();
         let id = self.api.create_card(&card).await.map_err(unavailable)?;
-        self.api
+        let sent = self
+            .api
             .reply_card(
                 &w.anchor,
                 &id,
@@ -74,6 +77,28 @@ impl ChatPlatform for FeishuPlatform {
             )
             .await
             .map_err(unavailable)?;
+        let api = self.api.clone();
+        tokio::spawn(async move {
+            let body = login_receipt(outcome.await.unwrap_or(LoginOutcome::Expired));
+            let uuid = format!("{:x}", Sha256::digest(format!("login:{id}")));
+            // The visible card may be a copy. Reuse the same sequence and UUID
+            // when an update times out after the platform has applied it.
+            for delay in [0, 1, 4] {
+                if delay > 0 {
+                    tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                }
+                let shown = api.card_of_message(&sent.message_id).await.ok().flatten();
+                match api
+                    .update_card(shown.as_deref().unwrap_or(&id), &body, 1, &uuid[..32])
+                    .await
+                {
+                    Ok(()) => return,
+                    Err(e) if e.code() == Some(300_317) => return,
+                    Err(_) => {}
+                }
+            }
+            tracing::warn!("Could not update a settled login card");
+        });
         Ok(())
     }
 
@@ -177,4 +202,31 @@ impl ChatPlatform for FeishuPlatform {
 
 fn unavailable(error: ApiError) -> DomainError {
     DomainError::Unavailable(error.to_string())
+}
+
+fn login_receipt(outcome: LoginOutcome) -> String {
+    let text = match outcome {
+        LoginOutcome::Opened => "已使用此入口。请在原浏览器继续，重新登录可发送 /auth。",
+        LoginOutcome::Approved => "已确认登录，请返回原浏览器。",
+        LoginOutcome::Rejected => "已拒绝登录。",
+        LoginOutcome::Expired => "登录请求已过期。请发送 /auth 重新登录。",
+    };
+    serde_json::json!({"schema":"2.0","body":{"elements":[{"tag":"markdown","content":text}]}})
+        .to_string()
+}
+
+#[test]
+fn settled_login_cards_contain_only_a_receipt() {
+    for outcome in [
+        LoginOutcome::Opened,
+        LoginOutcome::Approved,
+        LoginOutcome::Rejected,
+        LoginOutcome::Expired,
+    ] {
+        let card: serde_json::Value = serde_json::from_str(&login_receipt(outcome)).unwrap();
+        let elements = card["body"]["elements"].as_array().unwrap();
+        assert_eq!(elements.len(), 1);
+        assert_eq!(elements[0]["tag"], "markdown");
+        assert!(!elements[0]["content"].as_str().unwrap().is_empty());
+    }
 }

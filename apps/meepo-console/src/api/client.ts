@@ -4,10 +4,10 @@ import type { ErrorPayload } from './contract.generated';
 
 const USER_STORAGE_KEY = 'meepo.userId';
 
-let currentUserId: string = localStorage.getItem(USER_STORAGE_KEY) ?? '';
+let currentUserId: string | undefined;
 
 export function getUserId(): string {
-  return currentUserId;
+  return (currentUserId ??= localStorage.getItem(USER_STORAGE_KEY) ?? '');
 }
 
 /** Persists the acting user (development header authenticator). */
@@ -31,12 +31,13 @@ export class ApiError extends Error {
 }
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const userId = getUserId();
   const res = await fetch(path, {
     method,
     headers: {
       // Without a locally chosen identity send none: the server (or an SSO proxy in front of it)
       // decides who the caller is, and GET /api/me reports the result.
-      ...(currentUserId ? { 'x-meepo-user-id': currentUserId } : {}),
+      ...(userId ? { 'x-meepo-user-id': userId } : {}),
       ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
     },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),

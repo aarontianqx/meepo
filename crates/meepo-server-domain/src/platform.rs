@@ -50,6 +50,7 @@ pub trait ChatPlatform: Send + Sync {
         &self,
         _window: &crate::access::Window,
         _notice: crate::access::Notice,
+        _outcome: tokio::sync::oneshot::Receiver<crate::access::LoginOutcome>,
     ) -> Result<(), DomainError> {
         Err(DomainError::Unavailable(
             "Identity cards unavailable".into(),

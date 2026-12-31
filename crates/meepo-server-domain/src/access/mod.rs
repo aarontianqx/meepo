@@ -33,8 +33,7 @@ impl Actor {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Policy {
     pub enabled: bool,
-    pub shared_read: bool,
-    pub shared_write: bool,
+    pub allow_shared: bool,
     pub allow_exec: bool,
 }
 
@@ -86,6 +85,7 @@ pub struct Account {
 #[derive(Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Provider {
+    pub description: Option<String>,
     pub id: String,
     pub name: String,
     pub oauth: bool,
@@ -138,7 +138,8 @@ pub struct Permit {
 }
 pub enum Decision {
     Allow(Permit),
-    Block,
+    Block(&'static str),
+    Binding { shared: bool, exec: bool },
     Missing,
 }
 pub struct LiveGrant {
@@ -184,6 +185,13 @@ pub trait Providers: Send + Sync {
 
 pub fn invalid() -> DomainError {
     DomainError::Validation("Invalid or unavailable identity provider".into())
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginOutcome {
+    Opened,
+    Approved,
+    Rejected,
+    Expired,
 }
 pub enum Notice {
     Invite {

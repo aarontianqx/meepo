@@ -1,5 +1,5 @@
 //! Personal sessions are separate from console credentials. No identity is read from JSON.
-use crate::{console::credentials_of, error::ApiError, state::AppState};
+use crate::{error::ApiError, state::AppState};
 use axum::{
     Extension, Json, Router,
     extract::{FromRequest, Path, Request, State},
@@ -14,8 +14,19 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 type Shared = State<Arc<AppState>>;
 type Reply = std::result::Result<Json<Value>, ApiError>;
-fn bearer(h: &HeaderMap) -> Result<String> {
-    credentials_of(h).bearer.ok_or_else(denied)
+// Reverse proxies may consume Authorization and authenticate via cookies.
+// Neither is evidence of an IM login, even on a trusted proxy.
+fn personal_session(h: &HeaderMap) -> Result<String> {
+    let mut values = h.get_all("x-meepo-personal-session").iter();
+    let value = values
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(denied)?;
+    if values.next().is_some() {
+        return Err(denied());
+    }
+    Ok(value.to_owned())
 }
 
 // Generic JSON errors can quote rejected input. Never reflect any part of
@@ -81,15 +92,15 @@ async fn poll(State(s): Shared, Body(b): Body<Proof>) -> Reply {
     ))
 }
 async fn end(State(s): Shared, h: HeaderMap) -> Reply {
-    s.access.logout(&bearer(&h)?).await;
+    s.access.logout(&personal_session(&h)?).await;
     Ok(Json(json!({})))
 }
 async fn mine(State(s): Shared, h: HeaderMap) -> std::result::Result<Json<Dashboard>, ApiError> {
-    let actor = s.access.user(&bearer(&h)?).await?;
+    let actor = s.access.user(&personal_session(&h)?).await?;
     Ok(Json(s.access.dashboard(actor).await?))
 }
 async fn update(State(s): Shared, h: HeaderMap, Body(c): Body<Change>) -> Reply {
-    let key = bearer(&h)?;
+    let key = personal_session(&h)?;
     let actor = s.access.user(&key).await?;
     let url = s.access.change(actor, c, &key).await?;
     Ok(Json(json!({"url":url})))
@@ -101,7 +112,7 @@ struct Callback {
     state: String,
 }
 async fn complete(State(s): Shared, h: HeaderMap, Body(b): Body<Callback>) -> Reply {
-    let key = bearer(&h)?;
+    let key = personal_session(&h)?;
     let actor = s.access.user(&key).await?;
     s.access.complete(actor, &key, &b.state, &b.code).await?;
     Ok(Json(json!({})))
@@ -126,4 +137,28 @@ async fn configure(
     }
     s.access.change(Actor::manager(id), c, "").await?;
     Ok(Json(json!({})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn gateway_credentials_are_separate_from_personal_login() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            axum::http::HeaderValue::from_static("Bearer gateway"),
+        );
+        assert!(personal_session(&headers).is_err());
+        headers.insert(
+            "x-meepo-personal-session",
+            axum::http::HeaderValue::from_static("personal"),
+        );
+        assert_eq!(personal_session(&headers).as_deref().ok(), Some("personal"));
+        headers.append(
+            "x-meepo-personal-session",
+            axum::http::HeaderValue::from_static("second"),
+        );
+        assert!(personal_session(&headers).is_err());
+    }
 }

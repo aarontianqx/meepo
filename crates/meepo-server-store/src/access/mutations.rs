@@ -15,16 +15,14 @@ pub(super) fn apply(
     match change {
         Mutation::Configure(v) if a.admin => {
             db.execute(
-                "INSERT INTO access_policy VALUES(?,?,?,?,?,?)
+                "INSERT INTO access_policy(space,provider,enabled,allow_shared,allow_exec) VALUES(?,?,?,?,?)
                  ON CONFLICT(space, provider) DO UPDATE
-                 SET enabled=excluded.enabled, shared_read=excluded.shared_read,
-                 shared_write=excluded.shared_write, allow_exec=excluded.allow_exec",
+                 SET enabled=excluded.enabled, allow_shared=excluded.allow_shared, allow_exec=excluded.allow_exec",
                 params![
                     a.space,
                     p,
                     v.enabled,
-                    v.shared_read,
-                    v.shared_write,
+                    v.allow_shared,
                     v.allow_exec
                 ],
             )?;
@@ -86,8 +84,8 @@ pub(super) fn apply(
             let valid: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM access_connections c JOIN access_policy p ON
                  p.provider=c.provider WHERE p.space=? AND c.owner=? AND c.provider=? AND c.id=? AND
-                 p.enabled AND (NOT ? OR p.allow_exec))",
-                params![a.space, a.owner, p, id, exec],
+                 p.enabled AND (NOT ? OR p.allow_exec) AND (NOT ? OR p.allow_shared))",
+                params![a.space, a.owner, p, id, exec, a.admin],
                 |r| r.get(0),
             )?;
             if !valid {

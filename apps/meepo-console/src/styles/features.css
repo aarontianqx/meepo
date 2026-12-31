@@ -1421,3 +1421,38 @@ mark {
 .personal .row {
   flex-wrap: wrap;
 }
+
+.account-heading {
+  justify-content: space-between;
+}
+.account-heading h1 {
+  font-size: clamp(19px, 4vw, 24px);
+  letter-spacing: -0.025em;
+}
+.account-card .card-title {
+  font-size: 16px;
+  margin: 0;
+}
+.account-card code {
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
+  padding: 2px 6px;
+}
+.account-options {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  align-items: flex-start;
+}
+.account-options form {
+  width: 100%;
+}
+.account-details summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+.account-details[open] summary {
+  margin-bottom: 14px;
+}
+.account-details .row {
+  flex-wrap: wrap;
+}

@@ -256,7 +256,6 @@ impl Team {
                 journal: self.journal(id),
                 conversation_root: None,
                 child: true,
-                read_only: readonly,
                 manager: ctx.processes.manager.clone(),
             },
             &report.cancel,

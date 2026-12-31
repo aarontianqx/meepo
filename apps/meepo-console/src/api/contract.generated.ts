@@ -183,9 +183,8 @@ export interface Binding {
 }
 export interface Policy {
   allowExec: boolean;
+  allowShared: boolean;
   enabled: boolean;
-  sharedRead: boolean;
-  sharedWrite: boolean;
 }
 export interface BindingInput {
   alias: string;
@@ -306,6 +305,7 @@ export interface Entry {
 }
 export interface Provider {
   allowExec: boolean;
+  description: string | null;
   id: string;
   name: string;
   oauth: boolean;

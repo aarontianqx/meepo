@@ -2,6 +2,7 @@
 
 mod extensions;
 mod identity;
+pub use identity::doctor as identity_doctor;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;

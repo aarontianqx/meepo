@@ -184,8 +184,9 @@ pub struct HistoryTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Operation {
-    Read,
-    Write,
+    Managed,
+    Status,
+    Wait,
     Exec,
 }
 
@@ -197,8 +198,6 @@ pub struct AccessRequest {
     pub provider: String,
     pub command: String,
     pub operation: Operation,
-    pub read_only: bool,
-    pub wait: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -209,7 +208,13 @@ pub enum AccessReply {
         fields: std::collections::BTreeMap<String, String>,
     },
     Required,
-    Forbidden,
+    Binding {
+        shared: bool,
+        exec: bool,
+    },
+    Forbidden {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]

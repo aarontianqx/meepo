@@ -28,6 +28,12 @@ All timestamps are Unix epoch milliseconds in UTC (`integer`). Identifiers (`id`
 
 ## 2. Identity, Spaces, and Registries
 
+### Managed tool accounts
+
+- Each (Space, provider) policy has three booleans: `enabled`, `allowShared` and `allowExec`. Absent policies grant nothing.
+- A Connection stores an owner (IM principal or shared Space), provider, verified account ID, display label, encrypted credentials and revision. The owner, provider and account ID are unique together.
+- One grant per Space, owner and provider records a grant ID, nullable Connection ID and a custom execution flag. A null selection preserves revocation. Running work pins a grant ID per provider until the Run ends. See [Tool accounts](../features/tool-identity.md) for lifetime and selection.
+
 ### UserIdentity (Transient Context)
 
 Meepo stores no user account table. Every authenticated HTTP request resolves a transient `UserIdentity`:

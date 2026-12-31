@@ -4,7 +4,7 @@
 
 ## 1. Principals and grants
 
-A verified IM request carries an immutable principal derived from the application and sender IDs. Display names, message bodies, mentions, the last author in a Session and Console membership cannot select a principal. Different senders in one thread queue separately. Child agents share the Run's principal and can only narrow its command permissions. Tickets, retries and scheduled work inherit the original delegation even when the creator has no cross-chat retrieval privileges. Replacing a scheduled objective binds the replacement to its editor. Console and webhook work without an IM principal can use only eligible shared operations.
+A verified IM request carries an immutable principal derived from the application and sender IDs. Display names, message bodies, mentions, the last author in a Session and Console membership cannot select a principal. Different senders in one thread queue separately. Subagents share the Run's principal. Roles limit tool availability and guide behavior. Every available managed command uses the same account rules across roles. Tickets, retries and scheduled work inherit the original delegation even when the creator has no cross-chat retrieval privileges. Replacing a scheduled objective binds the replacement to its editor. Console and webhook work without an IM principal can use only eligible shared accounts.
 
 A Provider ID identifies one deployment installation and its upstream account namespace. Keep it stable. Use a fresh ID when changing upstreams, OAuth clients or the meaning of an account ID. A Connection belongs to one principal or to a Space's shared account pool. Its unique key is the owner, installation and verified external ID. Reconnecting the same account replaces its credentials wherever that Connection is granted. Display labels are never used for selection.
 
@@ -12,15 +12,19 @@ One grant per Space, owner and installation selects a Connection and whether arb
 
 ## 2. Resolution and revocation
 
-1. On entering running state, pin each selected grant ID. Prefer the personal binding. Only the absence of any personal binding permits a shared selection. A revoked or deleted personal binding leaves an explicit denial of shared fallback. A shared grant requires separate opt-ins for read and write. It never permits arbitrary execution.
-2. On each managed launch, validate Worker, Run, dispatch epoch, lease, deadline, installed provider, Space policy, role and current grant ID. A changed grant cannot switch the running operation to a new identity. Authorization errors, expired credentials and insufficient permissions never select an alternate account. A new Run resolves current grants.
+1. On entering running state, pin each selected grant ID. Prefer the personal binding. Only the absence of any personal binding permits a shared selection. A revoked or deleted personal binding leaves an explicit denial of shared fallback. A shared grant requires a Space opt-in and a verified static account. Its upstream permissions apply to the whole command. It never permits arbitrary execution.
+2. On each managed launch, validate Worker, Run, dispatch epoch, lease, deadline, installed provider, Space policy and current grant ID. A changed grant cannot switch the running operation to a new identity. Authorization errors, expired credentials and insufficient permissions never select an alternate account. A new Run resolves current grants.
 3. The Server verifies upstream account IDs before saving. It encrypts credential bundles with its secret key and binds ciphertext to the Connection ID. Refresh starts within 60 seconds of expiry. Concurrent refreshes serialize per Connection and recheck identity, credential revision and execution authority. The Server keeps client secrets and refresh tokens. Only access fields needed by the integration belong in Worker delivery.
 4. Replacing credentials, switching accounts, revoking, deleting and disabling invalidate affected grants. The Worker checks active managed processes on connection and about every three seconds while online. It stops processes with invalid grants, including jobs promoted from the foreground. Disconnected processes reconcile on reconnect. Process environments do not refresh in place. Revoke issued credentials upstream for immediate invalidation outside Meepo.
-5. The dashboard reports up to 60 recent access decisions for the current principal or the managed Space. Decisions identify the command, installation, Worker, operation, outcome and time. They do not include arguments, command output or credential values. A decision records authorization, not upstream success.
+5. The dashboard reports up to 60 recent access decisions for the current principal or the managed Space. Decisions identify the command, installation, Worker, operation, outcome and time. They do not include arguments, command output or credential values. A decision records credential authorization. The upstream service decides whether each action succeeds.
+
+Use `meepo auth status [PROVIDER|COMMAND]` in a task shell to inspect bindings. It returns `accounts` with provider IDs, command names, a personal, shared, missing or unavailable binding and the effective custom execution switch. The command checks the same Run and grant pins as a launch without opening credentials, testing upstream permissions, recording usage, clearing pending requests or triggering a wait. Omit account labels and upstream IDs to avoid disclosing personal information in group tasks.
 
 ## 3. Login and continuation
 
-Send `/auth` in an admitted conversation. Opening the link does not sign anyone in. A deliberate browser action consumes the ten-minute link and sends a five-minute challenge to the original chat. Approve only if the codes match. The original sender can approve or reject on the card, or send `/auth confirm CODE` to the same bot. In a group, follow normal mention rules. The initiating browser alone holds the proof needed to redeem the decision once. A one-hour session is scoped to the originating Space, with live channel admission checks. Login and OAuth state expire on Server restart. External OAuth uses a browser-bound, single-use ten-minute state and PKCE S256. It does not sign anyone into Meepo.
+Send `/auth` in an admitted conversation. Opening the link does not sign anyone in. A deliberate browser action consumes the ten-minute link and sends a five-minute challenge to the original chat. Approve only if the codes match. The original sender can approve or reject on the card, or send `/auth confirm CODE` to the same bot. In a group, follow normal mention rules. The initiating browser alone holds the proof needed to redeem the decision once. A one-hour session is scoped to the originating Space, with live channel admission checks. Login and OAuth state expire on Server restart. Consuming an invitation retires its link. Approval by either route and rejection retire the confirmation controls and code. Expiry retires unused controls. Card replacement is asynchronous and retries transient failures with the same update identity. The Server enforces consumption and expiration even if an old card remains visible.
+
+External OAuth uses a browser-bound, single-use ten-minute state and PKCE S256. It does not sign anyone into Meepo.
 
 A missing grant can be incidental. Only when it actually blocks a request should the main agent call `meepo auth wait PROVIDER` after `AUTH_REQUIRED`, explain unfinished work and end the turn. One request can wait for one provider. A successful terminal Run releases its slot. The Server attempts one invitation and checks for the grant for 30 minutes from the miss. If the invitation is lost, use `/auth`. After approval, the Server atomically consumes the wait and queues one continuation in the same Session with the original principal and retrieval ceiling. Check previous results before repeating side effects. The continuation itself cannot arm another wait.
 
@@ -28,13 +32,16 @@ A newer Run in the Session, Stop, closure, expiration, failure or cancellation p
 
 ## 4. Installation contract
 
-The Server reads `MEEPO_IDENTITY_CONFIG` and each Worker reads its own `MEEPO_ADAPTERS_CONFIG` at startup. Both are optional TOML files. Deploy config edits with a restart. Space policy and account edits take effect live. Never commit installation secrets.
+The Server reads `MEEPO_IDENTITY_CONFIG` and each Worker reads its own `MEEPO_ADAPTERS_CONFIG` at startup. Each path may name a single TOML file or an installation directory. Both settings are optional. In directory mode the Server reads `server.toml` and the Worker reads `worker.toml`, at the root and in its immediate non-hidden child directories. Each role ignores the other role's files. Resolve component paths relative to the file declaring them. Reject empty directories for the selected role, repeated provider IDs, repeated command or executor names and multiple base URLs. The Server requires one base URL across all files. Keep the origin in the root configuration so that installing a provider does not change it.
+
+Check the effective daemon environment with `meepo-server identity doctor` and `meepo-worker identity doctor`. These commands validate files and components locally, list installations and exit without connecting to a Server or using an account. Append a command and arguments to the Worker diagnostic to check identity settings without executing the program. Deploy config edits with a restart. Space policy and account edits take effect live. Never commit installation secrets.
 
 ```toml
 # Server
 baseUrl = "https://assistant.example.com"
 [providers.example]
 name = "Example service"
+description = "Use your account for projects and issues."
 verifyUrl = "https://api.example.com/me"
 account = "/id"
 label = "/name"
@@ -42,7 +49,7 @@ allowExec = false
 spaces = []
 ```
 
-The base URL is the origin serving the personal page. Use HTTPS for the page and all provider endpoints. HTTP is accepted only for loopback tests. An empty Space list allows all Spaces to opt in. Verification uses GET with a Bearer token or the token in a configured `header`. The account and label are JSON pointers to strings or numbers. Optional `fields` maps additional Worker field names to response pointers. The access token field is always `token`. An optional `plugin` instead supplies a Wasm `verify` export taking `{token}` and returning the verification document. Use the deployment's extension component format and restrict outbound HTTP to the verification service. Never echo the token in account metadata.
+Optional `description` is plain text shown in the account picker. The base URL is the origin serving the personal page. Use HTTPS for the page and all provider endpoints. HTTP is accepted only for loopback tests. An empty Space list allows all Spaces to opt in. Verification uses a Bearer token or the token in a configured `header`. The default `verifyMethod = "GET"` sends no body. `verifyMethod = "POST"` sends an empty JSON object for identity RPCs. The account and label are JSON pointers to strings or numbers. Optional `fields` maps additional Worker field names to response pointers. The access token field is always `token`. An optional `plugin` instead supplies a Wasm `verify` export taking `{token}` and returning the verification document. Use the deployment's extension component format and restrict outbound HTTP to the verification service. Never echo the token in account metadata.
 
 ```toml
 # Optional OAuth installation instead of manual token input
@@ -55,7 +62,7 @@ scope = "profile"
 json = false
 ```
 
-Register the exact redirect `<baseUrl>/personal`. The token endpoint receives form fields or JSON when `json = true`. It returns `access_token`, integer `expires_in` in seconds and optionally a rotating `refresh_token`. Request the provider's offline scope if required. OAuth also supplies `client_id` to adapters. Shared connections use verified static tokens.
+Use exactly one of `clientId` or `clientIdEnv` (an environment variable name). Only the Server needs the application secret. Register the exact redirect `<baseUrl>/personal`. The token endpoint receives form fields or JSON when `json = true`. It returns `access_token`, integer `expires_in` in seconds and optionally a rotating `refresh_token`. Request the provider's offline scope if required. OAuth also supplies `client_id` to adapters. Shared connections use verified static tokens.
 
 ```toml
 # Worker
@@ -67,19 +74,18 @@ constants.EXAMPLE_MODE = "user"
 unset = ["EXAMPLE_DEFAULT_ACCOUNT"]
 deny = [["login"], ["config"]]
 local = [["--help"]]
-read = [["profile", "show"]]
-write = [["issue", "create"]]
+blockedOptions = ["--token", "--profile"]
 
 # Optional, requires deployment, Space and personal consent
 [executors.example]
 EXAMPLE_TOKEN = "token"
 ```
 
-The adapter name becomes a command in the Worker-managed PATH. The executable must be an absolute path to the real program. Map process environment names to verified fields, remove alternate credential sources with `unset` and reserve constants for non-secret values. Argument vectors match exact leading words. Deny wins, then write, local and read. Local commands bypass credential resolution and must be limited to offline operations. Unclassified commands fail closed. A Worker Wasm `plugin` with no HTTP permissions can classify `{args}` after deny rules and return `{operation}` with `read`, `write` or `local`. Use this for flags or subcommands whose effects cannot be decided from a prefix.
+The adapter name becomes a command in the Worker-managed PATH. Omit `program` to resolve the adapter name on the daemon PATH before installing task shims. Only absolute PATH entries are eligible. An explicit program must be an absolute executable path. A missing command or a reference to the Worker executable fails startup. Task shells mask the inherited values of mapped and unset variables. Managed launches remove the named keys before applying the selected account. Map process environment names to verified fields, remove alternate credential sources with `unset` and reserve constants for non-secret values. No command catalog is required. An adapter may reserve identity-management prefixes with `deny`, and credential or account override flags with `blockedOptions`. Options match individual arguments, their `=value` forms and attached values on single-letter flags. Denials take precedence over optional offline `local` prefixes. Both prefix lists match exact leading arguments. Keep offline exceptions limited to commands that cannot perform account operations. All other invocations use the granted identity, including commands introduced by later CLI versions. The service enforces permissions. Use a service account with appropriate upstream restrictions when sharing access.
 
-For a CLI supporting external user credentials, map the application ID and user access token together and require user-only operation. For example, an OAuth-backed `lark-cli` adapter can map `LARKSUITE_CLI_APP_ID` to `client_id` and `LARKSUITE_CLI_USER_ACCESS_TOKEN` to `token`, set `LARKSUITE_CLI_STRICT_MODE` to `user` and remove inherited app secrets and tenant tokens. Allow only reviewed subcommands. Test with a clean CLI profile. Do not use the channel's bot secret.
+For a CLI supporting external user credentials, map the application ID and user access token together and require user-only operation. For example, an OAuth-backed `lark-cli` adapter can map `LARKSUITE_CLI_APP_ID` to `client_id` and `LARKSUITE_CLI_USER_ACCESS_TOKEN` to `token`, set `LARKSUITE_CLI_STRICT_MODE` to `user` and remove inherited app secrets and tenant tokens. Test with a clean CLI profile. A deployment may register the same application for channel traffic and OAuth. Configure its secret only on the Server. Never give the CLI a bot secret or tenant token.
 
-Arbitrary execution uses `meepo auth exec PROVIDER -- PROGRAM [ARG...]` and the separate executor mapping. It is disabled by default. Read-only roles cannot use it or managed writes. No managed launch may prompt for a token in chat.
+Arbitrary execution uses `meepo auth exec PROVIDER -- PROGRAM [ARG...]` and the separate executor mapping. It is disabled by default. It requires explicit deployment, Space and individual consent. No managed launch may prompt for a token in chat.
 
 ## 5. Current Implementation Notes
 

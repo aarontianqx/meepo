@@ -18,8 +18,7 @@ impl Fixture {
                 "demo".into(),
                 Mutation::Configure(Policy {
                     enabled: true,
-                    shared_read: true,
-                    shared_write: false,
+                    allow_shared: true,
                     allow_exec: true,
                 }),
                 12,
@@ -73,9 +72,7 @@ fn request(id: &str) -> AccessRequest {
         dispatch_epoch: 2,
         provider: "demo".into(),
         command: "example".into(),
-        operation: Operation::Read,
-        read_only: false,
-        wait: false,
+        operation: Operation::Managed,
     }
 }
 #[tokio::test]
@@ -101,14 +98,16 @@ async fn owner_pins_fences_and_no_fallback_after_revoke() {
     assert!(matches!(
         db.authorize("w".into(), request(&run), vec!["other".into()], 99)
             .await,
-        Ok(Decision::Block)
+        Ok(Decision::Block(_))
     ));
-    let mut write = request(&run);
-    write.read_only = true;
-    write.operation = Operation::Write;
+    let mut probe = request(&run);
+    probe.operation = Operation::Status;
     assert!(matches!(
-        db.authorize("w".into(), write, vec![], 99).await,
-        Ok(Decision::Block)
+        db.authorize("w".into(), probe, vec![], 99).await,
+        Ok(Decision::Binding {
+            shared: false,
+            exec: false
+        })
     ));
     assert!(
         db.change(
@@ -121,14 +120,14 @@ async fn owner_pins_fences_and_no_fallback_after_revoke() {
         .is_err()
     );
     f.grant(a.clone(), "next").await;
-    assert!(matches!(f.resolve(&run).await, Decision::Block));
+    assert!(matches!(f.resolve(&run).await, Decision::Block(_)));
     f.finish(&run);
     let other = f.send("a", "thread", "bob", "other turn").await;
     assert!(matches!(f.resolve(&other).await,Decision::Allow(p) if p.account.id=="shared"));
-    let mut write = request(&other);
-    write.operation = Operation::Write;
+    let mut custom = request(&other);
+    custom.operation = Operation::Exec;
     assert!(matches!(
-        db.authorize("w".into(), write, vec![], 99).await,
+        db.authorize("w".into(), custom, vec![], 99).await,
         Ok(Decision::Missing)
     ));
     f.finish(&other);
@@ -148,7 +147,7 @@ async fn only_an_explicit_block_resumes_once_for_the_same_person() {
         assert!(matches!(f.resolve(&run).await, Decision::Missing));
         if arm {
             let mut q = request(&run);
-            q.wait = true;
+            q.operation = Operation::Wait;
             assert!(matches!(
                 db.authorize("w".into(), q, vec![], 100).await,
                 Ok(Decision::Missing)
@@ -210,7 +209,7 @@ async fn switching_away_from_shared_stops_only_the_switching_senders_processes()
     for sender in ["alice", "bob"] {
         let run = f.send("a", "thread", sender, "work").await;
         let Decision::Allow(p) = f.resolve(&run).await else {
-            panic!("shared read missing")
+            panic!("shared grant missing")
         };
         report.grants.push(format!("{}/{}", p.grant, run));
         f.finish(&run);
@@ -227,4 +226,78 @@ async fn switching_away_from_shared_stops_only_the_switching_senders_processes()
     let live = f.store.check("w".into(), report.clone()).await.unwrap();
     assert_eq!(live.len(), 1);
     assert_eq!(live[0].handle, report.grants[1]);
+}
+
+#[tokio::test]
+async fn binding_probes_never_arm_waits_or_record_usage_and_require_the_lease() {
+    let f = Fixture::new().await;
+    f.policy().await;
+    let run = f.send("a", "thread", "alice", "inspect").await;
+    let mut probe = request(&run);
+    probe.operation = Operation::Status;
+    assert!(matches!(
+        f.store
+            .authorize("w".into(), probe.clone(), vec![], 99)
+            .await,
+        Ok(Decision::Missing)
+    ));
+    for table in ["access_pending", "access_audit"] {
+        assert_eq!(
+            f.db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    let mut wait = probe.clone();
+    wait.operation = Operation::Wait;
+    assert!(matches!(
+        f.store.authorize("w".into(), wait, vec![], 99).await,
+        Ok(Decision::Block(_))
+    ));
+    f.finish(&run);
+    assert!(
+        f.store
+            .authorize("w".into(), probe, vec![], 101)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn shared_identity_requires_the_space_switch_and_is_never_an_executor() {
+    let f = Fixture::new().await;
+    f.policy().await;
+    let admin = Actor::manager(f.space.clone());
+    let id = f.grant(admin.clone(), "shared").await;
+    let run = f.send("a", "thread", "alice", "one").await;
+    let mut probe = request(&run);
+    probe.operation = Operation::Status;
+    assert!(matches!(
+        f.store.authorize("w".into(), probe, vec![], 99).await,
+        Ok(Decision::Binding {
+            shared: true,
+            exec: false
+        })
+    ));
+    f.store
+        .change(
+            admin.clone(),
+            "demo".into(),
+            Mutation::Configure(Policy {
+                enabled: true,
+                allow_shared: false,
+                allow_exec: true,
+            }),
+            100,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(f.resolve(&run).await, Decision::Missing));
+    assert!(
+        f.store
+            .change(admin, "demo".into(), Mutation::Grant(id, false), 101)
+            .await
+            .is_err()
+    );
 }

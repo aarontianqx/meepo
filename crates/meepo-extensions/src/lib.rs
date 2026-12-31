@@ -1,4 +1,6 @@
 //! Host-owned installation policy and invocation shared by both executors.
+mod bundles;
+pub use bundles::{Role, identity_files};
 mod wasm;
 use async_trait::async_trait;
 use meepo_agent::{Tool, ToolOutput, ToolSpec};
@@ -482,7 +484,7 @@ pub async fn identity_component(
     plugin.exports = vec![hook.into()];
     let mut cfg = Config::default();
     cfg.plugins.insert("identity".into(), plugin);
-    cfg.load(base, true)
+    cfg.load(base, false)
         .await?
         .into_iter()
         .find(|e| e.original == hook)

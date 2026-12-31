@@ -136,7 +136,6 @@ fn register(broker: &Arc<Broker>, cancel: &CancellationToken) -> Registration {
             journal: PathBuf::new(),
             conversation_root: None,
             child: false,
-            read_only: false,
             manager: meepo_tools::processes::Manager::new(Default::default()),
         },
         cancel,

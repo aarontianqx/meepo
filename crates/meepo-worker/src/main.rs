@@ -21,6 +21,12 @@ fn main() -> Result<()> {
     {
         return meepo_worker::shim(name, &words).map_err(anyhow::Error::msg);
     }
+    if name == "meepo-worker" && words.starts_with(&["identity".into(), "doctor".into()]) {
+        return Ok(tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(meepo_worker::identity_doctor(&words[2..]))?);
+    }
     let cli = name == "meepo";
     if cli || !words.is_empty() {
         return meepo_worker::client(words).map_err(anyhow::Error::msg);

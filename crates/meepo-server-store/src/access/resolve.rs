@@ -49,7 +49,11 @@ pub(super) fn authorize(
     let p = &r.provider;
     let personal = person.as_deref().unwrap_or("");
     let shared = format!("space:{space}");
+    let status = r.operation == Operation::Status;
     let audit = |outcome: &str| -> Tx<()> {
+        if status {
+            return Ok(());
+        }
         db.execute(
             "INSERT INTO access_audit(space, owner, provider, worker, command, operation, outcome, at)
              VALUES(?,?,?,?,?,?,?,?)",
@@ -63,12 +67,12 @@ pub(super) fn authorize(
                 outcome,
                 now
             ],
-)?;
+        )?;
         Ok(())
     };
     if !spaces.is_empty() && !spaces.contains(&space) {
         audit("out_of_scope")?;
-        return Ok(Decision::Block);
+        return Ok(Decision::Block("provider unavailable in this space"));
     }
     let Some(v) = db
         .query_row(
@@ -79,9 +83,9 @@ pub(super) fn authorize(
         .optional()?
     else {
         audit("disabled")?;
-        return Ok(Decision::Block);
+        return Ok(Decision::Block("provider disabled in this space"));
     };
-    if r.wait {
+    if r.operation == Operation::Wait {
         let armed = interactive
             && db.execute(
                 "UPDATE access_pending SET armed=1
@@ -91,14 +95,12 @@ pub(super) fn authorize(
         return Ok(if armed {
             Decision::Missing
         } else {
-            Decision::Block
+            Decision::Block("no pending request")
         });
     }
-    if (r.read_only && r.operation != Operation::Read)
-        || (r.operation == Operation::Exec && !v.allow_exec)
-    {
+    if r.operation == Operation::Exec && !v.allow_exec {
         audit("forbidden")?;
-        return Ok(Decision::Block);
+        return Ok(Decision::Block("custom execution disabled in this space"));
     }
     let grant = db
         .query_row(
@@ -120,17 +122,21 @@ pub(super) fn authorize(
         )
         .optional()?;
     if let Some((grant, owner, Some(connection), exec, pin)) = grant
-        && (owner != shared
-            || match r.operation {
-                Operation::Read => v.shared_read,
-                Operation::Write => v.shared_write,
-                Operation::Exec => false,
-            })
+        && (owner != shared || (v.allow_shared && r.operation != Operation::Exec))
         && (r.operation != Operation::Exec || exec)
     {
         if pin.as_ref() != Some(&grant) {
             audit("changed")?;
-            return Ok(Decision::Block);
+            return Ok(Decision::Block(
+                "account changed during this run. Start a new request",
+            ));
+        }
+        // A status probe must never open, renew or deliver a credential.
+        if status {
+            return Ok(Decision::Binding {
+                shared: owner == shared,
+                exec: exec && v.allow_exec,
+            });
         }
         let (sealed, revision): (Vec<u8>, i64) = db.query_row(
             "SELECT sealed, revision FROM access_connections
@@ -159,9 +165,9 @@ pub(super) fn authorize(
     }
     audit("missing")?;
     if person.is_none() {
-        return Ok(Decision::Block);
+        return Ok(Decision::Block("this task has no personal identity"));
     }
-    if interactive {
+    if !status && interactive {
         db.execute(
             "INSERT INTO access_pending(run, provider, principal, requires_exec, expires)
              VALUES(?,?,?,?,?)

@@ -85,8 +85,8 @@ export function Personal(): React.JSX.Element {
   return (
     <main className='personal'>
       <div className='stack'>
-        <div className='row'>
-          <h1>My tool accounts</h1>
+        <div className='row account-heading'>
+          <h1>Accounts &amp; permissions</h1>
           {active && <Button onClick={() => void logout()}>Sign out</Button>}
         </div>
         {error && <Callout tone='warn'>{error}</Callout>}
@@ -119,7 +119,8 @@ export function Personal(): React.JSX.Element {
               </>
             ) : (
               <p>
-                Send <code>/auth</code> to the bot to open your personal account page.
+                Send <code>/auth</code> to the bot to manage connected accounts and space
+                permissions.
               </p>
             )}
           </section>

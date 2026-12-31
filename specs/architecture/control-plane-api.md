@@ -63,7 +63,7 @@ A Space manager is an `owner` or `operator`. The `member` role confers no manage
 
 ### Tool account management and personal sessions
 
-`GET /api/spaces/:id/identity` and `POST /api/spaces/:id/identity` require owner or operator access to that Space. They manage the shared account pool. Personal endpoints ignore Console identity headers. Send JSON and use the personal session in `Authorization: Bearer` for authenticated personal calls. The server derives owner and Space from the login. Do not log request bodies, personal URL parameters, proofs or authorization headers.
+`GET /api/spaces/:id/identity` and `POST /api/spaces/:id/identity` require owner or operator access to that Space. They manage the shared account pool. Personal endpoints ignore Console identity headers. Send JSON and use the personal session in a single `X-Meepo-Personal-Session` header for authenticated personal calls. Preserve same-origin browser cookies for the gateway. Gateway cookies and `Authorization` never grant personal access. The server derives owner and Space from the login. Do not log request bodies, personal URL parameters, proofs or authorization headers.
 
 | Personal endpoint             | Input and result                                                                                                                                            |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -74,9 +74,9 @@ A Space manager is an `owner` or `operator`. The `member` role confers no manage
 | `POST /personal-api/accounts` | Apply one change. Returns `{url}` with the OAuth redirect or null.                                                                                          |
 | `POST /personal-api/oauth`    | Redeem `{state,code}` once for the initiating personal session.                                                                                             |
 
-Both dashboards contain `space` (display name), `providers[{id,name,oauth,allowExec}]`, `connections[{id,provider,label}]`, `bindings[{provider,policy,connection,exec}]`, `workers[{name,adapters}]`, `pending` provider IDs and `audit[{provider,command,operation,outcome,worker,at}]`. A missing selection has a null connection. Adapter maps associate installation IDs with reported commands.
+Both dashboards contain `space` (display name), `providers[{id,name,description,oauth,allowExec}]`, `connections[{id,provider,label}]`, `bindings[{provider,policy,connection,exec}]`, `workers[{name,adapters}]`, `pending` provider IDs and `audit[{provider,command,operation,outcome,worker,at}]`. A missing selection has a null connection. Adapter maps associate installation IDs with reported commands.
 
-Changes use an `action` discriminator. Both scopes support `connect` with provider and token, `grant` with provider, connection ID and exec boolean, `revoke` with provider and `delete` with connection ID. Managers alone can `configure` a provider with `policy{enabled,sharedRead,sharedWrite,allowExec}`. Manager writes return an empty object. Only personal callers can initiate `oauth` with a provider or `cancel` outstanding waits in this Space. [Tool accounts](../features/tool-identity.md) defines lifetimes and policy precedence.
+Changes use an `action` discriminator. Both scopes support `connect` with provider and token, `grant` with provider, connection ID and exec boolean, `revoke` with provider and `delete` with connection ID. Managers alone can `configure` a provider with `policy{enabled,allowShared,allowExec}`. OAuth installations reject shared access. The provider description is nullable. Manager writes return an empty object. Only personal callers can initiate `oauth` with a provider or `cancel` outstanding waits in this Space. [Tool accounts](../features/tool-identity.md) defines lifetimes and policy precedence.
 
 ## 3. Global Registries and Workers
 

@@ -177,10 +177,13 @@ These cases check actual provider tool selection, local process lifetime and the
 
 These optional cases require an installed verification service and matching CLI. They exercise real IM delivery, shell selection, upstream acceptance and process lifetime together.
 
-| ID   | Mode | Steps                                                                                                                                           | Pass criterion                                                                                                                                        |
-| ---- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| AC-1 | IM   | Request a managed read without a grant. Open the invitation, confirm the matching code in IM and grant a disposable account.                    | The turn ends before approval. One continuation reports the upstream account in the original topic. No credentials appear in the transcript or audit. |
-| AC-2 | IM   | Connect a short-lived OAuth account. Use it after refresh is due. Start a long managed command, end the turn and revoke the grant while online. | The upstream accepts the renewed token. Worker reporting shows the process stopped without another user turn.                                         |
+| ID   | Mode | Steps                                                                                                                                                                                                                | Pass criterion                                                                                                                                                           |
+| ---- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| AC-1 | IM   | Request a managed read without a grant. Open the invitation, confirm the matching code in IM and grant a disposable account.                                                                                         | The turn ends before approval. One continuation reports the upstream account in the original topic. No credentials appear in the transcript or audit.                    |
+| AC-2 | IM   | Connect a short-lived OAuth account. Use it after refresh is due. Start a long managed command, end the turn and revoke the grant while online.                                                                      | The upstream accepts the renewed token. Worker reporting shows the process stopped without another user turn.                                                            |
+| AC-3 | IM   | Install role archives behind an authenticated gateway. Request a managed read with only a pre-existing host login. Confirm the personal challenge through IM, open the dashboard through the gateway, then sign out. | The actual shim requires authorization. Gateway identity alone cannot open the dashboard. The original browser succeeds after confirmation and loses access on sign-out. |
+| AC-4 | IM   | Grant a personal account in one Space. Ask a main agent and a subagent to check their binding and use different CLI operations. Repeat an operation from another Space with no grant.                                | Both agents use the personal account. The second Space requires a grant. Status checks neither record a launch nor arm a wait.                                           |
+| AC-5 | IM   | Consume an invitation. Confirm the challenge in chat, retry the same confirmation and leave a new challenge untouched until expiry.                                                                                  | The invitation and challenge cards become text receipts without controls. Replays and expired attempts cannot authorize a session even if a card update fails.           |
 
 ## 4. Executing a Run
 
@@ -194,7 +197,7 @@ These optional cases require an installed verification service and matching CLI.
 
 | Change touches                                                             | Run                                       |
 | -------------------------------------------------------------------------- | ----------------------------------------- |
-| Managed CLI, personal sessions, grant revocation or token refresh          | AC-1, AC-2                                |
+| Managed CLI, personal sessions, grant revocation or token refresh          | AC-1, AC-2, AC-3                          |
 | Session visibility, membership, task authority, private publication        | IM-7, IM-24, IM-25                        |
 | Runner lifecycle, journal, history rehydration, compaction, model factory  | 3.1, TP-1, TP-2                           |
 | Parent and child collaboration, shared workspace and delegation profiles   | 3.7, CX-7, CX-8                           |
