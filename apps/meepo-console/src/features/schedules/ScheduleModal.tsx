@@ -66,7 +66,9 @@ export function ScheduleModal({
       : sessions.some((s) => s.id === pickedSession)
         ? pickedSession
         : (sessions[0]?.id ?? '');
-  const [prompt, setPrompt] = useState(target?.kind === 'resume_session' ? target.prompt : '');
+  const [prompt, setPrompt] = useState(
+    target && target.kind !== 'create_ticket' ? target.prompt : ''
+  );
 
   const [whenKind, setWhenKind] = useState<WhenKind>(initial?.kind ?? 'cron');
   const [at, setAt] = useState(
@@ -106,7 +108,7 @@ export function ScheduleModal({
     (whenKind === 'cron' ? expression.length > 0 : true) &&
     (actionKind === 'create_ticket'
       ? objective.trim().length > 0
-      : sessionId !== '' && prompt.trim().length > 0);
+      : (sessionId !== '' || target?.kind === 'resume_window') && prompt.trim().length > 0);
 
   const submit = async (): Promise<void> => {
     const timing: ScheduleTiming =
@@ -123,7 +125,16 @@ export function ScheduleModal({
             contextSummary: context.trim() || undefined,
             requiredTags: tags.length > 0 ? tags : undefined,
           }
-        : { kind: 'resume_session', sessionId, prompt: prompt.trim() };
+        : actionKind === 'resume_window'
+          ? {
+              kind: 'resume_window',
+              windowId:
+                target?.kind === 'resume_window'
+                  ? target.windowId
+                  : (sessions.find((s) => s.id === sessionId)?.windowId ?? ''),
+              prompt: prompt.trim(),
+            }
+          : { kind: 'resume_session', sessionId, prompt: prompt.trim() };
     const policy: SchedulePolicy = {
       busyPolicy: busy,
       notification: conditional ? 'when_needed' : 'always',
@@ -188,7 +199,8 @@ export function ScheduleModal({
             onChange={setActionKind}
             options={[
               { value: 'create_ticket', label: 'Start a background ticket' },
-              { value: 'resume_session', label: 'Continue a conversation' },
+              { value: 'resume_session', label: 'Conversation' },
+              { value: 'resume_window', label: 'Window' },
             ]}
           />
         </div>
@@ -244,7 +256,11 @@ export function ScheduleModal({
           )}
           <Field
             label='Message to the agent'
-            hint='Sent as if it were a new message when the schedule fires.'
+            hint={
+              actionKind === 'resume_window'
+                ? 'Survives conversation resets. Include everything needed to start from scratch.'
+                : 'Closing this conversation cancels its follow-ups.'
+            }
           >
             <Textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} />
           </Field>

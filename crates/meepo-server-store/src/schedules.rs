@@ -16,7 +16,7 @@ use crate::store::PgStore;
 use crate::tickets::insert_ticket;
 
 const SCHEDULE_COLUMNS: &str = "id, space_id, timing, action, status, created_by_user_id, \
-     created_at, last_fired_at, owner_session_id,revision,policy,cursor,fire_count,last_scheduled_at,last_outcome";
+     created_at, last_fired_at, owner_session_id,revision,policy,cursor,fire_count,last_scheduled_at,last_outcome,team,transferred_by,transferred_at,report_to";
 
 fn schedule_from_row(row: &crate::db::Row) -> crate::db::Result<Schedule> {
     let timing: String = row.get(2)?;
@@ -41,6 +41,10 @@ fn schedule_from_row(row: &crate::db::Row) -> crate::db::Result<Schedule> {
         cursor: row.get(11)?,
         fire_count: row.get(12)?,
         last_scheduled_at: row.get(13)?,
+        team: row.get(15)?,
+        transferred_by: row.get(16)?,
+        transferred_at: row.get(17)?,
+        report_to: row.get(18)?,
         last_outcome: row.get(14)?,
     })
 }
@@ -99,21 +103,25 @@ impl ScheduleStore for PgStore {
         .await
     }
 
-    async fn session_schedules(&self, session_id: &str) -> Result<Vec<Schedule>, DomainError> {
-        let session_id = session_id.to_owned();
-        self.read(move |conn| {
-            Box::pin(async move {
-                query(
-                    conn,
-                    "owner_session_id = $1 AND status IN ('active','paused')",
-                    Some(&session_id),
-                )
-                .await
-            })
-        })
-        .await
+    async fn managed_schedules(
+        &self,
+        run: &str,
+        scope: &str,
+    ) -> Result<Vec<Schedule>, DomainError> {
+        let (run, scope) = (run.to_owned(), scope.to_owned());
+        self.read(move |db| Box::pin(managed(db, run, scope))).await
     }
-
+    async fn transfer(
+        &self,
+        id: &str,
+        actor: &str,
+        request: meepo_server_domain::windows::Handover,
+        now: i64,
+    ) -> Result<Schedule, DomainError> {
+        let (id, actor) = (id.to_owned(), actor.to_owned());
+        self.write(move |db| Box::pin(transfer(db, id, actor, request, now)))
+            .await
+    }
     async fn active_schedules(&self) -> Result<Vec<Schedule>, DomainError> {
         self.read(|conn| Box::pin(async move { query(conn, "status = 'active'", None).await }))
             .await
@@ -184,6 +192,7 @@ async fn create_schedule_as(
         }
         Ok(session)
     };
+    let mut window = None;
     let target = match &schedule.action {
         ScheduleAction::CreateTicket {
             origin_session_id, ..
@@ -191,6 +200,11 @@ async fn create_schedule_as(
             if let Some(origin) = origin_session_id {
                 in_space(origin).await?;
             }
+            None
+        }
+        ScheduleAction::ResumeWindow { window_id, .. } => {
+            ensure_active(tx, &space.id, window_id).await?;
+            window = Some(window_id.clone());
             None
         }
         ScheduleAction::ResumeSession { session_id, .. } => {
@@ -214,6 +228,17 @@ async fn create_schedule_as(
             {
                 return Err(DomainError::Validation("Invalid scheduling session".into()).into());
             }
+            if let Some(w) = &window
+                && !tx
+                    .one(
+                        "SELECT window_id=$2 FROM sessions WHERE id=$1",
+                        params![session, w],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .await?
+            {
+                return Err(DomainError::Validation("Invalid scheduling window".into()).into());
+            }
             Some(session)
         }
         _ => None,
@@ -229,8 +254,8 @@ async fn create_schedule_as(
     let id = new_id("sch");
     tx.execute(
         "INSERT INTO schedules (id, space_id, timing, action, status, created_by_user_id,
-         created_at, session_id, owner_session_id, policy, cursor)
-         VALUES ($1, $2, $3::jsonb, $4::jsonb, 'active', $5, $6, $7, $8, $9::jsonb, $6)",
+         created_at, session_id, owner_session_id, policy, cursor,window_id)
+         VALUES ($1, $2, $3::jsonb, $4::jsonb, 'active', $5, $6, $7, $8, $9::jsonb, $6,$10)",
         params![
             id,
             space.id,
@@ -240,11 +265,13 @@ async fn create_schedule_as(
             now,
             target,
             owner,
-            serde_json::to_string(&schedule.policy)?
+            serde_json::to_string(&schedule.policy)?,
+            window
         ],
     )
     .await?;
     crate::retrieval::delegate(tx, &space.id, &id, actor).await?;
+    tx.execute("UPDATE schedules SET team=NOT EXISTS(SELECT FROM access_origins WHERE subject_id=$1) WHERE id=$1",params![id]).await?;
     load_schedule(tx, &id).await
 }
 
@@ -253,6 +280,11 @@ async fn revise_schedule(
     s: Schedule,
     editor: Option<meepo_server_domain::Initiator>,
 ) -> Result<Schedule, StoreError> {
+    if let ScheduleAction::ResumeWindow { window_id, .. } = &s.action
+        && s.status == ScheduleStatus::Active
+    {
+        ensure_active(tx, &s.space_id, window_id).await?;
+    }
     let changed = tx.execute(
         "UPDATE schedules SET status=$2, timing=$3::jsonb, action=$4::jsonb, policy=$5::jsonb, cursor=$6,
          revision=revision+1 WHERE id=$1 AND revision=$7 AND status IN ('active','paused')",
@@ -270,7 +302,9 @@ async fn revise_schedule(
         return Err(DomainError::Conflict("Schedule changed, refresh and retry".into()).into());
     }
     // Replacing the task must never borrow the previous author's retrieval permissions.
-    if let Some(editor) = editor {
+    if let Some(editor) = editor
+        && !s.team
+    {
         tx.execute(
             "DELETE FROM search_authority WHERE subject_id=$1",
             params![&s.id],
@@ -281,7 +315,23 @@ async fn revise_schedule(
             params![&s.id],
         )
         .await?;
+        if !matches!(editor, meepo_server_domain::Initiator::Run(_)) {
+            return Err(DomainError::Validation(
+                "Transfer this personal rule before rewriting its task".into(),
+            )
+            .into());
+        }
         crate::retrieval::delegate(tx, &s.space_id, &s.id, editor).await?;
+        if !tx
+            .one(
+                "SELECT EXISTS(SELECT FROM access_origins WHERE subject_id=$1)",
+                params![s.id],
+                |r| r.get::<_, bool>(0),
+            )
+            .await?
+        {
+            return Err(DomainError::Unauthorized("Personal delegation required".into()).into());
+        }
     }
     load_schedule(tx, &s.id).await
 }
@@ -306,6 +356,19 @@ async fn fire_schedule(tx: &Connection, fire: Fire) -> Result<Fired, StoreError>
                 return Ok(Fired::Skipped);
             }
             Some(session)
+        }
+        ScheduleAction::ResumeWindow { window_id, .. } => {
+            let Some(id) =
+                crate::windows::open(tx, &schedule.space_id, window_id, fire.fired_at).await?
+            else {
+                tx.execute(
+                    "UPDATE schedules SET status='paused',revision=revision+1 WHERE id=$1",
+                    params![schedule.id],
+                )
+                .await?;
+                return Ok(Fired::Skipped);
+            };
+            Some(load_session(tx, &id).await?)
         }
         ScheduleAction::CreateTicket { .. } => None,
     };
@@ -370,14 +433,23 @@ async fn fire_schedule(tx: &Connection, fire: Fire) -> Result<Fired, StoreError>
                 crate::retrieval::inherit(tx, &space.id, &schedule.id, &ticket.id).await?;
                 Fired::Ticket(ticket)
             }
-            (ScheduleAction::ResumeSession { prompt, .. }, Some(session)) => {
-                let text = schedule_fire_text(&schedule.id, fire.coalesced_count, &prompt);
+            (
+                ScheduleAction::ResumeWindow { prompt, .. }
+                | ScheduleAction::ResumeSession { prompt, .. },
+                Some(session),
+            ) => {
+                let mut text = schedule_fire_text(&schedule.id, fire.coalesced_count, &prompt);
+                if let Some(target) = &schedule.report_to {
+                    text.push_str(&format!("\nPublish the requested result via im_send to targetChatId={target}. Do not post elsewhere."));
+                }
                 let (_, run) =
                     queue_turn(tx, &session, &Turn::System { text }, fire.fired_at).await?;
                 crate::retrieval::inherit(tx, &schedule.space_id, &schedule.id, &run.id).await?;
                 Fired::Turn(run)
             }
-            (ScheduleAction::ResumeSession { .. }, None) => Fired::Skipped,
+            (ScheduleAction::ResumeWindow { .. } | ScheduleAction::ResumeSession { .. }, None) => {
+                Fired::Skipped
+            }
         }
     };
     let (outcome, work) = match &result {
@@ -415,4 +487,118 @@ async fn fire_schedule(tx: &Connection, fire: Fire) -> Result<Fired, StoreError>
     )
     .await?;
     Ok(result)
+}
+
+async fn ensure_active(db: &Connection, space: &str, id: &str) -> Result<(), StoreError> {
+    if !db
+        .one(
+            "SELECT EXISTS(SELECT FROM windows WHERE space_id=$1 AND id=$2 AND NOT archived)",
+            params![space, id],
+            |r| r.get::<_, bool>(0),
+        )
+        .await?
+    {
+        return Err(DomainError::Validation("Window unavailable".into()).into());
+    }
+    Ok(())
+}
+
+async fn managed(db: &Connection, run: String, scope: String) -> Result<Vec<Schedule>, StoreError> {
+    if !matches!(scope.as_str(), "current" | "mine" | "team" | "manageable") {
+        return Err(DomainError::Validation("Unknown schedule scope".into()).into());
+    }
+    // Only a current human interaction can exercise cross-conversation management.
+    let sql=format!("SELECT {SCHEDULE_COLUMNS} FROM schedules s WHERE status IN ('active','paused') AND EXISTS (
+ SELECT FROM runs r JOIN sessions h ON h.id=r.session_id
+ LEFT JOIN access_origins o ON o.subject_id=r.id
+ LEFT JOIN search_authority a ON a.subject_id=r.id
+ WHERE r.id=$1 AND r.space_id=s.space_id AND r.status='running' AND (
+ ($2 IN ('current','manageable') AND s.owner_session_id=r.session_id AND s.session_id=r.session_id AND (NOT s.team OR o.principal IS NULL))
+ OR ($2 IN ('mine','manageable','current') AND ($2<>'current' OR s.owner_session_id=r.session_id OR s.window_id=h.window_id)
+ AND NOT s.team AND a.mode IN ('dm','group') AND EXISTS(SELECT FROM access_origins p WHERE p.subject_id=s.id AND p.principal=o.principal))
+ OR ($2 IN ('team','manageable','current') AND s.team AND ($2<>'current' OR s.owner_session_id=r.session_id OR s.window_id=h.window_id)
+ AND a.mode IN ('group','dm','console') AND EXISTS(SELECT FROM space_members m WHERE m.space_id=s.space_id AND m.user_id=a.member
+ AND m.generation=a.generation AND m.role IN ('owner','operator') AND (a.person_id IS NULL OR EXISTS(SELECT FROM im_people i WHERE i.id=a.person_id AND i.link=a.link AND i.member=m.user_id))))
+ OR ($2 IN ('current','manageable') AND s.team AND s.owner_session_id=r.session_id AND h.channel_id IS NULL AND o.principal IS NULL)
+ )) ORDER BY created_at,id");
+    Ok(db
+        .statement(&sql)
+        .map(params![run, scope], schedule_from_row)
+        .await?
+        .collect::<crate::db::Result<_>>()?)
+}
+
+async fn transfer(
+    db: &Connection,
+    id: String,
+    actor: String,
+    request: meepo_server_domain::windows::Handover,
+    now: i64,
+) -> Result<Schedule, StoreError> {
+    let mut s = load_schedule(db, &id).await?;
+    if s.team
+        || s.revision != request.revision
+        || !matches!(s.status, ScheduleStatus::Active | ScheduleStatus::Paused)
+    {
+        return Err(
+            DomainError::Conflict("Refresh the personal rule before transfer".into()).into(),
+        );
+    }
+    let mut window = None;
+    let destination = if let Some(address) = &request.report_to {
+        Some(crate::windows::report_session(db, &s.space_id, address, &id).await?)
+    } else {
+        None
+    };
+    let note = request.summary.unwrap_or_default();
+    match &mut s.action {
+        ScheduleAction::CreateTicket {
+            origin_session_id,
+            context_summary,
+            ..
+        } => {
+            *origin_session_id = destination;
+            if !note.trim().is_empty() {
+                *context_summary = Some(note);
+            }
+        }
+        ScheduleAction::ResumeSession { prompt, .. }
+        | ScheduleAction::ResumeWindow { prompt, .. } => {
+            let title = prompt
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(80)
+                .collect::<String>();
+            let w = crate::windows::create(db, &s.space_id, &title, now).await?;
+            let prompt = if note.trim().is_empty() {
+                prompt.clone()
+            } else {
+                format!("{prompt}\nHandover:\n{note}")
+            };
+            meepo_server_domain::validate_message_text(&prompt)?;
+            s.action = ScheduleAction::ResumeWindow {
+                window_id: w.clone(),
+                prompt,
+            };
+            window = Some(w);
+        }
+    }
+    db.execute(
+        "UPDATE schedules SET team=true,transferred_by=$2,transferred_at=$3,action=$4::jsonb,
+         session_id=NULL,owner_session_id=NULL,window_id=$5,report_to=$6,revision=revision+1 WHERE id=$1",
+        params![id,actor,now,serde_json::to_string(&s.action)?,window,request.report_to],
+    ).await?;
+    db.execute(
+        "DELETE FROM access_origins WHERE subject_id=$1",
+        params![id],
+    )
+    .await?;
+    db.execute(
+        "DELETE FROM search_authority WHERE subject_id=$1",
+        params![id],
+    )
+    .await?;
+    load_schedule(db, &id).await
 }

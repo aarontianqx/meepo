@@ -16,12 +16,13 @@ pub const HELP: &str = "meepo history list|search|read [options]
   --author self --cursor REF     Optional author filter and continuation
 
 Execution evidence (only on this Worker)
-  list --here                    Local record and child agent IDs
+  list --here                    Local record, segment and child agent IDs
   read --here                    Current local execution, including pre-compaction entries
   read SESSION_REF --detail full Local execution from a visible conversation
   search TEXT --here             Match execution records in this context
   search TEXT --session REF --detail full
   --tool NAME                    Restrict execution to tool calls and results
+  --segment UUID                 Select a read-only archive from list
   --agent UUID                   Select a child journal
   --from N --offset N            One-based entry, zero-based text byte offset
   --limit N                      Up to 20 records (10 for recorded search)
@@ -34,6 +35,7 @@ pub enum Request {
 
 pub struct Local {
     pub reference: Option<String>,
+    pub segment: Option<String>,
     pub agent: Option<String>,
     pub list: bool,
     pub query: Option<String>,
@@ -110,6 +112,12 @@ pub fn parse(words: &[String]) -> Result<Request, String> {
         _ => return Err("Expected --detail full".into()),
     };
     let tool = flags.remove("tool");
+    let segment = flags.remove("segment");
+    if segment.is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
+        || (segment.is_some() && (action == "list" || flags.contains_key("agent")))
+    {
+        return Err("Choose one valid archive UUID for read or search".into());
+    }
     let agent = flags.remove("agent");
     let messages = match flags.remove("source") {
         Some("messages")
@@ -117,6 +125,7 @@ pub fn parse(words: &[String]) -> Result<Request, String> {
                 && action != "list"
                 && !flags.contains_key("scope")
                 && !full
+                && segment.is_none()
                 && agent.is_none()
                 && tool.is_none() =>
         {
@@ -129,7 +138,8 @@ pub fn parse(words: &[String]) -> Result<Request, String> {
             );
         }
     };
-    let req = if here && !messages || full || tool.is_some() || agent.is_some() {
+    let req = if here && !messages || full || segment.is_some() || tool.is_some() || agent.is_some()
+    {
         if !here && reference.is_none() {
             return Err("Choose --here or a session reference for execution history".into());
         }
@@ -146,6 +156,7 @@ pub fn parse(words: &[String]) -> Result<Request, String> {
         }
         Request::Local(Local {
             reference: reference.map(str::to_owned),
+            segment: segment.map(str::to_owned),
             agent: agent.map(str::to_owned),
             list: action == "list",
             query,

@@ -23,7 +23,7 @@ pub(super) fn purpose(tool: &str, activity: Option<&str>) -> &'static str {
         "schedule_list" => return "查看定时任务",
         "create_background_task" => return "安排后台任务",
         "memory_list" | "memory_read" | "memory_search" => return "查阅共享记忆",
-        "memory_write" | "memory_delete" => return "更新共享记忆",
+        "memory_write" | "memory_edit" | "memory_delete" => return "更新共享记忆",
         "process_list" => return "查看后台进程",
         "process_output" => return "读取后台输出",
         "process_stop" => return "停止后台进程",

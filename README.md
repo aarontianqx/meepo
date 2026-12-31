@@ -166,9 +166,13 @@ timeoutSeconds = 60
 
 Restart the Worker after changing these concurrency or delegation settings. All subagent profiles can run shell commands with the Worker's permissions. Explore and Plan follow read-only instructions. Native web tools require explicit delegation. These settings do not sandbox the shell or block network traffic. Use a dedicated account or container for untrusted workloads. See [session subagents](specs/features/subagents.md).
 
+## Optional event sources
+
+Install the reviewed database routines from the plugin bundle with a provisioning role. Grant the Server role schema usage and execution of the declared routine. Keep the component and its TOML manifest on the Server. Set `MEEPO_EVENT_CONFIG` to the private manifest path and provide each source secret through its named environment variable. Restart the Server and check **Settings → Extensions** before enabling upstream delivery. Start with a test Space and a destination that cannot publish externally. See [Event sources](specs/features/event-sources.md) for the manifest, endpoint and delivery contract.
+
 ## Optional tools
 
-Workers can read public pages by default with `fetch_url`. Set `fetch = false` under `[web]` to turn it off. Direct fetching ignores ambient proxy variables. Set `MEEPO_FETCH_PROXY` only for a trusted egress gateway enforcing public destinations. The experimental top-level Worker setting `toolDiscovery = true` defers extension declarations until requested.
+Workers can read public pages by default with `fetch_url`. Set `fetch = false` under `[web]` to turn it off. Direct fetching ignores ambient proxy variables. Set `MEEPO_FETCH_PROXY` only for a trusted egress gateway enforcing public destinations. To keep selected extension schemas out of the initial tool list, set `deferred = ["lookup"]` on the MCP or WebAssembly installation, using original export names. The Worker provides `tool_search` and `tool_call` automatically when a deferred tool is available.
 
 To offer a shared tool, start the server with `MEEPO_EXTENSIONS_CONFIG` pointing to a private TOML file. Installations are optional. Replace the example Space id and supply the authorization header in the server environment.
 

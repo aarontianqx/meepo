@@ -145,7 +145,7 @@ _Rationale: appending to the conversation tail keeps the cached prefix intact an
 
 The server declares the tools a run may call in its dispatch (name, description, parameter schema); the worker exposes them next to the local tools and forwards each call as `tool.call` with the run's id and an idempotency key, so the server enforces lease validity and space ownership and a retried write returns its first result. A duplicate name rejects the dispatch as invalid before any tool runs.
 
-- **Memory tools** (`memory_list`, `memory_search`, `memory_read`, `memory_write`, `memory_delete`): Available identically in both sessions and tickets.
+- **Memory tools** (`memory_list`, `memory_search`, `memory_read`, `memory_write`, `memory_edit`, `memory_delete`): Available identically in both sessions and tickets.
 - **Orchestration tools**. Only Sessions can use `schedule_followup`, `create_background_task` and `schedule_list`, `schedule_update`, `schedule_pause`, `schedule_resume` or `schedule_delete`. The local `finish_silently` tool is available only during a conditional check. See [Triggers and Scheduling](../features/triggers-and-scheduling.md).
 - **IM tools**: `im_send` (sessions and tickets) posts a message on the agent's own initiative and `ask_user_question` (sessions only) asks the people in the conversation a structured question; both are performed by the server so channel credentials never reach a worker (see [Interactive Session](../features/interactive-session.md)).
 
@@ -183,7 +183,10 @@ Worker installations default to `required = false`. Omit failed optional install
 
 Each Run snapshots its declarations before the model sees them. Warm sessions refresh tools on the next Run while retaining the thinking default. A bad initial configuration prevents startup. Rejected updates keep healthy grants. Revocation takes precedence over generation retention. Holding the original binding prevents a later call in the same run from silently switching implementations. This pins a discovered contract, not the behavior of an independently updated remote service. Cold starts read a fresh skill index.
 
-By default the model receives every allowed declaration. With `toolDiscovery = true`, the initial catalog contains native tools and `tool_search({query})` when there are extensions. An exact authorized name takes priority over substring matches. A name in the initial catalog returns `{enabled:[],alreadyAvailable:[name]}` without consuming an extension slot. Otherwise `{enabled:[...]}` lists the exact extension or, absent an exact match, case-insensitive substring matches on authorized names and descriptions. At most five matches per search, 16 total and 24,000 combined name, description and schema bytes may be enabled. Larger searches require a narrower query. New tools become callable on the next model step in sorted order. An earlier step cannot invoke a hidden tool by guessing the name.
+By default the model receives every allowed declaration. Each installation may list original export names in `deferred`. A Session may also receive [event source tools](../features/event-sources.md) on demand. If any authorized tools are deferred, the Worker declares a fixed pair for the Run. This keeps provider declarations stable across model steps.
+
+- `tool_search({query,offset?})` returns `{tools:[{name,description,parameters}],nextOffset}` in name order. An exact name wins. Otherwise match any whitespace-separated term in names or descriptions, ignoring case. An empty query browses the catalog. The zero-based offset defaults to 0. Return up to five entries and 24,000 serialized entry bytes, with a null continuation at the end.
+- `tool_call({name,arguments})` takes an exact deferred name and an object. The original tool owns validation, cancellation, exclusivity, identity, accounting and result limits. It can be invoked directly when the caller knows its schema. The pair cannot invoke itself or reach outside the authorized snapshot. A search grants no permissions. Children inherit only their permitted tools, before parent presentation preferences apply.
 
 ### Credential-aware commands
 

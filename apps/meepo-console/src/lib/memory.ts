@@ -5,7 +5,7 @@ import type { MemoryMetadata } from '../api/contract.generated';
 /** Route item that opens the creation form; cannot clash with a valid path segment. */
 export const NEW_ENTRY = '_new';
 
-export const MEMORY_CONTENT_MAX_BYTES = 65_536;
+export const MEMORY_CONTENT_MAX_BYTES = 1_048_576;
 export const MEMORY_DESCRIPTION_MAX = 200;
 export const MEMORY_KEYWORDS_MAX = 10;
 export const MEMORY_KEYWORD_MAX_CHARS = 32;

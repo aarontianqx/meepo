@@ -188,6 +188,21 @@ These optional cases require an installed verification service and matching CLI.
 | AC-7 | IM   | Reply to a merged forward with at least six distinct files. Ask for a value from the final file. Request another file from a different thread with the outer message ID.                                             | The first task lists registered references and downloads only the requested file. The second has no native access and can use an independently authorized platform tool. Replies stay in their original destinations. |
 | AC-8 | IM   | Rotate the Channel secret between two firings of a recurring task. Then replace the app and repeat with a resource shared only with the first app.                                                                   | Secret rotation preserves identity. A new execution uses the replacement bot and reports missing access without reusing personal credentials or changing the destination.                                             |
 
+### 3.9 Event sources (owner [Event sources](../features/event-sources.md))
+
+| ID   | Mode | Steps                                                                                                                                                                       | Pass criterion                                                                                                                                    |
+| ---- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| EV-1 | API  | Pause a source. Send three distinct events with one merge key and replay the first. Resume with a real Worker and a model that must retrieve its batch and record outcomes. | No dispatch while paused. One Run accounts for three unique deliveries. All three receive verified completion receipts.                           |
+| EV-2 | IM   | Allow references. Quote a message with a unique incident ID as a nonmember. Ask for the title without repeating the ID.                                                     | The real reply contains the expected title. The Run uses deferred lookup, and its result excludes raw evidence and private notes.                 |
+| EV-3 | IM   | Defer an authorized Server search export. Ask for a current search with a cited result.                                                                                     | The model invokes the deferred export and a single successful upstream receipt corresponds to the call ID. The reply reaches the intended thread. |
+
+### 3.10 Window continuity (owner [Interactive session](../features/interactive-session.md))
+
+| ID    | Mode | Steps                                                                                                                                                                                                | Pass criterion                                                                                                                  |
+| ----- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| WIN-1 | IM   | Name an internal Window, close its Session and ask a group thread to delegate a calculation there and request a report. Then publish a marker from the replacement Session to the thread via a link. | A fresh Session receives the request once. The thread shows the attributed result. The marker appears once without another Run. |
+| WIN-2 | IM   | Create a personal Window follow-up in a DM, transfer it to the team with an explicit report destination, then cancel it.                                                                             | The rule targets a fresh internal Window. No personal grant remains. A repeated transfer conflicts. Cancellation succeeds.      |
+
 ## 4. Executing a Run
 
 1. Deploy the change under test to the environment in [§2](#2-run-modes-and-environment) and start both workers fresh.
@@ -200,6 +215,8 @@ These optional cases require an installed verification service and matching CLI.
 
 | Change touches                                                             | Run                                       |
 | -------------------------------------------------------------------------- | ----------------------------------------- |
+| Window routing, inter-Session mail, schedule delegation                    | 3.10                                      |
+| Event sources, deferred tools, completion checks                           | 3.9                                       |
 | Managed CLI, personal sessions, grant revocation or token refresh          | AC-1, AC-2, AC-3                          |
 | Session visibility, membership, task authority, private publication        | IM-7, IM-24, IM-25                        |
 | Runner lifecycle, journal, history rehydration, compaction, model factory  | 3.1, TP-1, TP-2                           |

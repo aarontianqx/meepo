@@ -14,6 +14,8 @@ pub struct PrepareParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PrepareResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<ChatWindow>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

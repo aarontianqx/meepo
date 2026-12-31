@@ -94,7 +94,7 @@ export type SessionFlavor = 'private' | 'group' | 'thread' | 'console';
 
 /** Classifies a session by its window addressing. */
 export function sessionFlavor(session: Session): SessionFlavor {
-  if (session.chatId.startsWith('console:')) return 'console';
+  if (!session.channelId) return 'console';
   if (session.kind === 'thread') return 'thread';
   return session.threadId === '_group' ? 'group' : 'private';
 }

@@ -102,6 +102,8 @@ pub fn reserved(name: &str) -> bool {
                 | "memory_write"
                 | "memory_delete"
                 | "tool_search"
+                | "tool_call"
+                | "memory_edit"
         )
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -113,6 +115,7 @@ pub struct ExtensionBinding {
     pub export_name: String,
     pub generation: String,
     pub contract_digest: String,
+    pub deferred: bool,
 }
 
 /// Whether a tool changes state; writes are made idempotent by the server.

@@ -175,7 +175,9 @@ pub(super) async fn finish(
         .await?
     {
         let id = &candidate?;
-        if !crate::retrieval::mergeable(db, &run.id, id).await? {
+        if !crate::retrieval::mergeable(db, &run.id, id).await?
+            && !crate::windows::steer(db, &run.id, id).await?
+        {
             *more_queued = true;
             break;
         }
@@ -269,7 +271,8 @@ pub(super) async fn take(
         return Err(DomainError::Validation("Invalid batch".into()).into());
     }
     let stmt = db.statement(
-        "SELECT prompt FROM runs WHERE merged_into_run_id=$1 AND input_batch=$2 ORDER BY ordinal",
+        "SELECT prompt FROM (SELECT prompt, ordinal FROM runs WHERE merged_into_run_id=$1 AND input_batch=$2
+         UNION ALL SELECT prompt, 0 FROM event_corrections WHERE run_id=$1 AND batch_id=$2) inputs ORDER BY ordinal",
     );
     let mut result = stmt
         .map(params![run.id, request.batch_id], |r| r.get(0))
@@ -285,6 +288,12 @@ pub(super) async fn take(
             params![next.id, request.batch_id, text],
         )
         .await?;
+        result.push(text);
+    }
+    if result.is_empty()
+        && request.finishing
+        && let Some(text) = crate::events::correction(db, &run, &request.batch_id, now).await?
+    {
         result.push(text);
     }
     Ok(result)
@@ -309,7 +318,10 @@ async fn mergeable_prefix(
     let mut left = MESSAGE_TEXT_BYTES;
     for candidate in ids {
         let id = candidate?;
-        if !crate::retrieval::mergeable(db, &run.id, &id).await? {
+        if !crate::retrieval::mergeable(db, &run.id, &id).await?
+            && !crate::windows::steer(db, &run.id, &id).await?
+            && !crate::events::steer(db, &run.id, &id).await?
+        {
             break;
         }
         let next = load_run(db, &id).await?;

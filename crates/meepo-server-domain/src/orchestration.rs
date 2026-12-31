@@ -40,6 +40,8 @@ impl Orchestration {
 
 #[derive(Debug, Clone, Copy)]
 enum Op {
+    Send,
+    Windows,
     Followup,
     Background,
     List,
@@ -48,7 +50,9 @@ enum Op {
     Resume,
     Delete,
 }
-const OPS: [Op; 7] = [
+const OPS: [Op; 9] = [
+    Op::Send,
+    Op::Windows,
     Op::Followup,
     Op::Background,
     Op::List,
@@ -101,6 +105,11 @@ struct Args {
     objective: Option<String>,
     context_summary: Option<String>,
     required_tags: Option<Vec<String>>,
+    target: Option<String>,
+    message: Option<String>,
+    delivery: Option<crate::windows::Delivery>,
+    scope: Option<String>,
+    query: Option<String>,
     schedule_id: Option<String>,
     notification: Option<Notification>,
     busy_policy: Option<BusyPolicy>,
@@ -197,11 +206,34 @@ impl Op {
             Self::Followup | Self::Update => schedule_fields(false),
             _ => json!({}),
         };
-        if !matches!(self, Self::Background | Self::Followup | Self::List) {
+        if !matches!(
+            self,
+            Self::Background | Self::Followup | Self::List | Self::Send | Self::Windows
+        ) {
             props["scheduleId"] = text.clone();
         }
+        if matches!(self, Self::List) {
+            props["scope"] = json!({"enum":["current","mine","team"]});
+        }
         let (name, description, required) = match self {
+            Self::Send => {
+                props = json!({"target":text,"message":text,"delivery":{"enum":["steer","wait","if_idle"]}});
+                (
+                    "session_send",
+                    "Ask another agent in this Space to act or report back. Use window_list to find a stable win_ address or an exact ses_ for replies. Its normal answer stays in its own conversation and may be public. Share only necessary information. Delivery is not completion. Default steer queues if incompatible. Avoid acknowledgements and thank-you loops.",
+                    vec!["target", "message"],
+                )
+            }
+            Self::Windows => {
+                props = json!({"query":{"type":"string"}});
+                (
+                    "window_list",
+                    "Find stable destinations for session_send or im_send by name or ID. Linked windows first. Does not read their history.",
+                    vec![],
+                )
+            }
             Self::Followup => {
+                props["scope"] = json!({"enum":["session","window"],"description":"session (default) ends on close. window survives resets, use a self-contained instruction."});
                 props["instruction"] = text;
                 (
                     "schedule_followup",
@@ -221,7 +253,7 @@ impl Op {
             }
             Self::List => (
                 "schedule_list",
-                "List active and paused rules owned by this conversation, including scheduled background tasks. List on request or to resolve a missing ID. If given a schedule ID, use the requested operation directly.",
+                "List active and paused rules for this conversation (current), your delegated work across windows (mine), or team work (team, managers only). List on request or to resolve a missing ID. If given a schedule ID, use the requested operation directly.",
                 vec![],
             ),
             Self::Pause => (
@@ -254,7 +286,7 @@ impl Op {
             name: name.into(),
             description: description.into(),
             parameters: json!({"type":"object","properties":props,"additionalProperties":false,"required":required}),
-            effect: if matches!(self, Self::List) {
+            effect: if matches!(self, Self::List | Self::Windows) {
                 ToolEffect::Read
             } else {
                 ToolEffect::Write
@@ -293,15 +325,35 @@ impl ServerTool for OrchestrationTool {
             .map_err(|e| DomainError::Validation(format!("arguments: {e}")))?;
         let missing = |key: &str| DomainError::Validation(format!("Missing {key}"));
         let action = match self.op {
+            Op::Windows => return o.store.destinations(ctx, a.query.unwrap_or_default()).await,
+            Op::Send => {
+                let letter = crate::windows::Letter {
+                    target: a.target.ok_or_else(|| missing("target"))?,
+                    message: a.message.ok_or_else(|| missing("message"))?,
+                    delivery: a.delivery.unwrap_or_default(),
+                };
+                return o.store.send_letter(ctx, letter, o.clock.now_ms()).await;
+            }
+            Op::List if !matches!(a.scope.as_deref(), None | Some("current" | "mine" | "team")) => {
+                return Err(DomainError::Validation("Invalid schedule scope".into()));
+            }
             Op::List => {
                 return Ok(Value::Array(
-                    o.schedules
-                        .session_schedules(session_id)
+                    o.store
+                        .managed_schedules(&ctx.run_id, a.scope.as_deref().unwrap_or("current"))
                         .await?
-                        .iter()
-                        .map(|i| local.view(i))
+                        .into_iter()
+                        .map(crate::scheduler::item)
+                        .map(|i| local.view(&i))
                         .collect(),
                 ));
+            }
+            Op::Followup if a.scope.as_deref() == Some("window") => ScheduleAction::ResumeWindow {
+                window_id: o.store.session_item(session_id).await?.window_id,
+                prompt: a.instruction.take().ok_or_else(|| missing("instruction"))?,
+            },
+            Op::Followup if a.scope.as_deref().is_some_and(|v| v != "session") => {
+                return Err(DomainError::Validation("Invalid follow-up scope".into()));
             }
             Op::Followup => ScheduleAction::ResumeSession {
                 session_id: session_id.into(),
@@ -356,10 +408,17 @@ impl ServerTool for OrchestrationTool {
                     .schedule_id
                     .as_deref()
                     .ok_or_else(|| missing("scheduleId"))?;
-                let s = o.schedules.owned(session_id, id).await?;
+                let mut s = o
+                    .store
+                    .managed_schedules(&ctx.run_id, "manageable")
+                    .await?
+                    .into_iter()
+                    .find(|s| s.id == id)
+                    .ok_or_else(|| DomainError::NotFound("Schedule unavailable".into()))?;
                 let change = match op {
                     Op::Delete => {
-                        o.schedules.cancel(id).await?;
+                        s.status = meepo_core::ScheduleStatus::Deleted;
+                        o.store.revise_schedule(s, None).await?;
                         return Ok(json!({"deleted":true}));
                     }
                     Op::Resume => ScheduleChange::Resume,
@@ -454,6 +513,7 @@ impl Local<'_> {
         let schedule = &item.schedule;
         let local = |ms: Option<i64>| ms.map(|ms| format_time(ms, self.timezone));
         let mut view = json!({
+            "team":schedule.team,
             "scheduleId": schedule.id,
             "status": schedule.status,
             "busyPolicy": schedule.policy.busy(&schedule.timing),
@@ -478,7 +538,14 @@ impl Local<'_> {
         });
         if let Some(fields) = view.as_object_mut() {
             match &schedule.action {
+                ScheduleAction::ResumeWindow { prompt, window_id } => {
+                    fields.insert("action".into(), json!("followup"));
+                    fields.insert("scope".into(), json!("window"));
+                    fields.insert("windowId".into(), json!(window_id));
+                    fields.insert("instruction".into(), json!(prompt));
+                }
                 ScheduleAction::ResumeSession { prompt, .. } => {
+                    fields.insert("scope".into(), json!("session"));
                     fields.insert("action".to_owned(), json!("followup"));
                     fields.insert("instruction".to_owned(), json!(prompt));
                 }

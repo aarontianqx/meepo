@@ -8,6 +8,9 @@ pub struct TestDb {
     schema: String,
 }
 impl TestDb {
+    pub async fn bind(&self, space: &str, id: &str) {
+        sqlx::query(r#"INSERT INTO channels(id,kind,name,app_id,app_secret,space_id,allowed_open_ids,bound_chat_ids,updated_at) VALUES($1,'feishu','Test','app',''::bytea,$2,'[]','["oc_1","chat"]',0)"#).bind(id).bind(space).execute(&self.pool).await.unwrap();
+    }
     pub async fn new() -> Self {
         let base = std::env::var("MEEPO_TEST_DATABASE_URL")
             .expect("set MEEPO_TEST_DATABASE_URL to a disposable meepo_test database");

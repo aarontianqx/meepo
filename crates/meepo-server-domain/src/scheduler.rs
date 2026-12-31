@@ -78,35 +78,12 @@ impl ScheduleService {
             .collect())
     }
 
-    /// Active and paused rules managed by a session.
-    pub async fn session_schedules(
-        &self,
-        session_id: &str,
-    ) -> Result<Vec<ScheduleItem>, DomainError> {
-        Ok(self
-            .store
-            .session_schedules(session_id)
-            .await?
-            .into_iter()
-            .map(item)
-            .collect())
-    }
-
     pub async fn get(&self, schedule_id: &str) -> Result<Schedule, DomainError> {
         self.store.get_schedule(schedule_id).await
     }
 
     pub async fn cancel(&self, schedule_id: &str) -> Result<Schedule, DomainError> {
         self.store.cancel_schedule(schedule_id).await
-    }
-
-    pub async fn owned(&self, session_id: &str, id: &str) -> Result<Schedule, DomainError> {
-        self.store
-            .session_schedules(session_id)
-            .await?
-            .into_iter()
-            .find(|s| s.id == id)
-            .ok_or_else(|| DomainError::NotFound("Schedule not found in this session".into()))
     }
 
     pub async fn change(
@@ -149,7 +126,8 @@ impl ScheduleService {
                     let previous = s.action.clone();
                     match &mut s.action {
                         ScheduleAction::CreateTicket { objective, .. } => *objective = text,
-                        ScheduleAction::ResumeSession { prompt, .. } => *prompt = text,
+                        ScheduleAction::ResumeWindow { prompt, .. }
+                        | ScheduleAction::ResumeSession { prompt, .. } => *prompt = text,
                     }
                     s.action = normalize_action(s.action)?;
                     if s.action != previous {

@@ -21,7 +21,7 @@ const RETRY_REJECTED: Duration = Duration::from_secs(30);
 pub fn settings_of(file: &WorkerFile, thinking_pin: Option<ReasoningEffort>) -> Settings {
     Settings {
         mcp: file.mcp.clone(),
-        tool_discovery: file.tool_discovery,
+
         plugins: file.plugins.clone(),
         disable_fetch: file.web.fetch == Some(false),
         thinking_level: thinking_pin.or(file.model_defaults.thinking_level),

@@ -3,13 +3,14 @@
 import type { SessionItem } from '../../api/contract.generated';
 import { useRef, useEffect, useLayoutEffect, useState } from 'react';
 
-import { useSessions } from './useSessions';
+import { useSessions, usePins } from './useSessions';
 import { QueryNotice } from '../../ui/QueryNotice';
+import { useAction } from '../../ui/useAction';
 import { Button } from '../../ui/Button';
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
-import { useQuery } from '../../api/query';
-import { useSpace } from '../../app/context';
+import { invalidate, useQuery } from '../../api/query';
+import { useSpace, useMe } from '../../app/context';
 import { spaceHref, type SectionProps } from '../../app/router';
 import { oneLine } from '../../lib/format';
 import { sessionName, sessionWhere } from '../../lib/session';
@@ -24,6 +25,17 @@ type Scope = 'open' | 'closed';
 
 export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
   const space = useSpace();
+  const { run, pending } = useAction();
+  const create = async () => {
+    const s = await run(() => api.openSession(space.id));
+    if (s) {
+      invalidate(keys.windows(space.id));
+      invalidate(keys.sessions(space.id));
+      window.location.href = spaceHref(space.id, 'conversations', s.id);
+    }
+  };
+  const pins = usePins(useMe().userId, space.id);
+  const pinned = item !== undefined && pins.ids.includes(item);
   const detail = useQuery(item ? keys.session(item) : null, () => api.getSession(item ?? ''), {
     interval: 30000,
   });
@@ -51,7 +63,8 @@ export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
   });
   const sessions = page.first;
   const counts = sessions.data ?? { open: 0, closed: 0 };
-  const visible = page.rows;
+  const pinIds = scope === 'open' && flavor === 'all' && !needle ? pins.ids : [];
+  const visible = page.rows.filter((row) => !pinIds.includes(row.id));
   // Keep the first visible conversation at its viewport offset when live rows
   // move above it. Remember a second anchor in case the first one closes.
   const anchor = useRef<{ row: Element; top: number }[]>([]);
@@ -79,6 +92,11 @@ export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
   return (
     <div className='view'>
       <PageHeader
+        actions={
+          <Button variant='primary' icon='plus' loading={pending} onClick={() => void create()}>
+            New internal window
+          </Button>
+        }
         title='Conversations'
         subtitle='Chats where teammates work with the agent. Read along live, or leave a note.'
       />
@@ -134,13 +152,23 @@ export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
               }}
             >
               {sessions.data && <QueryNotice query={sessions} label='Conversations' />}
+              {sessions.data &&
+                pinIds.map((id) => (
+                  <PinnedRow
+                    key={id}
+                    id={id}
+                    spaceId={space.id}
+                    selected={id === item}
+                    loaded={page.rows.find((row) => row.id === id)}
+                  />
+                ))}
               {sessions.error && !sessions.data ? (
                 <div style={{ padding: 14 }}>
                   <ErrorState message={sessions.error} onRetry={() => void sessions.refresh()} />
                 </div>
               ) : !sessions.data ? (
                 <ListSkeleton />
-              ) : visible.length === 0 ? (
+              ) : page.rows.length === 0 ? (
                 <EmptyState
                   icon='message'
                   title={
@@ -176,7 +204,13 @@ export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
             selected ? (
               <>
                 <QueryNotice query={detail} label='Conversation' />
-                <ConversationDetail key={selected.id} session={selected} />
+                <ConversationDetail
+                  key={selected.id}
+                  session={selected}
+                  pinned={pinned}
+                  pinsFull={pins.full}
+                  onPin={() => pins.toggle(selected.id)}
+                />
               </>
             ) : detail.error ? (
               <QueryNotice query={detail} label='Conversation' />
@@ -202,7 +236,28 @@ export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
   );
 }
 
+function PinnedRow({
+  id,
+  spaceId,
+  selected,
+  loaded,
+}: {
+  id: string;
+  spaceId: string;
+  selected: boolean;
+  loaded?: SessionItem;
+}) {
+  const detail = useQuery(loaded ? null : keys.session(id), () => api.getSession(id), {
+    interval: 60000,
+  });
+  const session = loaded ?? detail.data;
+  if (!session || session.spaceId !== spaceId || session.status === 'closed' || detail.error)
+    return null;
+  return <ConversationRow session={session} spaceId={spaceId} selected={selected} pinned />;
+}
+
 function ConversationRow({
+  pinned,
   session,
   spaceId,
   selected,
@@ -210,6 +265,7 @@ function ConversationRow({
   session: SessionItem;
   spaceId: string;
   selected: boolean;
+  pinned?: boolean;
 }): React.JSX.Element {
   const status = sessionStatus(session.status);
   return (
@@ -219,6 +275,7 @@ function ConversationRow({
       aria-current={selected}
     >
       <div className='list-row-top'>
+        {pinned && <Icon name='pin' size={13} />}
         <span className='list-row-title truncate'>{oneLine(sessionName(session), 100)}</span>
         <StatusDot status={status} />
       </div>

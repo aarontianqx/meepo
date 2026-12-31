@@ -96,3 +96,41 @@ async fn the_index_follows_updates_tombstones_and_space_deletion() {
     store.delete_space(&space).await.unwrap();
     assert_eq!(found("findable").await, 0);
 }
+
+#[tokio::test]
+async fn edits_preserve_metadata_and_require_one_exact_match_on_the_expected_revision() {
+    use meepo_server_domain::MemoryService;
+    use std::sync::Arc;
+    let (store, space, _dir) = store_with_space().await;
+    let mut input = write("log/weekly", &format!("{} on-call aaa", "月".repeat(50000)));
+    input.keywords = Some(vec!["team".into()]);
+    input.pinned = Some(true);
+    let actor = input.actor.clone();
+    store.write_memory(&space, input, 0, 1).await.unwrap();
+    let svc = MemoryService::new(Arc::new(store.clone()), Arc::new(meepo_core::SystemClock));
+    assert!(
+        svc.edit(&space, "log/weekly", 1, "aa", "b", actor.clone())
+            .await
+            .is_err()
+    );
+    let edited = svc
+        .edit(&space, "log/weekly", 1, "on-call", "更新", actor.clone())
+        .await
+        .unwrap();
+    assert!(edited.pinned);
+    assert_eq!(edited.keywords, ["team"]);
+    assert!(
+        svc.edit(&space, "log/weekly", 1, "", "old", actor.clone())
+            .await
+            .is_err()
+    );
+    svc.edit(&space, "log/weekly", 2, "", " 结束", actor)
+        .await
+        .unwrap();
+    let latest = store
+        .get_memory(&space, "log/weekly")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(latest.content.ends_with("更新 aaa 结束"));
+}

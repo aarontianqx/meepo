@@ -154,6 +154,7 @@ async fn a_turn_calls_a_server_tool_through_a_real_provider_protocol() {
             "load_skill",
             "ls",
             "memory_delete",
+            "memory_edit",
             "memory_list",
             "memory_read",
             "memory_search",
@@ -173,9 +174,11 @@ async fn a_turn_calls_a_server_tool_through_a_real_provider_protocol() {
             "session_list",
             "session_read",
             "session_search",
+            "session_send",
             "spawn_agent",
             "update_plan",
             "wait_agent",
+            "window_list",
             "write"
         ]
     );

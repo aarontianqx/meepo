@@ -1,5 +1,6 @@
 //! Wires the store, the domain services and the transports into a running server.
 
+mod events;
 mod extensions;
 mod identity;
 pub use identity::doctor as identity_doctor;
@@ -139,6 +140,14 @@ pub async fn start_with_clock(
         extensions::Host::new(config.extensions_config, store.clone(), clock.clone()).await?;
     let mut worker_api = WorkerApi::new(store.clone(), clock.clone(), tools, config.heartbeat_sec);
     worker_api.extensions = Some(host.clone());
+    let event_host = if let Some(path) = std::env::var_os("MEEPO_EVENT_CONFIG") {
+        let e =
+            events::Host::load(std::path::Path::new(&path), store.clone(), clock.clone()).await?;
+        worker_api.events = Some(e.clone());
+        Some(e)
+    } else {
+        None
+    };
     let worker_api = Arc::new(worker_api);
     let mut admins = config.admin_user_ids;
     if config.admin_token.is_some() {
@@ -209,6 +218,9 @@ pub async fn start_with_clock(
     let addr = listener.local_addr()?;
     let mut tasks = spawn_background(state.clone(), shutdown.clone());
     tasks.push(feishu);
+    if let Some(events) = event_host {
+        tasks.push(tokio::spawn(events.watch(store.clone(), shutdown.clone())));
+    }
     let stop_access = shutdown.clone();
     tasks.push(tokio::spawn(async move {
         loop {

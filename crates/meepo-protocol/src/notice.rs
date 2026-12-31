@@ -27,6 +27,7 @@ pub struct TakeInputParams {
     pub run_id: String,
     pub dispatch_epoch: u32,
     pub batch_id: String,
+    pub finishing: bool,
 }
 
 /// Release transient session resources. Run cancellation is separately fenced.

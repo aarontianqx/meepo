@@ -463,6 +463,15 @@ impl ConsoleApi {
             .await
     }
 
+    pub async fn windows(
+        &self,
+        who: &Identity,
+        space: &str,
+        change: Option<(String, i64, crate::windows::WindowChange)>,
+    ) -> Result<(Vec<crate::windows::WindowInfo>, Fallout), DomainError> {
+        self.require_manager(space, who).await?;
+        self.store.windows(space, change, self.clock.now_ms()).await
+    }
     pub async fn list_sessions(
         &self,
         who: &Identity,
@@ -728,6 +737,19 @@ impl ConsoleApi {
                 &who.user_id,
                 crate::Initiator::Console(who.user_id.clone()),
             )
+            .await
+    }
+
+    pub async fn transfer_schedule(
+        &self,
+        who: &Identity,
+        id: &str,
+        body: crate::windows::Handover,
+    ) -> Result<Schedule, DomainError> {
+        let schedule = self.schedules.get(id).await?;
+        self.require_manager(&schedule.space_id, who).await?;
+        self.store
+            .transfer(id, &who.user_id, body, self.clock.now_ms())
             .await
     }
 

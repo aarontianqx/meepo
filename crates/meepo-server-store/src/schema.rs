@@ -12,7 +12,9 @@ pub const DDL: &str = concat!(
     "\n",
     include_str!("../../../db/schema/05_lifecycle.sql"),
     "\n",
-    include_str!("../../../db/schema/06_search.sql")
+    include_str!("../../../db/schema/06_search.sql"),
+    "\n",
+    include_str!("../../../db/schema/07_events.sql")
 );
 pub async fn init(url: &str) -> Result<(), OpenError> {
     let mut conn = PgConnection::connect(url).await?;

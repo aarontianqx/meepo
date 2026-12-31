@@ -46,6 +46,8 @@ pub struct Plugin {
     pub aliases: BTreeMap<String, String>,
     #[serde(default)]
     pub allow_tickets: bool,
+    #[serde(default)]
+    pub deferred: Vec<String>,
     pub timeout_seconds: Option<u64>,
     pub max_concurrency: Option<usize>,
     #[serde(rename = "memoryMiB")]
@@ -83,6 +85,7 @@ pub struct Export {
     pub digest: String,
     pub spaces: Vec<String>,
     pub tickets: bool,
+    pub deferred: bool,
     pub accepts_key: bool,
     pub spec: ToolSpec,
     backend: Backend,
@@ -316,6 +319,12 @@ impl Config {
                 ).into();
                 spec.parameters = json!({"type":"object","properties":{"query":{"type":"string","minLength":1},"limit":{"type":"integer","minimum":1,"maximum":20,"default":5}},"required":["query"],"additionalProperties":false});
             }
+            let deferred = self
+                .plugins
+                .get(id)
+                .map(|p| &p.deferred)
+                .unwrap_or_else(|| &self.mcp[id].deferred)
+                .contains(&item.name);
             let contract = json!([spec.name, spec.description, spec.parameters, 1]);
             result.push(Export {
                 attempt: None,
@@ -326,6 +335,7 @@ impl Config {
                 digest: digest(contract.to_string().as_bytes()),
                 spaces: spaces.clone(),
                 tickets: allow,
+                deferred,
                 accepts_key,
                 spec,
                 backend,
@@ -359,13 +369,34 @@ impl Export {
     pub async fn invoke_measured(
         &self,
         id: &str,
-        mut args: Value,
+        args: Value,
         key: Option<String>,
         cancel: CancellationToken,
         queued_ms: &mut i64,
     ) -> Result<Value, &'static str> {
+        self.execute(id, args, key, cancel, queued_ms, false).await
+    }
+    /// Only the server-owned webhook entry point accepts larger envelopes.
+    pub async fn ingest(&self, args: Value) -> Result<Value, &'static str> {
+        if self.original != "ingest" || !matches!(self.backend, Backend::Wasm(_)) {
+            return Err("invalid_export");
+        }
+        self.execute("", args, None, CancellationToken::new(), &mut 0, true)
+            .await
+    }
+    async fn execute(
+        &self,
+        id: &str,
+        mut args: Value,
+        key: Option<String>,
+        cancel: CancellationToken,
+        queued_ms: &mut i64,
+        ingress: bool,
+    ) -> Result<Value, &'static str> {
         let search = self.spec.name == "web_search";
-        if !args.is_object() || args.to_string().len() > 65536 {
+        if !args.is_object()
+            || args.to_string().len() > if ingress { 1024 * 1024 + 4096 } else { 65536 }
+        {
             return Err("invalid_arguments");
         }
         if search {
@@ -441,7 +472,7 @@ impl Export {
                 }
                 value = json!({"results":value["results"],"truncated":truncated||value["truncated"]==true});
             }
-            if value.to_string().len() > 64000 {
+            if value.to_string().len() > if ingress { 2 * 1024 * 1024 } else { 64000 } {
                 return Err("oversize");
             }
             Ok(value)

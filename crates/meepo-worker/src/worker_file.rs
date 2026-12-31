@@ -35,8 +35,7 @@ pub struct WorkerFile {
     pub model_defaults: ModelDefaults,
     #[serde(default)]
     pub mcp: McpConfig,
-    #[serde(default)]
-    pub tool_discovery: bool,
+
     #[serde(default)]
     pub plugins: meepo_extensions::Plugins,
 }

@@ -300,7 +300,7 @@ impl Access {
                 connection,
                 exec,
             } => {
-                if exec && (a.admin || !check(&provider)?.allow_exec) {
+                if exec && !check(&provider)?.allow_exec {
                     return Err(denied());
                 }
                 check(&provider)?;

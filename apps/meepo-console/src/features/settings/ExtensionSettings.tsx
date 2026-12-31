@@ -1,14 +1,15 @@
 import { QueryNotice } from '../../ui/QueryNotice';
 import { useState } from 'react';
-import type { BindingView, ExtensionOption } from '../../api/contract.generated';
+import type { EventSource, BindingView, ExtensionOption } from '../../api/contract.generated';
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { invalidate, useQuery } from '../../api/query';
+import { spaceHref } from '../../app/router';
 import { useMe, useSpace } from '../../app/context';
 import { Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
 import { Field, Input, Select, Checkbox } from '../../ui/Form';
-import { EmptyState, ErrorState, ListSkeleton } from '../../ui/Misc';
+import { EmptyState, ErrorState, ListSkeleton, Time } from '../../ui/Misc';
 import { useAction } from '../../ui/useAction';
 
 export function ExtensionSettings(): React.JSX.Element {
@@ -27,6 +28,7 @@ export function ExtensionSettings(): React.JSX.Element {
   return (
     <>
       {query.data && <QueryNotice query={query} label='Extensions' />}
+      <Sources owner={owner} />
       {members.data && <QueryNotice query={members} label='Members' />}
       {degraded ? (
         <div role='alert' className='card card-pad'>
@@ -205,6 +207,100 @@ function ToolCard({
           {dirty ? <Button onClick={() => change(saved)}>Reset</Button> : null}
         </div>
       ) : null}
+    </form>
+  );
+}
+
+function Sources({ owner }: { owner: boolean }) {
+  const { id } = useSpace();
+  const q = useQuery(keys.eventSources(id), () => api.eventSources(id), { interval: 15000 });
+  if (q.error) return <ErrorState message={q.error} onRetry={() => void q.refresh()} />;
+  return (
+    <>
+      {q.data?.map((source) => (
+        <SourceCard key={id + source.id + source.revision} source={source} owner={owner} />
+      ))}
+    </>
+  );
+}
+function SourceCard({ source, owner }: { source: EventSource; owner: boolean }) {
+  const { id } = useSpace();
+  const { run, pending } = useAction();
+  const [mode, setMode] = useState(source.mode);
+  const [audience, setAudience] = useState(source.audience);
+  const save = async () => {
+    const ok = await run(
+      () => api.updateSource(id, { id: source.id, revision: source.revision, mode, audience }),
+      { success: 'Event source updated' }
+    );
+    if (ok) invalidate(keys.eventSources(id));
+  };
+  return (
+    <form
+      className='card card-pad stack'
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <div className='row'>
+        <strong>{source.id}</strong>
+        <Badge>{source.mode}</Badge>
+      </div>
+      <div className='muted'>
+        Event source · {source.pending} pending · {source.incomplete} incomplete
+      </div>
+      {source.recent.length > 0 && (
+        <details>
+          <summary>Recent deliveries</summary>
+          {source.recent.map((entry, index) => (
+            <div className='row' key={index}>
+              <Badge>{entry.status}</Badge>
+              {entry.sessionId ? (
+                <a className='truncate' href={spaceHref(id, 'conversations', entry.sessionId)}>
+                  {entry.route}
+                </a>
+              ) : (
+                <span className='truncate'>{entry.route}</span>
+              )}
+              <span className='spacer' />
+              <Time at={entry.createdAt} />
+            </div>
+          ))}
+        </details>
+      )}
+      <Field label='Delivery'>
+        <Select disabled={!owner || pending} value={mode} onChange={(e) => setMode(e.target.value)}>
+          <option value='active'>Active</option>
+          <option value='paused'>Pause delivery, keep receiving</option>
+          <option value='disabled'>Disable source</option>
+        </Select>
+      </Field>
+      <Field label='Tool access outside assigned work'>
+        <Select
+          disabled={!owner || pending}
+          value={audience}
+          onChange={(e) => setAudience(e.target.value)}
+        >
+          <option value='members'>Space members only</option>
+          <option value='references'>Also allow individual references</option>
+          <option value='all'>All participants</option>
+        </Select>
+      </Field>
+      <p className='muted'>
+        Closing a conversation keeps the source active. New events can open a fresh conversation.
+        Pause delivery to prevent new work.
+      </p>
+      {owner && (
+        <div>
+          <Button
+            disabled={pending || (mode === source.mode && audience === source.audience)}
+            type='submit'
+          >
+            Save source
+          </Button>
+        </div>
+      )}
     </form>
   );
 }

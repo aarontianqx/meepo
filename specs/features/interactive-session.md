@@ -4,7 +4,7 @@
 
 ## 1. Windows and Session Kinds
 
-An IM **window** is addressed as `windowId = {channelId}:{chatId}:{subId}`. At most one non-`closed` `Session` exists per window (`unique (spaceId, channelId, chatId, threadId) WHERE status != 'closed'`), persisted server-side across restarts:
+Use the stable [Window](../architecture/domain-model.md#window) ID for a conversation across resets and the Session ID for one particular context. Each IM address includes a sub-address that distinguishes streams in the same chat.
 
 - **Private chat (`p2p`)**: `subId = senderOpenId`, `kind = 'main'`. One long-lived main session per user under that channel; replies always stay in the direct chat stream (no threads). Supports `/new` to reset and auto-compacts when long.
 - **Group main stream (`group`, `subId = '_group'`)**: `kind = 'main'`. Long-lived conversation in the group's main timeline. Answering a **reply** message in the main stream that `@mentions` the bot continues this `main` session directly without spawning a thread. Supports `@bot /new`.
@@ -19,6 +19,14 @@ An IM **window** is addressed as `windowId = {channelId}:{chatId}:{subId}`. At m
   - Once a thread has an engaged session, subsequent replies in that thread route to it **without** requiring `@bot` (unless they explicitly `@mention` only other users/bots). `/new` is rejected inside threads (`话题内不支持 /new（话题过长时会自动压缩）。`); threads rely on automatic context compaction instead.
 
 _Note on `kind = 'main'`_: `main` denotes a window's lifecycle and migration behavior (private or group main stream), not a single space-wide orchestration inbox.
+
+### Communication between Sessions
+
+- `window_list` finds live destinations within the Space by ID or a substring of the title or description. Return at most 30 with a `more` flag. Show the current Window first, then linked Windows. Narrow a broad query by name. Results contain routing metadata and the open Session ID, never transcripts.
+- `session_send` accepts a target, message and optional delivery. A Window target opens a fresh Session if necessary. An exact Session target must still be open. Reject self-delivery, inaccessible addresses and isolated publication. Participants may contact groups and internal Windows. A private destination requires the caller's own matching identity. A recipient can respond to the exact sending Session without gaining private directory access.
+- Attribute the mail to its sending Session and Window as a system note. The recipient answers in its own context. For an IM target, label the resulting reply as work requested by another conversation. A report back is optional and uses the same tool. Never automatically relay a final answer. To publish text or a file directly, use `im_send` with an authorized IM Window ID as `targetChatId`. This produces no recipient Turn.
+- Default `steer` may join compatible mail with the same principal. Otherwise queue it. `wait` queues separately and `if_idle` skips busy destinations. Persist the decision and any recipient Run atomically by sender Run and call ID. A retry replays that decision. A queued receipt acknowledges acceptance only.
+- For mail-triggered work, three accepted identical messages on the same directed Window pair in five minutes suppress the next identical send with `loop_paused`. Different work can continue. A manager can reset the destination's counting interval. There is no lifetime hop or message quota.
 
 ## 2. Inbound Decision Chain
 

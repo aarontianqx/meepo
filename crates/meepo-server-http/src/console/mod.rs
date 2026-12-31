@@ -3,6 +3,7 @@
 
 mod admin;
 mod contract;
+mod events;
 mod memory;
 mod people;
 mod response;
@@ -31,6 +32,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .route("/api/me", get(me))
         .merge(spaces::routes())
+        .merge(events::routes())
         .merge(people::routes())
         .merge(crate::access::admin())
         .merge(sessions::routes())
@@ -43,6 +45,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .merge(tickets::ingress())
+        .merge(events::ingress())
         .merge(api)
         .merge(stream::routes())
         .with_state(state)

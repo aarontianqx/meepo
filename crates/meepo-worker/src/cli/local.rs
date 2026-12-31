@@ -9,11 +9,20 @@ const PAGE: usize = 16 * 1024;
 
 pub fn scan(root: &Path, q: &Local, cancel: CancellationToken) -> Result<Value, String> {
     let mut path = root.to_owned();
+    let archives = root.with_extension("history");
+    let directory = archives.symlink_metadata().is_ok_and(|m| m.is_dir());
+    if let Some(id) = &q.segment {
+        if !directory {
+            return Err("Archive unavailable".into());
+        }
+        let id = uuid::Uuid::parse_str(id).map_err(|_| "Expected segment UUID")?;
+        path = archives.join(format!("{id}.jsonl"));
+    }
     if let Some(id) = &q.agent {
         let id = uuid::Uuid::parse_str(id).map_err(|_| "Expected agent UUID")?;
         path = root.with_extension("agents").join(format!("{id}.jsonl"));
     }
-    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+    if !(path.symlink_metadata().is_ok_and(|m| m.is_file()) || q.list && directory) {
         return Err(
             "Local execution unavailable. Check recorded messages or report missing evidence."
                 .into(),
@@ -35,14 +44,36 @@ pub fn scan(root: &Path, q: &Local, cancel: CancellationToken) -> Result<Value, 
             })
             .collect();
         agents.sort();
+        let mut segments = Vec::new();
+        if directory {
+            for entry in std::fs::read_dir(&archives).map_err(|_| "Archive unavailable")? {
+                let p = entry.map_err(|_| "Archive unavailable")?.path();
+                if p.extension().is_some_and(|e| e == "jsonl")
+                    && p.symlink_metadata().is_ok_and(|m| m.is_file())
+                    && let Some(id) = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                {
+                    segments.push(id.to_string())
+                }
+            }
+            segments.sort();
+        }
         let start = q.from - 1;
-        let end = start.saturating_add(q.limit).min(agents.len());
-        let next = (end < agents.len()).then_some(end + 1);
-        let page = agents
-            .get(start..end)
-            .ok_or("Invalid agent list position")?;
+        let count = agents.len().max(segments.len());
+        if start > count {
+            return Err("Invalid list position".into());
+        }
+        let end = start.saturating_add(q.limit).min(count);
+        let next = (end < count).then_some(end + 1);
+        let bytes = path
+            .symlink_metadata()
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len());
         return Ok(
-            json!({"coverage":"local","agents":page,"nextFrom":next,"bytes":path.metadata().map_err(|_|"Journal unavailable")?.len()}),
+            json!({"coverage":"local","agents":&agents[start.min(agents.len())..end.min(agents.len())],"segments":&segments[start.min(segments.len())..end.min(segments.len())],"nextFrom":next,"bytes":bytes}),
         );
     }
     let mut calls = HashMap::new();
@@ -99,7 +130,9 @@ pub fn scan(root: &Path, q: &Local, cancel: CancellationToken) -> Result<Value, 
     if q.offset > 0 && (last < q.from || records.first().is_none_or(|r| r["entry"] != q.from)) {
         return Err("Unknown entry for offset".into());
     }
-    Ok(json!({"coverage":"local","items":records,"nextFrom":next,"scannedThrough":last}))
+    Ok(
+        json!({"coverage":"local","segment":q.segment,"items":records,"nextFrom":next,"scannedThrough":last}),
+    )
 }
 
 // Keep visible messages and call/result pairs. Internal replay state, reasoning

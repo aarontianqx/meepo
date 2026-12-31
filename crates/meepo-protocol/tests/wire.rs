@@ -167,11 +167,12 @@ mod golden {
     fn input_request() {
         assert_wire(
             &TakeInputParams {
+                finishing: false,
                 run_id: "r".into(),
                 dispatch_epoch: 2,
                 batch_id: "batch".into(),
             },
-            json!({"runId": "r", "dispatchEpoch": 2, "batchId":"batch"}),
+            json!({"runId": "r", "dispatchEpoch": 2, "batchId":"batch","finishing":false}),
         );
     }
 
@@ -186,6 +187,7 @@ mod golden {
         );
         assert_wire(
             &PrepareResult {
+                links: vec![],
                 window: None,
                 conditional: false,
                 base: "You are Meepo.".into(),

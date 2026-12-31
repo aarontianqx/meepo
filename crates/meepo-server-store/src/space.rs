@@ -147,6 +147,8 @@ impl SpaceStore for PgStore {
             for sql in [
                 "DELETE FROM run_events WHERE run_id IN (SELECT id FROM runs WHERE space_id = $1)",
                 "DELETE FROM tool_receipts WHERE run_id IN (SELECT id FROM runs WHERE space_id = $1)",
+                "DELETE FROM session_mail WHERE sender_run IN (SELECT id FROM runs WHERE space_id=$1)",
+                "DELETE FROM event_sources WHERE space_id=$1",
                 "DELETE FROM runs WHERE space_id = $1",
                 "DELETE FROM ticket_receipts WHERE ticket_id IN \
                  (SELECT id FROM tickets WHERE space_id = $1)",
@@ -161,6 +163,8 @@ impl SpaceStore for PgStore {
                 "DELETE FROM session_events WHERE session_id IN \
                  (SELECT id FROM sessions WHERE space_id = $1)",
                 "DELETE FROM sessions WHERE space_id = $1",
+                "DELETE FROM window_links WHERE space_id=$1",
+                "DELETE FROM windows WHERE space_id=$1",
                 "DELETE FROM enrollment_spaces WHERE space_id = $1",
                 "DELETE FROM channels WHERE space_id = $1",
                 "DELETE FROM memory_entries WHERE space_id = $1",

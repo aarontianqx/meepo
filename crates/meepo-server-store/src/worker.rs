@@ -319,7 +319,8 @@ impl WorkerStore for PgStore {
         self.read(move |conn| Box::pin(async move {
             let found = conn
                 .one(
-                    "SELECT 1 FROM enrollments WHERE token_hash = $1 AND worker_id = $2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>$3)",
+                    "SELECT 1 FROM enrollments WHERE token_hash = $1 AND worker_id = $2 AND revoked_at IS NULL AND
+            (expires_at IS NULL OR expires_at>$3)",
                     params![token_hash, worker_id,now],
                     |_| Ok(()),
                 ).await
@@ -780,6 +781,7 @@ impl WorkerStore for PgStore {
                 conditional: crate::schedules::conditional(conn, &run).await?,
                 skill: skill_command(conn, &run).await?,
                 space,
+                links:crate::windows::links(conn,&run).await?,
                 global_instructions,
                 origin,
             })
@@ -940,7 +942,8 @@ impl WorkerStore for PgStore {
         );
         self.write(move |tx| Box::pin(async move {
             tx.execute(
-                "INSERT INTO tool_receipts (run_id, idempotency_key, result) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+                "INSERT INTO tool_receipts (run_id, idempotency_key, result) VALUES ($1, $2, $3) ON CONFLICT DO
+            NOTHING",
                 params![run_id, key, json],
             ).await?;
             let first: String = tx.one(
@@ -963,6 +966,9 @@ impl WorkerStore for PgStore {
         let recovery = self.recovery_ms;
         let worker_id = worker_id.to_owned();
         let secrets = self.secrets.clone();
+        // A removed installation leaves durable work behind for a future reinstall.
+        let installed = serde_json::to_string(&*self.installed_sources.read().await)
+            .map_err(|_| DomainError::Internal("Invalid source catalog".into()))?;
         self.write(move |tx| Box::pin(async move {
             let slots: Option<u32> = tx
                 .one("SELECT max_slots FROM workers WHERE id = $1 FOR UPDATE", params![&worker_id], |row| row.get(0)).await
@@ -985,7 +991,7 @@ impl WorkerStore for PgStore {
                 "SELECT r.id, sp.required_tags, s.kind, \
                         CASE s.kind WHEN 'main' THEN sp.bound_worker_id ELSE s.bound_worker_id END \
                  FROM runs r JOIN sessions s ON s.id = r.session_id JOIN spaces sp ON sp.id = r.space_id \
-                 WHERE r.status = 'queued' AND s.closed_at IS NULL \
+                 WHERE r.status = 'queued' AND s.closed_at IS NULL AND NOT EXISTS (SELECT FROM event_deliveries ed JOIN event_sources es ON es.id=ed.source_id WHERE ed.run_id=r.id AND (es.mode<>'active' OR NOT ($3::jsonb ? es.id))) \
                    AND r.space_id IN (SELECT e.space_id FROM dispatch_spaces e WHERE e.worker_id = $1 \
                          AND (e.expires_at IS NULL OR e.expires_at > $2)) \
                    AND NOT EXISTS (SELECT 1 FROM runs h WHERE h.session_id = r.session_id AND h.status IN ('dispatched','running')) \
@@ -993,7 +999,7 @@ impl WorkerStore for PgStore {
                  ORDER BY r.ordinal FOR UPDATE OF r SKIP LOCKED",
             );
             let candidates = statement
-                .map(params![worker_id, now], |row| {
+                .map(params![worker_id, now,installed], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,

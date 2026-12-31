@@ -145,3 +145,38 @@ export function useSessions(id: string, filter: Filter) {
   }, [id, key, ready]);
   return { first, rows, more, load, busy: pages?.busy, error: pages?.error };
 }
+
+const pinLimit = 8;
+export function readPins(key: string): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
+    return Array.isArray(value)
+      ? [
+          ...new Set(
+            value.filter(
+              (v: unknown): v is string => typeof v === 'string' && /^ses_[a-zA-Z0-9_-]+$/.test(v)
+            )
+          ),
+        ].slice(0, pinLimit)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+// Remember only IDs. Always resolve labels through the current user's authorized API.
+export function usePins(user: string, space: string) {
+  const key = JSON.stringify(['meepo.pins', user, space]);
+  const [local, setLocal] = useState(() => ({ key, ids: readPins(key) }));
+  const ids = key === local.key ? local.ids : readPins(key);
+  const toggle = (id: string) => {
+    const next = ids.includes(id) ? ids.filter((v) => v !== id) : [id, ...ids].slice(0, pinLimit);
+    setLocal({ key, ids: next });
+    try {
+      localStorage.setItem(key, JSON.stringify(next));
+    } catch {
+      /* Browser storage may be disabled. */
+    }
+  };
+  return { ids, toggle, full: ids.length >= pinLimit };
+}

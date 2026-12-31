@@ -201,6 +201,7 @@ impl Streamer {
             .map(|r| r.session.id.clone())
             .collect();
         for LiveRun {
+            mail,
             manual_compact,
             card_model,
             user_initiated,
@@ -238,6 +239,7 @@ impl Streamer {
             entry.deadline = run.completed_at.map(|at| at.saturating_add(DELIVERY_MS));
             entry.worker = run.worker_id;
             entry.card.offer_share = offer_share;
+            entry.card.details.mail = mail;
             entry.card.details.manual = manual_compact;
             if entry.card.details.waiting == head {
                 entry.card.details.waiting = !head;

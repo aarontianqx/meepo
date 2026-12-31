@@ -977,3 +977,6 @@ async fn two_character_search_beyond_the_single_character_budget() {
             .is_err()
     );
 }
+
+#[path = "retrieval/windows.rs"]
+mod window_tests;

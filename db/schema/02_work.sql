@@ -1,8 +1,38 @@
 CREATE SEQUENCE session_revision;
 
+CREATE TABLE windows (
+    id TEXT PRIMARY KEY DEFAULT ('win_' || replace(gen_random_uuid()::text,'-','')),
+    space_id TEXT NOT NULL REFERENCES spaces(id),
+    channel_id TEXT,
+    app_id TEXT,
+    chat_id TEXT,
+    thread_id TEXT,
+    title TEXT NOT NULL DEFAULT '' CHECK (length(title) <= 160),
+    description TEXT NOT NULL DEFAULT '' CHECK (length(description) <= 512),
+    archived BOOLEAN NOT NULL DEFAULT FALSE,
+    mail_resumed_at BIGINT NOT NULL DEFAULT 0,
+    revision BIGINT NOT NULL DEFAULT 1,
+    created_at BIGINT NOT NULL,
+    UNIQUE (space_id,id),
+    UNIQUE (space_id,channel_id,app_id,chat_id,thread_id),
+    CHECK ((channel_id IS NULL AND app_id IS NULL AND chat_id IS NULL AND thread_id IS NULL)
+        OR (channel_id IS NOT NULL AND app_id IS NOT NULL AND chat_id IS NOT NULL AND thread_id IS NOT NULL AND NOT archived))
+);
+CREATE TABLE window_links (
+    space_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    PRIMARY KEY(source_id,target_id),
+    CHECK (source_id <> target_id),
+    FOREIGN KEY(space_id,source_id) REFERENCES windows(space_id,id),
+    FOREIGN KEY(space_id,target_id) REFERENCES windows(space_id,id)
+);
+
 CREATE TABLE sessions (
     id TEXT PRIMARY KEY,
     space_id TEXT NOT NULL REFERENCES spaces(id),
+    window_id TEXT NOT NULL,
+    FOREIGN KEY(space_id,window_id) REFERENCES windows(space_id,id),
     bound_worker_id TEXT,
     created_at BIGINT NOT NULL,
     identity JSONB,
@@ -23,7 +53,34 @@ CREATE TABLE sessions (
     muted BOOLEAN NOT NULL DEFAULT FALSE
 );
 CREATE INDEX session_recent ON sessions(space_id,last_active_at DESC,id);
-CREATE UNIQUE INDEX sessions_window ON sessions(space_id, channel_id, chat_id, thread_id) WHERE closed_at IS NULL;
+CREATE UNIQUE INDEX current_session ON sessions(window_id) WHERE closed_at IS NULL;
+CREATE INDEX sessions_window ON sessions(space_id, channel_id, chat_id, thread_id) WHERE closed_at IS NULL;
+CREATE INDEX window_history ON sessions(window_id,created_at);
+-- Resolve concurrent opens at the external address. Sessions retain their IM
+-- coordinates as the immutable delivery snapshot for their own transcript.
+CREATE FUNCTION attach_window() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.window_id IS NULL THEN
+        IF NEW.channel_id IS NULL THEN
+            INSERT INTO windows(space_id,created_at) VALUES(NEW.space_id,NEW.created_at)
+                RETURNING id INTO NEW.window_id;
+        ELSE
+            INSERT INTO windows(space_id,channel_id,app_id,chat_id,thread_id,created_at)
+                SELECT NEW.space_id,c.id,c.app_id,NEW.chat_id,NEW.thread_id,NEW.created_at
+                FROM channels c WHERE c.id=NEW.channel_id AND c.space_id=NEW.space_id
+                ON CONFLICT(space_id,channel_id,app_id,chat_id,thread_id)
+                DO UPDATE SET chat_id=excluded.chat_id RETURNING id INTO NEW.window_id;
+        END IF;
+    END IF;
+    SELECT channel_id,coalesce(chat_id,''),coalesce(thread_id,'')
+        INTO STRICT NEW.channel_id,NEW.chat_id,NEW.thread_id
+        FROM windows WHERE id=NEW.window_id AND space_id=NEW.space_id AND NOT archived;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER attach_window BEFORE INSERT ON sessions FOR EACH ROW EXECUTE FUNCTION attach_window();
+
+
 CREATE INDEX space_revisions ON sessions(space_id,revision);
 
 CREATE TABLE tickets (
@@ -172,6 +229,13 @@ CREATE TABLE schedules (
     created_at BIGINT NOT NULL,
     last_fired_at BIGINT,
     session_id TEXT REFERENCES sessions(id),
+    window_id TEXT,
+    transferred_by TEXT,
+    transferred_at BIGINT,
+    report_to TEXT,
+    FOREIGN KEY(space_id,report_to) REFERENCES windows(space_id,id),
+    team BOOLEAN NOT NULL DEFAULT FALSE,
+    FOREIGN KEY(space_id,window_id) REFERENCES windows(space_id,id),
     owner_session_id TEXT REFERENCES sessions(id),
     revision BIGINT NOT NULL DEFAULT 0,
     policy JSONB NOT NULL DEFAULT '{}',
@@ -221,3 +285,17 @@ CREATE VIEW readable_attachments AS
  JOIN runs owner ON owner.id=COALESCE(origin.merged_into_run_id,origin.id)
  WHERE s.channel_id IS NOT NULL
  AND (owner.id=r.id OR (owner.started_at IS NOT NULL AND owner.ordinal<r.ordinal));
+
+CREATE TABLE session_mail (
+    sender_run TEXT NOT NULL REFERENCES runs(id),
+    call_key TEXT NOT NULL,
+    source_id TEXT NOT NULL REFERENCES windows(id),
+    target_id TEXT NOT NULL REFERENCES windows(id),
+    recipient_run TEXT UNIQUE REFERENCES runs(id),
+    body TEXT NOT NULL,
+    delivery TEXT NOT NULL CHECK (delivery IN ('wait','steer','if_idle')),
+    outcome TEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY(sender_run,call_key)
+);
+CREATE INDEX mail_route ON session_mail(source_id,target_id,created_at);

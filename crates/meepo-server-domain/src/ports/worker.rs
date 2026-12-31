@@ -59,6 +59,7 @@ pub struct PromptSource {
     pub skill: Option<String>,
     pub space: Space,
     /// The administrators' instructions for every space, when set.
+    pub links: Vec<String>,
     pub global_instructions: Option<String>,
     pub origin: PromptOrigin,
 }

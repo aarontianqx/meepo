@@ -1,3 +1,4 @@
+import type { WindowInfo, WindowChange, Handover } from './contract.generated';
 /** Typed wrappers for every control-plane endpoint the console uses. */
 
 import { MEMORY_MAX_ENTRIES } from './contract.generated';
@@ -5,6 +6,8 @@ import type {
   AbortResponse,
   BindingInput,
   ExtensionView,
+  EventSource,
+  EventUpdate,
   BindChatsResponse,
   Channel,
   ChannelInput,
@@ -76,6 +79,9 @@ export const api = {
     request<SpaceView>('POST', `${space(id)}/binding`, { workerId }),
   spaceUsage: (id: string) => request<SpaceUsage>('GET', `${space(id)}/usage`),
   extensions: (id: string) => request<ExtensionView>('GET', space(id) + '/extensions'),
+  eventSources: (id: string) => request<EventSource[]>('GET', space(id) + '/event-sources'),
+  updateSource: (id: string, input: EventUpdate) =>
+    request<EventSource[]>('PUT', space(id) + '/event-sources', input),
   bindExtension: (id: string, input: BindingInput) =>
     request<ExtensionView>('PUT', space(id) + '/extensions', input),
   spaceChannels: (id: string) => request<Channel[]>('GET', `${space(id)}/channels`),
@@ -119,10 +125,20 @@ export const api = {
   revokeEnrollment: (id: string) =>
     request<RevokeResponse>('POST', `/api/enrollments/${enc(id)}/revoke`),
 
+  openSession: (spaceId: string) => request<Session>('POST', '/api/sessions', { spaceId }),
   // Sessions
   overview: (id: string) => request<SpaceOverview>('GET', `/api/spaces/${enc(id)}/overview`),
   sessionListToken: (id: string) =>
     request<TokenResponse>('POST', `/api/spaces/${enc(id)}/session-stream-token`),
+  windows: (space: string) => request<WindowInfo[]>('GET', `/api/spaces/${enc(space)}/windows`),
+  changeWindow: (space: string, w: WindowInfo, change: WindowChange) =>
+    request<WindowInfo[]>(
+      'POST',
+      `/api/spaces/${enc(space)}/windows/${enc(w.id)}/${w.revision}`,
+      change
+    ),
+  transfer: (id: string, body: Handover) =>
+    request<Schedule>('POST', `/api/schedules/${enc(id)}/transfer`, body),
   listSessions: (
     id: string,
     filter: { closed?: boolean; source?: string; search?: string } = {},

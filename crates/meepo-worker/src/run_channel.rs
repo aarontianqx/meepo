@@ -146,12 +146,13 @@ impl RunChannel {
         .unwrap_or(false)
     }
 
-    pub async fn take_input(&self) -> Result<Vec<String>, RpcError> {
+    pub async fn take_input(&self, finishing: bool) -> Result<Vec<String>, RpcError> {
         self.link
             .request_durable::<meepo_protocol::method::TakeInput>(
                 &meepo_protocol::notice::TakeInputParams {
                     run_id: self.run_id.clone(),
                     dispatch_epoch: self.epoch,
+                    finishing,
                     batch_id: uuid::Uuid::new_v4().to_string(),
                 },
             )

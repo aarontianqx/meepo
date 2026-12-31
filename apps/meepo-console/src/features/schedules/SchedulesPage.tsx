@@ -26,6 +26,7 @@ import {
   Time,
 } from '../../ui/Misc';
 import { useConfirm } from '../../ui/Modal';
+import { WindowButton, Transfer } from '../conversations/WindowButton';
 import { useAction } from '../../ui/useAction';
 import { ScheduleModal } from './ScheduleModal';
 
@@ -127,7 +128,11 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
               ]
             }
           </span>
-          <span>{schedule.ownerSessionId ? 'Conversation rule' : 'Console rule'}</span>
+          <span>{schedule.team ? 'Team' : 'Personal'}</span>
+          {schedule.transferredBy && <span>Transferred by {schedule.transferredBy}</span>}
+          {schedule.action.kind === 'resume_window' && (
+            <WindowButton id={schedule.action.windowId} />
+          )}
           {schedule.policy.notification === 'when_needed' && <span>Only report when needed</span>}
           <span>
             {schedule.fireCount}
@@ -165,6 +170,7 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
       </div>
       {canCancel ? (
         <div className='row'>
+          {!schedule.team && <Transfer schedule={schedule} />}
           <Button size='sm' onClick={() => setEditing(schedule)}>
             Edit
           </Button>

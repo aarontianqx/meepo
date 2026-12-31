@@ -32,6 +32,7 @@ fn policy(row: &crate::db::Row) -> crate::db::Result<Policy> {
     Ok(Policy {
         enabled: row.get("enabled")?,
         allow_shared: row.get("allow_shared")?,
+        automation_only: row.get("automation_only")?,
         allow_exec: row.get("allow_exec")?,
     })
 }

@@ -44,13 +44,13 @@ pub struct ChannelSink {
 
 #[async_trait]
 impl EventSink for ChannelSink {
-    async fn take_input(&mut self) -> Vec<String> {
+    async fn take_input(&mut self, finishing: bool) -> Vec<String> {
         if !self.interactive {
             return vec![];
         }
         let mut input = tokio::select! {
             ()=self.cancel.cancelled()=>vec![],
-            result=self.channel.take_input()=>result.unwrap_or_else(|_|{self.cancel.cancel();vec![]})
+            result=self.channel.take_input(finishing)=>result.unwrap_or_else(|_|{self.cancel.cancel();vec![]})
         };
         input.extend(self.processes.take_notices());
         input

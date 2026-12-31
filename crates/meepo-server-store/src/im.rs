@@ -674,7 +674,7 @@ impl ImStore for PgStore {
         self.read(move |conn| Box::pin(async move {
             let statement = conn.statement(&format!(
                 "SELECT {RUN_COLUMNS},manual_compact,card_model,manual_compact OR EXISTS(SELECT 1 FROM session_events e
-                   WHERE e.run_id=runs.id AND e.type='user_message') AS user_initiated
+                   WHERE e.run_id=runs.id AND e.type='user_message') AS user_initiated, EXISTS(SELECT FROM session_mail WHERE recipient_run=runs.id) AS mail
                  FROM runs WHERE session_id IN (SELECT id FROM sessions WHERE channel_id = $1) \
                    AND delivery='pending' AND (status NOT IN ('queued','dispatched','running') OR NOT EXISTS (SELECT 1 FROM schedule_fires f WHERE f.work_id=runs.id AND f.conditional = TRUE UNION ALL SELECT 1 FROM process_receipts WHERE wake_id=runs.id)) \
                  ORDER BY manual_compact DESC,ordinal"
@@ -683,19 +683,20 @@ impl ImStore for PgStore {
                 .map(params![channel_id], |row| {
                     Ok((
                         run_from_row(row)?,
+                        row.get("mail")?,
                         row.get("user_initiated")?,
                         row.get("manual_compact")?,
                         row.get("card_model")?,
                     ))
                 }).await?
-                .collect::<crate::db::Result<Vec<(Run, bool, bool, Option<String>)>>>()?;
+                .collect::<crate::db::Result<Vec<(Run, bool,bool, bool, Option<String>)>>>()?;
             let mut live = Vec::with_capacity(runs.len());
-            for (run, user_initiated, manual_compact, card_model) in runs {
+            for (run,mail, user_initiated, manual_compact, card_model) in runs {
                 let session_id = run.session_id.clone().unwrap_or_default();
                 live.push(LiveRun {
                     manual_compact,
                     card_model,
-                    user_initiated,
+                    mail,user_initiated:user_initiated||mail,
                     offer_share: crate::retrieval::offer(conn, &run.id).await?,
                     session: load_session(conn, &session_id).await?,
                     run,

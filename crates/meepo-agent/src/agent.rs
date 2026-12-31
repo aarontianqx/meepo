@@ -93,7 +93,7 @@ pub enum AgentEvent {
 /// the next step until it returns, which is how a caller makes events durable before work goes on.
 #[async_trait]
 pub trait EventSink: Send {
-    async fn take_input(&mut self) -> Vec<String> {
+    async fn take_input(&mut self, _finishing: bool) -> Vec<String> {
         vec![]
     }
     fn steer_recorded(&mut self) {}
@@ -133,7 +133,7 @@ pub struct Agent {
     tools: HashMap<String, Arc<dyn Tool>>,
     /// Sorted by name, so the request prefix is byte-stable and the provider cache stays warm.
     tool_specs: Vec<ToolSpec>,
-    discovery: Option<Arc<crate::Discovery>>,
+
     settings: AgentSettings,
     usage: Usage,
     journal: Journal,
@@ -225,7 +225,7 @@ impl Agent {
             model,
             tools,
             tool_specs,
-            discovery: None,
+
             settings,
             usage: Usage::default(),
             reported: journal.reported.take(),
@@ -242,10 +242,6 @@ impl Agent {
         };
         agent.answer_unresolved_tool_calls()?;
         Ok((agent, steer_tx))
-    }
-
-    pub fn set_discovery(&mut self, discovery: Option<Arc<crate::Discovery>>) {
-        self.discovery = discovery;
     }
 
     /// Tokens spent by the turns this value has run.
@@ -315,7 +311,7 @@ impl Agent {
         let mut pending = Vec::new();
         loop {
             if pending.is_empty() {
-                pending = sink.take_input().await;
+                pending = sink.take_input(false).await;
             }
             for text in pending.drain(..) {
                 if let Err(error) = self.pin(Message::user_text(&text)) {
@@ -409,7 +405,7 @@ impl Agent {
             // Continuing depends only on the presence of tool calls, never on a stop reason.
             if calls.is_empty() {
                 // A steer that arrived during the final response still belongs to this turn.
-                pending = sink.take_input().await;
+                pending = sink.take_input(true).await;
                 if cancel.is_cancelled() {
                     return Outcome::Cancelled;
                 }
@@ -428,7 +424,12 @@ impl Agent {
                 return Outcome::Cancelled;
             }
             if self.terminal_tool {
-                return Outcome::Completed;
+                pending = sink.take_input(true).await;
+                if pending.is_empty() {
+                    return Outcome::Completed;
+                }
+                self.terminal_tool = false;
+                self.final_answer = None;
             }
         }
     }
@@ -508,9 +509,6 @@ impl Agent {
         self.terminal_tool = terminal && !mixed && outputs.iter().all(|o| !o.is_error);
         if self.terminal_tool {
             self.final_answer = outputs.first().map(|output| output.text.clone());
-        }
-        if let Some(search) = &self.discovery {
-            search.expand(&mut self.tools, &mut self.tool_specs);
         }
         let mut pictures = Vec::new();
         let repeated = if calls.iter().any(|(_, name, _)| name == "wait_agent")

@@ -272,7 +272,7 @@ impl Context {
             }
             Request::Local(query) => query,
         };
-        if self.child && (q.reference.is_some() || q.agent.is_some())
+        if self.child && (q.reference.is_some() || q.agent.is_some() || q.segment.is_some())
             || self.conversation_root.is_none() && q.reference.is_some()
         {
             return Err("This execution can inspect only its own record".into());

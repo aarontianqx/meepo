@@ -4,6 +4,7 @@ mod channel;
 mod db;
 mod enrollment;
 mod error;
+mod events;
 mod extensions;
 mod im;
 mod maintenance;
@@ -23,6 +24,7 @@ mod space;
 mod store;
 mod tickets;
 mod webhook;
+mod windows;
 mod worker;
 
 pub use error::OpenError;

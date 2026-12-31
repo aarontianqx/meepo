@@ -126,7 +126,7 @@ mod console {
             .attempt(
                 Method::PUT,
                 &at("ok/path"),
-                entry("d", &"x".repeat(65_537), 0),
+                entry("d", &"x".repeat(1_048_577), 0),
             )
             .await;
         assert_eq!(

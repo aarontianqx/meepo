@@ -48,6 +48,7 @@ CREATE TABLE access_policy (
     enabled BOOLEAN NOT NULL,
     allow_exec BOOLEAN NOT NULL,
     allow_shared BOOLEAN NOT NULL DEFAULT FALSE,
+    automation_only BOOLEAN NOT NULL DEFAULT TRUE,
     PRIMARY KEY(space_id,provider_key)
 );
 

@@ -75,6 +75,10 @@ pub fn normalize_action(action: ScheduleAction) -> Result<ScheduleAction, Domain
                 origin_session_id,
             })
         }
+        ScheduleAction::ResumeWindow { window_id, prompt } => {
+            check("prompt", &prompt)?;
+            Ok(ScheduleAction::ResumeWindow { window_id, prompt })
+        }
         ScheduleAction::ResumeSession { session_id, prompt } => {
             check("prompt", &prompt)?;
             Ok(ScheduleAction::ResumeSession { session_id, prompt })
@@ -199,6 +203,10 @@ mod tests {
 
     fn schedule(timing: ScheduleTiming, action: ScheduleAction, created_at: i64) -> Schedule {
         Schedule {
+            team: false,
+            transferred_by: None,
+            transferred_at: None,
+            report_to: None,
             id: "sch_1".to_owned(),
             space_id: "sp".to_owned(),
             timing,

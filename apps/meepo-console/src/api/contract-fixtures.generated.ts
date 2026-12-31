@@ -229,8 +229,8 @@ export const fixtures = {
     "id": "ses_4",
     "spaceId": "sp_1",
     "kind": "main",
-    "chatId": "console:alice",
-    "threadId": "th_5",
+    "chatId": "",
+    "threadId": "",
     "status": "idle",
     "createdAt": 1000000,
     "lastActiveAt": 1000000
@@ -240,6 +240,7 @@ export const fixtures = {
     "active": 0,
     "recent": [
       {
+        "windowId": "win_5",
         "revision": 9,
         "queued": 0,
         "held": 0,
@@ -247,8 +248,8 @@ export const fixtures = {
         "id": "ses_4",
         "spaceId": "sp_1",
         "kind": "main",
-        "chatId": "console:alice",
-        "threadId": "th_5",
+        "chatId": "",
+        "threadId": "",
         "boundWorkerId": "w_6",
         "status": "idle",
         "createdAt": 1000000,
@@ -272,6 +273,7 @@ export const fixtures = {
     "mainQueued": 0
   } satisfies Contract.SpaceOverview,
   session: {
+    "windowId": "win_5",
     "revision": 9,
     "queued": 0,
     "held": 0,
@@ -279,8 +281,8 @@ export const fixtures = {
     "id": "ses_4",
     "spaceId": "sp_1",
     "kind": "main",
-    "chatId": "console:alice",
-    "threadId": "th_5",
+    "chatId": "",
+    "threadId": "",
     "boundWorkerId": "w_6",
     "status": "idle",
     "createdAt": 1000000,
@@ -291,6 +293,7 @@ export const fixtures = {
   sessions: {
     "items": [
       {
+        "windowId": "win_5",
         "revision": 9,
         "queued": 0,
         "held": 0,
@@ -298,8 +301,8 @@ export const fixtures = {
         "id": "ses_4",
         "spaceId": "sp_1",
         "kind": "main",
-        "chatId": "console:alice",
-        "threadId": "th_5",
+        "chatId": "",
+        "threadId": "",
         "boundWorkerId": "w_6",
         "status": "idle",
         "createdAt": 1000000,
@@ -412,8 +415,8 @@ export const fixtures = {
     "id": "ses_8",
     "spaceId": "sp_1",
     "kind": "main",
-    "chatId": "console:alice",
-    "threadId": "th_9",
+    "chatId": "",
+    "threadId": "",
     "status": "closed",
     "createdAt": 1000000,
     "lastActiveAt": 1000000
@@ -468,7 +471,7 @@ export const fixtures = {
     "costReportedRunCount": 0
   } satisfies Contract.SpaceUsage,
   createdTicket: {
-    "id": "tkt_10",
+    "id": "tkt_9",
     "spaceId": "sp_1",
     "title": "audit",
     "objective": "audit the build",
@@ -482,7 +485,7 @@ export const fixtures = {
     "updatedAt": 1000000
   } satisfies Contract.Ticket,
   ticket: {
-    "id": "tkt_10",
+    "id": "tkt_9",
     "spaceId": "sp_1",
     "title": "audit",
     "objective": "audit the build",
@@ -502,7 +505,7 @@ export const fixtures = {
   } satisfies Contract.Ticket,
   tickets: [
     {
-      "id": "tkt_10",
+      "id": "tkt_9",
       "spaceId": "sp_1",
       "title": "audit",
       "objective": "audit the build",
@@ -523,10 +526,10 @@ export const fixtures = {
   ] satisfies Contract.Ticket[],
   ticketRuns: [
     {
-      "id": "run_11",
+      "id": "run_10",
       "work": {
         "kind": "ticket",
-        "ticketId": "tkt_10"
+        "ticketId": "tkt_9"
       },
       "attempt": 1,
       "workerId": "w_6",
@@ -545,11 +548,11 @@ export const fixtures = {
           "seq": 1,
           "type": "run_started",
           "payload": {
-            "ticketId": "tkt_10",
+            "ticketId": "tkt_9",
             "workerId": "w_6"
           },
           "timestamp": 1000000,
-          "runId": "run_11"
+          "runId": "run_10"
         },
         {
           "seq": 2,
@@ -576,7 +579,7 @@ export const fixtures = {
             "activity": "model"
           },
           "timestamp": 1000000,
-          "runId": "run_11"
+          "runId": "run_10"
         },
         {
           "seq": 3,
@@ -585,7 +588,7 @@ export const fixtures = {
             "content": "the build is green"
           },
           "timestamp": 1000000,
-          "runId": "run_11"
+          "runId": "run_10"
         },
         {
           "seq": 4,
@@ -598,13 +601,13 @@ export const fixtures = {
             "resultSummary": "the build is green"
           },
           "timestamp": 1000000,
-          "runId": "run_11"
+          "runId": "run_10"
         }
       ]
     }
   ] satisfies Contract.TicketAttempt[],
   createdSchedule: {
-    "id": "sch_12",
+    "id": "sch_11",
     "spaceId": "sp_1",
     "timing": {
       "kind": "cron",
@@ -622,6 +625,10 @@ export const fixtures = {
       "endAt": null,
       "maxFires": null
     },
+    "team": true,
+    "transferredBy": null,
+    "transferredAt": null,
+    "reportTo": null,
     "ownerSessionId": null,
     "revision": 0,
     "fireCount": 0,
@@ -633,7 +640,7 @@ export const fixtures = {
   } satisfies Contract.Schedule,
   schedules: [
     {
-      "id": "sch_12",
+      "id": "sch_11",
       "spaceId": "sp_1",
       "timing": {
         "kind": "cron",
@@ -651,6 +658,10 @@ export const fixtures = {
         "endAt": null,
         "maxFires": null
       },
+      "team": true,
+      "transferredBy": null,
+      "transferredAt": null,
+      "reportTo": null,
       "ownerSessionId": null,
       "revision": 0,
       "fireCount": 0,
@@ -663,7 +674,7 @@ export const fixtures = {
     }
   ] satisfies Contract.ScheduleItem[],
   pausedSchedule: {
-    "id": "sch_12",
+    "id": "sch_11",
     "spaceId": "sp_1",
     "timing": {
       "kind": "cron",
@@ -681,6 +692,10 @@ export const fixtures = {
       "endAt": null,
       "maxFires": null
     },
+    "team": true,
+    "transferredBy": null,
+    "transferredAt": null,
+    "reportTo": null,
     "ownerSessionId": null,
     "revision": 1,
     "fireCount": 0,
@@ -691,7 +706,7 @@ export const fixtures = {
     "createdAt": 1000000
   } satisfies Contract.Schedule,
   cancelledSchedule: {
-    "id": "sch_12",
+    "id": "sch_11",
     "spaceId": "sp_1",
     "timing": {
       "kind": "cron",
@@ -709,6 +724,10 @@ export const fixtures = {
       "endAt": null,
       "maxFires": null
     },
+    "team": true,
+    "transferredBy": null,
+    "transferredAt": null,
+    "reportTo": null,
     "ownerSessionId": null,
     "revision": 2,
     "fireCount": 0,

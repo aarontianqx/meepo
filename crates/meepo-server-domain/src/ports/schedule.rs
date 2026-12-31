@@ -71,8 +71,15 @@ pub trait ScheduleStore: Send + Sync {
         editor: Option<super::Initiator>,
     ) -> Result<Schedule, DomainError>;
 
-    /// Active and paused schedules owned by this session.
-    async fn session_schedules(&self, session_id: &str) -> Result<Vec<Schedule>, DomainError>;
+    async fn managed_schedules(&self, run: &str, scope: &str)
+    -> Result<Vec<Schedule>, DomainError>;
+    async fn transfer(
+        &self,
+        id: &str,
+        actor: &str,
+        request: crate::windows::Handover,
+        now: i64,
+    ) -> Result<Schedule, DomainError>;
 
     /// Every active schedule, for the scheduler's tick.
     async fn active_schedules(&self) -> Result<Vec<Schedule>, DomainError>;

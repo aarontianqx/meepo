@@ -81,6 +81,7 @@ pub struct ChatMessage {
 /// A run the card streamer should follow, with the session it belongs to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveRun {
+    pub mail: bool,
     pub manual_compact: bool,
     pub card_model: Option<String>,
     pub user_initiated: bool,

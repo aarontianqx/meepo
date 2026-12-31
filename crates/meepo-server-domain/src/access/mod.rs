@@ -34,6 +34,7 @@ impl Actor {
 pub struct Policy {
     pub enabled: bool,
     pub allow_shared: bool,
+    pub automation_only: bool,
     pub allow_exec: bool,
 }
 

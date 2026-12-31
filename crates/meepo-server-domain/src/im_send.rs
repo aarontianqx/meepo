@@ -74,7 +74,7 @@ impl ServerTool for ImSend {
                 Use filePath to deliver an attachment and set asImage=true for a native picture. \
                 Your final text answer already reaches the current conversation automatically. \
                 Omit targetChatId to stay in this conversation, including its thread, even for mentions. Only on explicit request address another \
-                bound group by targetChatId. At most 20 posts per hour."
+                bound group or IM Window (win_ ID) by targetChatId. At most 20 posts per hour."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -83,7 +83,7 @@ impl ServerTool for ImSend {
                     "filePath":{"type":"string","description":"Relative path of one regular file in this task directory. Omit text."},
                     "asImage":{"type":"boolean","description":"Only with filePath. Defaults to false."},
                     "text": {"type": "string", "description": "Message text. For Feishu mentions, use verified IDs in <at user_id=\"...\">name</at>."},
-                    "targetChatId": {"type": "string", "description": "Another bound group chat to post into; omit for the current conversation"},
+                    "targetChatId": {"type": "string", "description": "IM Window ID or bound group ID; omit for the current conversation"},
                 },
             }),
             effect: ToolEffect::Write,
@@ -203,6 +203,16 @@ impl ImSend {
         target_chat: Option<&str>,
     ) -> Result<Resolved, DomainError> {
         if let Some(session_id) = &ctx.session_id {
+            if let Some(id) = target_chat.filter(|v| v.starts_with("win_")) {
+                let destination = self.store.im_destination(ctx, id).await?;
+                let mut resolved = own_window(
+                    self.channel_of(&destination).await?,
+                    &destination,
+                    Some(session_id.clone()),
+                )?;
+                resolved.caller = session_id.clone();
+                return Ok(resolved);
+            }
             let session = self.store.get_session(session_id).await?;
             let channel = self.channel_of(&session).await?;
             if let Some(chat) = target_chat.filter(|chat| *chat != session.chat_id) {

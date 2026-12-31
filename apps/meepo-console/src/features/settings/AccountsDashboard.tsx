@@ -148,12 +148,13 @@ function AccountCard({
   const policy = b?.policy ?? {
     enabled: false,
     allowShared: false,
+    automationOnly: true,
     allowExec: false,
   };
   const [token, setToken] = useState('');
   const [exec, setExec] = useState(b?.exec ?? false);
   const confirm = useConfirm();
-  const canExec = !admin && p.allowExec && policy.allowExec;
+  const canExec = p.allowExec && policy.allowExec;
   const accounts = data.connections.filter((c) => c.provider === provider);
   const current = accounts.find((c) => c.id === b?.connection);
   const [expanded, setExpanded] = useState(admin || (!current && accounts.length > 0));
@@ -173,7 +174,7 @@ function AccountCard({
       await confirm({
         title: 'Grant access to ' + data.space + '?',
         message:
-          'Workers in this space can use the account for all operations permitted by the service. Changing access stops existing managed processes.' +
+          'Eligible workers in this space can use the account for all operations permitted by the service. Changing access stops existing managed processes.' +
           (exec && canExec ? ' Any program launched via auth exec can read your credentials.' : ''),
       })
     ) {
@@ -240,11 +241,14 @@ function AccountCard({
             </Callout>
           )}
           {admin &&
-            (['enabled', 'allowShared', 'allowExec'] as const)
+            (['enabled', 'allowShared', 'automationOnly', 'allowExec'] as const)
               .filter(
                 (k) =>
                   k === 'enabled' ||
-                  (policy.enabled && (k === 'allowExec' ? p.allowExec : !p.oauth))
+                  (policy.enabled &&
+                    (k === 'allowExec'
+                      ? p.allowExec
+                      : !p.oauth && (k !== 'automationOnly' || policy.allowShared)))
               )
               .map((k) => (
                 <Checkbox
@@ -254,7 +258,8 @@ function AccountCard({
                     {
                       enabled: 'Enable in this space',
                       allowShared: 'Allow a shared account for this space',
-                      allowExec: 'Allow personal grants for arbitrary programs',
+                      automationOnly: 'Restrict shared access to unattended automation',
+                      allowExec: 'Allow grants for custom programs',
                     }[k]
                   }
                   onChange={(value) => {

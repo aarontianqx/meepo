@@ -22,6 +22,11 @@ pub const EVENTS_PAGE: u32 = 500;
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/api/spaces/{space}/windows", get(windows))
+        .route(
+            "/api/spaces/{space}/windows/{id}/{revision}",
+            post(change_window),
+        )
         .route("/api/sessions", get(list).post(open))
         .route("/api/spaces/{id}/overview", get(overview))
         .route("/api/spaces/{id}/session-stream-token", post(list_token))
@@ -261,4 +266,26 @@ async fn activity(
             .filter_map(|e| serde_json::from_value(e.event).ok())
             .collect(),
     ))
+}
+
+use meepo_server_domain::windows::{WindowChange, WindowInfo};
+async fn windows(
+    State(s): Shared,
+    Extension(who): Extension<Identity>,
+    Path(space): Path<String>,
+) -> Result<Json<Vec<WindowInfo>>, ApiError> {
+    Ok(Json(s.console.windows(&who, &space, None).await?.0))
+}
+async fn change_window(
+    State(s): Shared,
+    Extension(who): Extension<Identity>,
+    Path((space, id, revision)): Path<(String, String, i64)>,
+    Body(change): Body<WindowChange>,
+) -> Result<Json<Vec<WindowInfo>>, ApiError> {
+    let (items, fallout) = s
+        .console
+        .windows(&who, &space, Some((id, revision, change)))
+        .await?;
+    tell_workers(&s, &fallout, "window_archived");
+    Ok(Json(items))
 }

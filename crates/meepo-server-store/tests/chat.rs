@@ -37,6 +37,7 @@ async fn open() -> (PgStore, String, TestDb) {
         .await
         .unwrap()
         .id;
+    dir.bind(&space, CHANNEL).await;
     (store, space, dir)
 }
 

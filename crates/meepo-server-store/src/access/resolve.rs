@@ -176,9 +176,38 @@ pub(super) async fn authorize(
         )
         .await
         .optional()?;
+    // An IM turn cannot acquire the service account by losing its personal grant.
+    let delegated = person.is_some()
+        && db
+            .one(
+                "SELECT EXISTS(SELECT FROM runs r WHERE r.id=$1 AND
+            (r.ticket_id IS NOT NULL OR EXISTS(SELECT FROM session_mail WHERE recipient_run=r.id)
+             OR EXISTS(SELECT FROM schedule_fires f WHERE f.work_id=r.id)))",
+                params![r.run_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .await?;
+    let automated = person.is_none()
+        && db
+            .one(
+                "SELECT EXISTS(SELECT FROM event_deliveries WHERE run_id=$1) OR
+            EXISTS(SELECT FROM runs r JOIN sessions s ON s.id=r.session_id
+                   WHERE r.id=$1 AND s.channel_id IS NULL AND
+                       (EXISTS(SELECT FROM event_routes e WHERE e.window_id=s.window_id) OR
+                        EXISTS(SELECT FROM schedules sc WHERE sc.window_id=s.window_id AND sc.team))) OR
+            EXISTS(SELECT FROM
+            schedule_fires f JOIN runs r ON r.id=$1 WHERE f.work_id IN (r.id,r.ticket_id)) OR
+            EXISTS(SELECT FROM search_authority WHERE subject_id=$1 AND service IS NOT NULL)",
+                params![r.run_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .await?;
     if let Some((grant, owner, Some(connection), exec, pin)) = grant
         && (owner != shared
-            || (channel.is_none() && v.allow_shared && r.operation != Operation::Exec))
+            || (!delegated
+                && channel.is_none()
+                && v.allow_shared
+                && (!v.automation_only || automated)))
         && (r.operation != Operation::Exec || exec)
     {
         if pin.as_ref() != Some(&grant) {

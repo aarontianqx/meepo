@@ -63,7 +63,7 @@ pub struct Session {
     /// The IM channel that owns the window; absent for console sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_id: Option<String>,
-    /// The IM chat, or `console:<userId>` for a session opened through the API.
+    /// The IM chat, empty for an internal window.
     pub chat_id: String,
     pub thread_id: String,
     /// The message replies attach to: the thread's root message, or the message that opened the

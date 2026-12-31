@@ -12,13 +12,13 @@ Meepo models all deferred, recurring, interactive, and asynchronous work with fi
 Schedule (when) ──fires──► Ticket (independent work) | Turn (in-session work) ──executed as──► Run (attempt)
 ```
 
-| Entity       | Question Answered              | Responsibility                                                                                                          |
-| ------------ | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| **Schedule** | _When_ is work produced?       | Durable server timer pairing `timing` (`at`, `interval` or `cron`) with `action` (`create_ticket` or `resume_session`). |
-| **Ticket**   | _What_ independent work?       | Self-contained objective executed in a fresh workspace on any eligible worker; retryable up to 3 attempts.              |
-| **Turn**     | _What_ in-session work?        | One continuation (`turnRef = {sessionId, sourceId}`) of an existing Session on its pinned worker.                       |
-| **Session**  | _In which_ persistent context? | Window-bound conversation container (`main` or `thread`) owning the canonical event transcript.                         |
-| **Run**      | _Who_ ran it, to _what_ end?   | Single execution attempt of a Ticket or Turn, owning lease, sequenced events, usage, and settlement.                    |
+| Entity       | Question Answered              | Responsibility                                                                                                                           |
+| ------------ | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| **Schedule** | _When_ is work produced?       | Durable server timer pairing `timing` (`at`, `interval` or `cron`) with `action` (`create_ticket`, `resume_session` or `resume_window`). |
+| **Ticket**   | _What_ independent work?       | Self-contained objective executed in a fresh workspace on any eligible worker; retryable up to 3 attempts.                               |
+| **Turn**     | _What_ in-session work?        | One continuation (`turnRef = {sessionId, sourceId}`) of an existing Session on its pinned worker.                                        |
+| **Session**  | _In which_ persistent context? | Window-bound conversation container (`main` or `thread`) owning the canonical event transcript.                                          |
+| **Run**      | _Who_ ran it, to _what_ end?   | Single execution attempt of a Ticket or Turn, owning lease, sequenced events, usage, and settlement.                                     |
 
 _Rationale: Unifying reminders, cron wakeups, interactive chat turns, and async tickets under `Schedule → Ticket | Turn → Run` eliminates parallel job schedulers and ensures lease fencing, usage accounting, and event deduplication work identically across every trigger._
 
@@ -36,10 +36,13 @@ A rule is active, paused, done or deleted. A pause suppresses future triggers. R
 
 ### Ownership and lifetime
 
-- A Session-created rule belongs to that Session. Both action types appear in its management tools. No caller-supplied session ID can redirect those tools. The Console manages all rules in the Space. A Console-created rule has no managing Session, even when the action names a conversation.
+- Keep the initiating Session, execution destination and delegating identity separate. A personal rule carries its IM principal for future work. A team rule carries no personal delegation. Scope and management authority come from the Run. A caller cannot choose a different owner by supplying a Session ID.
+- `resume_window` resolves the live Session atomically at firing time. A reset preserves the rule and the next firing can open a fresh Session. Use a self-contained instruction because previous context may be unavailable. An unavailable destination pauses the rule. Restoring an archived Window leaves rules paused.
 - `resume_session` queues a system Turn with the instruction and schedule ID in the existing context. Closing that Session, including a reset that closes it, cancels active and paused follow-ups. At most 50 active or paused rules may be owned by or target a given Session for a follow-up, counting each rule once.
-- `create_ticket` produces a fresh independent Ticket on every accepted trigger. It preserves optional context, worker tags and result destination. Closing the originating Session leaves the rule running under Console management. A receipt for a closed Session is recorded there without waking it.
+- `create_ticket` produces a fresh independent Ticket on every accepted trigger. It preserves optional context, worker tags and result destination. Closing the originating Session leaves the rule running under its existing delegation. A receipt for a closed Session is recorded there without waking it.
 - The creator is the authenticated Console user or the author of the initiating Run's first user message, falling back to `agent`. The owner, human attribution, execution context and result destination serve different purposes.
+
+A Space manager can transfer an active or paused personal rule to the team once. Retain creator attribution and record the actor and time. Clear personal tool and retrieval authority for future firings only. For a follow-up create a fresh internal Window with the instruction and optional handover summary. Do not copy the transcript. An independent rule keeps producing Tickets, with a supplied summary replacing the previous context. An optional report Window must belong to a group or to the original delegating person. A follow-up receives the reporting instruction for explicit publication. A Ticket uses the selected Session as the receipt destination. With no selection there is no automatic report to the original conversation.
 
 ### Busy targets and atomic decisions
 
@@ -96,4 +99,4 @@ Only Session runs have orchestration tools. Independent work accepts optional `c
 
 Both creation tools accept `timing` of `{kind:"after",seconds}` (positive delay resolved by the server), `{kind:"at",at}` (future ISO 8601 with offset), `{kind:"interval",seconds}` or `{kind:"cron",expression,timezone?}`. For `after` and `at` the tools report the effective lifetime limit of one more trigger. An explicit `maxFires` must agree with it. Supply `busyPolicy`, `notification` and recurring limits at the top level. Model-facing `endAt` is ISO 8601 with offset. Results include local times alongside epoch fields.
 
-`schedule_list` returns the current Session's active and paused rules. Use `schedule_pause`, `schedule_resume`, `schedule_delete` or `schedule_update` with `scheduleId`. An update replaces only supplied fields. `instruction` updates the prompt or objective. Set `endAt` to an empty string or `maxFires` to zero to remove that limit. A rule cannot change owner, target or execution type. Deleting a rule never cancels already materialized Tickets.
+Use `schedule_followup` with `scope: "session"` (default) or `"window"` to select lifetime. `schedule_list` defaults to manageable current rules. `mine` finds the authenticated IM principal's personal rules across conversations. `team` lists team rules for verified Space owners and operators. Local Session follow-ups stay manageable in their conversation. Internal automation may manage its own team rules. The Console manages all rules but must transfer a personal rule before rewriting its instruction. Use `schedule_pause`, `schedule_resume`, `schedule_delete` or `schedule_update` with `scheduleId`. An update replaces only supplied fields. `instruction` updates the prompt or objective. Set `endAt` to an empty string or `maxFires` to zero to remove that limit. An ordinary update cannot change the destination or execution type. Deleting a rule never cancels already materialized Tickets.

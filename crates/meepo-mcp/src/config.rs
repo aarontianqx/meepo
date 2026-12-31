@@ -29,6 +29,8 @@ pub struct ServerConfig {
     pub aliases: BTreeMap<String, String>,
     #[serde(default)]
     pub allow_tickets: bool,
+    #[serde(default)]
+    pub deferred: Vec<String>,
     pub authorization_env: Option<String>,
     pub cwd: Option<std::path::PathBuf>,
     #[serde(skip)]

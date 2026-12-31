@@ -14,6 +14,7 @@ pub struct PgStore {
     pub(crate) recovery_ms: i64,
     pub(crate) timeouts: (Option<u32>, u32),
     pub(crate) pool: PgPool,
+    pub(crate) installed_sources: Arc<tokio::sync::RwLock<std::collections::BTreeSet<String>>>,
     pub(crate) secrets: Arc<SecretKey>,
 }
 #[async_trait::async_trait]
@@ -46,6 +47,7 @@ impl PgStore {
         crate::schema::check(&pool).await?;
         Ok(Self {
             pool,
+            installed_sources: Default::default(),
             recovery_ms: 600_000,
             timeouts: (None, 7200),
             secrets: Arc::new(secrets),

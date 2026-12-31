@@ -316,3 +316,25 @@ fn recorded_here_has_a_single_implicit_session() {
         assert!(parse(query).is_err());
     }
 }
+
+#[test]
+fn archived_segments_are_not_live_checkpoints() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("journal.jsonl");
+    let id = uuid::Uuid::new_v4();
+    fs::create_dir(path.with_extension("history")).unwrap();
+    let file = path.with_extension("history").join(format!("{id}.jsonl"));
+    let (mut journal, _) = Journal::open(&file).unwrap();
+    journal
+        .append_message(&Message::user_text("archive evidence"))
+        .unwrap();
+    drop(journal);
+    assert_eq!(read(&path, "list --here")["segments"][0], id.to_string());
+    assert_eq!(
+        read(&path, &format!("search evidence --here --segment {id}"))["items"][0]["text"],
+        "archive evidence"
+    );
+    assert!(!path.exists());
+    assert!(parse("read --here --segment ../../outside").is_err());
+    assert!(parse(&format!("read --here --segment {id} --agent {id}")).is_err());
+}

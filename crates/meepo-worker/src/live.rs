@@ -14,7 +14,7 @@ use meepo_protocol::reasoning::ReasoningEffort;
 pub struct Settings {
     pub disable_fetch: bool,
     pub mcp: McpConfig,
-    pub tool_discovery: bool,
+
     pub plugins: meepo_extensions::Plugins,
     pub thinking_level: Option<ReasoningEffort>,
 }

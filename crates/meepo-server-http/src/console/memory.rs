@@ -18,7 +18,13 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/memory", get(list))
         .route("/api/memory/search", get(search))
-        .route("/api/memory/{*path}", get(read).put(write).delete(delete))
+        .route(
+            "/api/memory/{*path}",
+            get(read)
+                .put(write)
+                .delete(delete)
+                .layer(axum::extract::DefaultBodyLimit::max(7 * 1024 * 1024)),
+        )
 }
 
 #[derive(Deserialize)]

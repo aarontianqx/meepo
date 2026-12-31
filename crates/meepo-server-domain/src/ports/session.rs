@@ -94,6 +94,7 @@ impl Turn {
 #[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionItem {
+    pub window_id: String,
     pub revision: i64,
     pub queued: u32,
     pub held: u32,
@@ -162,7 +163,29 @@ pub struct AbortOutcome {
 
 #[async_trait]
 pub trait SessionStore: Send + Sync {
-    /// Opens a console `main` session for `user_id` in the space.
+    /// A manager may update one address and receive the resulting directory and interruptions.
+    async fn windows(
+        &self,
+        space: &str,
+        change: Option<(String, i64, crate::windows::WindowChange)>,
+        now: i64,
+    ) -> Result<(Vec<crate::windows::WindowInfo>, Fallout), DomainError>;
+    async fn send_letter(
+        &self,
+        ctx: &super::RunContext,
+        letter: crate::windows::Letter,
+        now: i64,
+    ) -> Result<Value, DomainError>;
+    async fn destinations(
+        &self,
+        ctx: &super::RunContext,
+        query: String,
+    ) -> Result<Value, DomainError>;
+    async fn im_destination(
+        &self,
+        ctx: &super::RunContext,
+        id: &str,
+    ) -> Result<Session, DomainError>;
     async fn create_session(
         &self,
         space_id: &str,

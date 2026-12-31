@@ -34,7 +34,7 @@ function render(admin: boolean, authorized: boolean): string {
         provider: 'docs',
         connection: authorized ? 'selected' : null,
         exec: false,
-        policy: { enabled: true, allowShared: false, allowExec: false },
+        policy: { enabled: true, allowShared: false, automationOnly: true, allowExec: false },
       },
     ],
     connections: [{ id: 'selected', provider: 'docs', label: 'Editor' }],

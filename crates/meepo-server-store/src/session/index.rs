@@ -41,15 +41,16 @@ pub(super) async fn items(
     params: crate::db::Params<'_>,
 ) -> Result<Vec<SessionItem>, StoreError> {
     let stmt = db.statement(&format!(
-        "SELECT {SESSION_COLUMNS},title,chat_label,author,revision,
+        "SELECT {SESSION_COLUMNS},coalesce((SELECT nullif(w.title,'') FROM windows w WHERE w.id=sessions.window_id),title),chat_label,author,revision,
         (SELECT count(*) FROM runs WHERE session_id=sessions.id AND status='queued'),
         (SELECT count(*) FROM runs WHERE session_id=sessions.id AND status IN ('running','dispatched')),
-        (SELECT count(*) FROM schedules WHERE (owner_session_id=sessions.id OR session_id=sessions.id) AND status='active')
+        (SELECT count(*) FROM schedules WHERE (owner_session_id=sessions.id OR session_id=sessions.id) AND status='active'),window_id
         FROM sessions WHERE {condition}"));
     Ok(stmt
         .map(params, |r| {
             Ok(SessionItem {
                 session: session_from_row(r)?,
+                window_id: r.get(19)?,
                 title: r.get(12)?,
                 chat_label: r.get(13)?,
                 author: r.get(14)?,
@@ -89,10 +90,10 @@ pub(super) async fn list(
         db,
         "space_id=$1 AND (closed_at IS NOT NULL)=$2
         AND ($3 IS NULL OR last_active_at<$3 OR (last_active_at=$3 AND id>$4))
-        AND ($5='all' OR $5=CASE WHEN chat_id LIKE 'console:%' THEN 'console' WHEN kind='thread' THEN 'thread'
+        AND ($5='all' OR $5=CASE WHEN channel_id IS NULL THEN 'console' WHEN kind='thread' THEN 'thread'
             WHEN thread_id='_group' THEN 'group' ELSE 'private' END)
-        AND ($6='' OR strpos(lower(coalesce(title,'Conversation without messages')||' '||
-            CASE WHEN chat_id LIKE 'console:%' THEN 'Console · '||substr(chat_id,9)
+        AND ($6='' OR strpos(lower(coalesce((SELECT nullif(w.title,'') FROM windows w WHERE w.id=sessions.window_id),title,'Conversation without messages')||' '||
+            CASE WHEN channel_id IS NULL THEN 'Internal'
             WHEN kind='thread' THEN coalesce('Thread · '||chat_label,'Thread')
             WHEN thread_id='_group' THEN coalesce('Group · '||chat_label,'Group chat')
             ELSE coalesce('Private chat · '||author,'Private chat') END ||' '||coalesce(author,'')),$6)>0)

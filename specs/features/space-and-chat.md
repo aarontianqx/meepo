@@ -10,14 +10,15 @@ Meepo separates **tenant domain boundaries** from **IM bot applications** and **
 [Space: payment-team]  (memory, model ref, instructions, boundWorkerId, requiredTags)
   ├── Channel: payment-feishu-bot  (type='feishu', appId, appSecret, allowedOpenIds, boundChatIds)
   │     ├── Window: p2p chat with Alice          ──► Main Session
-  │     ├── Window: group chat "payment-devs"    ──► Group Main Session + Thread Sessions
-  │     └── Window: group chat "payment-oncall"  ──► Group Main Session + Thread Sessions
+  │     ├── Window: group main stream           ──► Main Session
+  │     └── Window: one topic in that group     ──► Thread Session
+  ├── Internal Window: recurring work           ──► Main Session
   └── Channel: (future Slack / Telegram bot)     ──► Windows sharing the same Space memory & workers
 ```
 
 - **Space**: A user-defined business or personal boundary (a private assistant, a project team, or a support domain). Context, curated memory, transcripts, tickets, and schedules are strictly isolated per Space and never cross space boundaries. Meepo defines no separate "Assistant Persona" database entity — bot persona and domain conventions live in the Space's description, instructions, and curated Memory entries.
 - **Channel**: One IM bot application (`{ id, type, name, appId, appSecret, spaceId, allowedOpenIds, boundChatIds }`) registered in the global `ChannelRegistry` and assigned to **exactly one Space**: every window of the Channel (all of its bound groups and all of its private chats) routes to that Space, so sending two groups of the same bot to different Spaces requires two bot applications. A Space can connect multiple platforms with at most one Channel per platform. Each Channel has its own event connection and deduplication namespace (`channelId`). This gives background and cross-platform work one unambiguous application per platform. See [tool identity](tool-identity.md) for execution authority. Outbound `im_send` calls may address any `chat_id` listed in `boundChatIds` of the session's channel.
-- **Window**: A conversation endpoint under a Channel (`windowId = {channelId}:{chatId}:{subId}`) — a private 1:1 chat, a group's main message stream, or a group thread. Every window routed through a Space's channels shares that Space's memory index, model selection, and enrolled worker pool, while receiving source-window metadata (`chatLabel`) so the agent can adapt tone and context appropriately.
+- **Window**: A [stable Space address](../architecture/domain-model.md#window) for an internal conversation or one IM stream. Every window routed through a Space's channels shares that Space's memory index, model selection, and enrolled worker pool, while receiving source-window metadata (`chatLabel`) so the agent can adapt tone and context appropriately.
 
 _Rationale: Modeling `Channel` between `Space` and `Window` decouples bot credentials from group chats — two bots in the same IM group can belong to different Spaces and be gated independently via `(channelId, chatId)`, while private chats resolve deterministically through their receiving Channel's `spaceId` without requiring per-user pre-binding._
 

@@ -11,7 +11,7 @@ use crate::ports::{MemoryStore, MemoryWrite};
 
 /// Active entries a space may hold.
 pub const MEMORY_MAX_ENTRIES: usize = 500;
-const CONTENT_MAX_BYTES: usize = 65_536;
+const CONTENT_MAX_BYTES: usize = 1_048_576;
 const DESCRIPTION_MAX_CHARS: usize = 200;
 const KEYWORDS_MAX: usize = 10;
 const KEYWORD_MAX_CHARS: usize = 32;
@@ -146,6 +146,54 @@ impl MemoryService {
         Ok(cut_window(entry, offset, limit))
     }
 
+    pub async fn edit(
+        &self,
+        space: &str,
+        path: &str,
+        revision: u64,
+        old: &str,
+        new: &str,
+        actor: MemoryActor,
+    ) -> Result<MemoryMetadata, DomainError> {
+        check_path(path)?;
+        let mut entry = self
+            .store
+            .get_memory(space, path)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("memory entry".into()))?;
+        if revision != entry.meta.revision {
+            return Err(DomainError::Conflict(
+                "Memory changed. Read it again.".into(),
+            ));
+        }
+        if old.is_empty() {
+            entry.content.push_str(new)
+        } else {
+            let Some(start) = entry.content.find(old) else {
+                return Err(DomainError::Validation("Text not found".into()));
+            };
+            let skip = old.chars().next().map_or(0, char::len_utf8);
+            if entry.content[start + skip..].contains(old) {
+                return Err(DomainError::Validation(
+                    "Match is ambiguous. Include surrounding text.".into(),
+                ));
+            }
+            entry.content.replace_range(start..start + old.len(), new);
+        }
+        self.write(
+            space,
+            path,
+            MemoryWriteInput {
+                expected_revision: revision,
+                description: entry.meta.description,
+                content: entry.content,
+                keywords: None,
+                pinned: None,
+            },
+            actor,
+        )
+        .await
+    }
     pub async fn write(
         &self,
         space_id: &str,
@@ -167,7 +215,7 @@ impl MemoryService {
             return Err(refused(
                 Refusal::Validation,
                 "content_too_large",
-                "content exceeds 64 KiB",
+                "content exceeds 1 MiB",
             ));
         }
         let keywords = input.keywords.map(normalize_keywords).transpose()?;

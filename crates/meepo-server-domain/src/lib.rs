@@ -10,6 +10,7 @@ mod console;
 mod cron;
 mod dispatch;
 pub use dispatch::build_dispatch;
+pub mod events;
 pub mod extensions;
 mod housekeeping;
 mod im;
@@ -31,6 +32,7 @@ mod scheduler;
 mod server_tools;
 mod ticket_rules;
 mod webhook;
+pub mod windows;
 mod worker_api;
 
 pub use auth::{

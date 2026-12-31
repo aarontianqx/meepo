@@ -600,7 +600,7 @@ mod agent_tools {
 }
 
 #[tokio::test]
-async fn scheduled_background_work_is_managed_only_by_its_creator_and_can_finish_quietly() {
+async fn a_manager_can_edit_team_work_across_sessions_and_it_can_finish_quietly() {
     let stack = Stack::start().await;
     let space = stack.space().await;
     let c = &stack.console;
@@ -632,11 +632,11 @@ async fn scheduled_background_work_is_managed_only_by_its_creator_and_can_finish
     assert_eq!(c.get(&list).await[0]["nextFireAt"], Value::Null);
     models.extend(vec![
         reply(vec![call(
-            "foreign",
-            "schedule_delete",
-            json!({"scheduleId":id}),
+            "manager",
+            "schedule_update",
+            json!({"scheduleId":id,"instruction":"Check across windows"}),
         )]),
-        reply(vec![text("denied")]),
+        reply(vec![text("updated")]),
         reply(vec![call(
             "edit",
             "schedule_update",
@@ -655,9 +655,15 @@ async fn scheduled_background_work_is_managed_only_by_its_creator_and_can_finish
         )]),
     ]);
     let other = c.open_session(&space.id).await;
-    let run = c.send(other["id"].as_str().unwrap(), "cancel it").await;
+    let run = c
+        .send(other["id"].as_str().unwrap(), "change the team check")
+        .await;
     c.wait_for_status(&run, "completed").await;
     assert_eq!(c.get(&list).await[0]["status"], "paused");
+    assert_eq!(
+        c.get(&list).await[0]["action"]["objective"],
+        "Check across windows"
+    );
     let run = c.send(&space.session_id, "edit and resume").await;
     c.wait_for_status(&run, "completed").await;
     let edited = c.get(&list).await[0].clone();

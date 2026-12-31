@@ -36,6 +36,7 @@ impl Fixture {
                 Mutation::Configure(Policy {
                     enabled: true,
                     allow_shared: true,
+                    automation_only: false,
                     allow_exec: true,
                 }),
                 12,
@@ -277,7 +278,7 @@ async fn binding_probes_never_arm_waits_or_record_usage_and_require_the_lease() 
 }
 
 #[tokio::test]
-async fn shared_identity_requires_the_space_switch_and_is_never_an_executor() {
+async fn shared_identity_requires_the_space_switch_and_exec_is_separately_granted() {
     let f = Fixture::new().await;
     f.policy().await;
     let admin = Actor::manager(f.space.clone());
@@ -299,6 +300,7 @@ async fn shared_identity_requires_the_space_switch_and_is_never_an_executor() {
             Mutation::Configure(Policy {
                 enabled: true,
                 allow_shared: false,
+                automation_only: false,
                 allow_exec: true,
             }),
             100,
@@ -462,4 +464,97 @@ async fn channel_oauth_requires_the_matching_personal_grant_even_when_sharing_is
         }
         f.finish(&run).await;
     }
+}
+
+#[tokio::test]
+async fn unattended_account_and_exec_require_separate_grants() {
+    let f = Fixture::new().await;
+    let a = Actor::manager(f.space.clone());
+    f.store
+        .change(
+            a.clone(),
+            "demo".into(),
+            Mutation::Configure(Policy {
+                enabled: true,
+                allow_shared: true,
+                automation_only: true,
+                allow_exec: true,
+            }),
+            12,
+        )
+        .await
+        .unwrap();
+    let id = f.grant(a.clone(), "service").await;
+    f.store
+        .change(a.clone(), "demo".into(), Mutation::Grant(id, true), 17)
+        .await
+        .unwrap();
+    let run = f.send("a", "thread", "alice", "one").await;
+    assert!(matches!(f.resolve(&run).await, Decision::Missing));
+    let mut exec = request(&run);
+    exec.operation = Operation::Exec;
+    assert!(!matches!(
+        f.store
+            .authorize("w".into(), exec.clone(), vec![], None, 100)
+            .await
+            .unwrap(),
+        Decision::Allow(_)
+    ));
+    f.finish(&run).await;
+    sqlx::query("INSERT INTO runs(id,space_id,session_id,prompt,status,worker_id,dispatch_epoch,lease_expires_at,created_at,updated_at) SELECT 'automated',space_id,session_id,'task','dispatched','w',2,10000,102,102 FROM runs WHERE id=$1").bind(&run).execute(&f.db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO event_sources(id,space_id,namespace) VALUES('demo',$1,'plugin_example')",
+    )
+    .bind(&f.space)
+    .execute(&f.db)
+    .await
+    .unwrap();
+    sqlx::raw_sql("INSERT INTO event_deliveries(source_id,delivery,route,busy,prompt,run_id,check_completion,created_at) VALUES('demo','message','queue','wait','task','automated',false,102); UPDATE runs SET status='running' WHERE id='automated'").execute(&f.db).await.unwrap();
+    exec.run_id = "automated".into();
+    assert!(matches!(
+        f.store
+            .authorize("w".into(), exec, vec![], None, 110)
+            .await
+            .unwrap(),
+        Decision::Allow(_)
+    ));
+}
+
+#[tokio::test]
+async fn a_relay_keeps_the_personal_principal_without_falling_back_to_shared() {
+    use meepo_server_domain::{
+        SessionStore,
+        windows::{Delivery, Letter},
+    };
+    let f = Fixture::new().await;
+    f.policy().await;
+    f.grant(Actor::manager(f.space.clone()), "shared").await;
+    let work = f.store.create_session(&f.space, "owner", 10).await.unwrap();
+    let run = f
+        .send("a", "main", "alice", "ask another conversation")
+        .await;
+    let sender = f.context(&run).await;
+    let relay = f
+        .store
+        .send_letter(
+            &sender,
+            Letter {
+                target: work.id,
+                message: "investigate".into(),
+                delivery: Delivery::Wait,
+            },
+            80,
+        )
+        .await
+        .unwrap();
+    let recipient = relay["runId"].as_str().unwrap();
+    f.start(recipient).await;
+    assert!(!matches!(f.resolve(recipient).await, Decision::Allow(_)));
+    let original =
+        sqlx::query_scalar::<_, String>("SELECT principal FROM access_origins WHERE subject_id=$1")
+            .bind(recipient)
+            .fetch_one(&f.db)
+            .await
+            .unwrap();
+    assert_eq!(original, f.actor("alice").owner);
 }

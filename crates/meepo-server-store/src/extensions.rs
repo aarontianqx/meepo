@@ -177,68 +177,46 @@ impl ExtensionStore for PgStore {
     ) -> Result<Reservation, DomainError> {
         let worker = worker.to_owned();
         let p = p.clone();
-        self.write(move |tx| Box::pin(async move {
-            let run = load_run(tx, &p.run_id).await?;
-            check_owner(&run, &worker, p.dispatch_epoch, now)?;
-            if run.status != RunStatus::Running {
-                return Err(DomainError::Fenced("inactive run".into()).into());
-            }
-            let events = tx.statement(
-                "SELECT event \
-                 FROM run_events \
-                 WHERE run_id=$1 \
-                 AND (((event_fields(event) #>> '{type}')='tool_call' AND (event_fields(event) #>> '{toolCallId}')=$2)
-                   OR ((event_fields(event) #>> '{type}')='subagent' AND (event_fields(event) #>> '{progress,state}')='tool_call'
-                   AND (event_fields(event) #>> '{progress,toolCallId}')=$2))
-                 LIMIT 2",
-            );
-            let mut rows = events.rows(params![p.run_id, p.idempotency_key]).await?;
-            let event = rows
-                .next()
-                .map(|r| r.get::<_, String>(0))
-                .transpose()?
-                .unwrap_or_default();
-            let e: Value = serde_json::from_str(&event).unwrap_or_default();
-            use sha2::Digest;
-            let matches = if e["type"] == "subagent" {
-                let progress = &e["progress"];
-                progress["toolName"] == p.name
-                    && progress["argsDigest"] == format!("{:x}", sha2::Sha256::digest(p.args.to_string()))
-            } else {
-                e["toolName"] == p.name && e["args"] == p.args
-            };
-            if rows.next().is_some() || !matches {
-                return Err(DomainError::Validation(
-                    "call does not match a unique acknowledged event".into(),
-                )
-                .into());
-            }
-            if tx.execute(
-                "INSERT INTO extension_calls(run_id,call_id,binding,alias,started_at)
+        self.write(move |tx| {
+            Box::pin(async move {
+                let run = load_run(tx, &p.run_id).await?;
+                check_owner(&run, &worker, p.dispatch_epoch, now)?;
+                if run.status != RunStatus::Running {
+                    return Err(DomainError::Fenced("inactive run".into()).into());
+                }
+                verify_call(tx, &p).await?;
+                if tx
+                    .execute(
+                        "INSERT INTO extension_calls(run_id,call_id,binding,alias,started_at)
                  VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
-                params![p.run_id, p.idempotency_key, p.binding_id, p.name, now],
-            ).await? == 1
-            {
-                return Ok(Reservation::New);
-            }
-            let (binding, result, error): (String, Option<String>, Option<String>) = tx.one(
-                "SELECT binding,result,error \
+                        params![p.run_id, p.idempotency_key, p.binding_id, p.name, now],
+                    )
+                    .await?
+                    == 1
+                {
+                    return Ok(Reservation::New);
+                }
+                let (binding, result, error): (String, Option<String>, Option<String>) = tx
+                    .one(
+                        "SELECT binding,result,error \
                  FROM extension_calls \
                  WHERE run_id=$1 \
                  AND call_id=$2",
-                params![p.run_id, p.idempotency_key],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            ).await?;
-            if Some(binding) != p.binding_id {
-                return Err(DomainError::Conflict("binding changed".into()).into());
-            }
-            Ok(Reservation::Completed(match result {
-                Some(v) => Ok(serde_json::from_str(&v)?),
-                None => Err(DomainError::Conflict(
-                    error.unwrap_or_else(|| "outcome_unknown".into()),
-                )),
-            }))
-        }))
+                        params![p.run_id, p.idempotency_key],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .await?;
+                if Some(binding) != p.binding_id {
+                    return Err(DomainError::Conflict("binding changed".into()).into());
+                }
+                Ok(Reservation::Completed(match result {
+                    Some(v) => Ok(serde_json::from_str(&v)?),
+                    None => Err(DomainError::Conflict(
+                        error.unwrap_or_else(|| "outcome_unknown".into()),
+                    )),
+                }))
+            })
+        })
         .await
     }
     async fn finish_call(
@@ -292,5 +270,73 @@ impl ExtensionStore for PgStore {
             })
         })
         .await
+    }
+}
+
+pub(crate) async fn verify_call(
+    tx: &crate::db::Connection,
+    p: &ToolCallParams,
+) -> Result<(), crate::error::StoreError> {
+    let events = tx.statement(
+                "SELECT event \
+                 FROM run_events \
+                 WHERE run_id=$1 \
+                 AND (((event_fields(event) #>> '{type}')='tool_call' AND (event_fields(event) #>> '{toolCallId}')=$2)
+                   OR ((event_fields(event) #>> '{type}')='subagent' AND (event_fields(event) #>> '{progress,state}')='tool_call'
+                   AND (event_fields(event) #>> '{progress,toolCallId}')=$2))
+                 LIMIT 2",
+            );
+    let mut rows = events.rows(params![p.run_id, p.idempotency_key]).await?;
+    let event = rows
+        .next()
+        .map(|r| r.get::<_, String>(0))
+        .transpose()?
+        .unwrap_or_default();
+    let e: Value = serde_json::from_str(&event).unwrap_or_default();
+    if rows.next().is_some() || !matches_call(&e, &p.name, &p.args) {
+        return Err(DomainError::Validation(
+            "call does not match a unique acknowledged event".into(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+// The journal preserves the actual model call. Only the adapter unwraps deferred arguments.
+fn matches_call(event: &Value, name: &str, args: &Value) -> bool {
+    use sha2::Digest;
+    let child = event["type"] == "subagent";
+    let call = if child { &event["progress"] } else { event };
+    let expected = if call["toolName"] == name {
+        args
+    } else if call["toolName"] == "tool_call" {
+        &serde_json::json!({"name":name,"arguments":args})
+    } else {
+        return false;
+    };
+    if child {
+        call["argsDigest"] == format!("{:x}", sha2::Sha256::digest(expected.to_string()))
+    } else {
+        call["args"] == *expected
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use sha2::Digest;
+    #[test]
+    fn deferred_receipts_bind_both_the_inner_tool_and_its_arguments() {
+        let args = json!({"query":"queues"});
+        let wrapped = json!({"name":"lookup","arguments":args});
+        let digest = format!("{:x}", sha2::Sha256::digest(wrapped.to_string()));
+        for e in [
+            json!({"toolName":"tool_call","args":wrapped}),
+            json!({"type":"subagent","progress":{"toolName":"tool_call","argsDigest":digest}}),
+        ] {
+            assert!(matches_call(&e, "lookup", &args));
+            assert!(!matches_call(&e, "other", &args));
+            assert!(!matches_call(&e, "lookup", &json!({})));
+        }
     }
 }

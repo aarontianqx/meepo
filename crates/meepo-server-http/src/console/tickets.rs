@@ -36,6 +36,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/tickets/{id}/dispatch", post(dispatch_ticket))
         .route("/api/schedules", get(list_schedules).post(create_schedule))
         .route("/api/schedules/{id}", axum::routing::patch(change_schedule))
+        .route("/api/schedules/{id}/transfer", post(transfer))
         .route("/api/schedules/{id}/cancel", post(cancel_schedule))
         .route(
             "/api/spaces/{id}/webhook-token",
@@ -272,4 +273,15 @@ fn webhook_token(credentials: &Credentials) -> Option<String> {
         .as_ref()
         .filter(|bearer| bearer.starts_with(WEBHOOK_TOKEN_PREFIX))
         .cloned()
+}
+
+async fn transfer(
+    State(state): Shared,
+    Extension(who): Extension<Identity>,
+    Path(id): Path<String>,
+    Body(body): Body<meepo_server_domain::windows::Handover>,
+) -> Result<Json<Schedule>, ApiError> {
+    Ok(Json(
+        state.console.transfer_schedule(&who, &id, body).await?,
+    ))
 }

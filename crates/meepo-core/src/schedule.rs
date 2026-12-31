@@ -40,6 +40,8 @@ pub enum ScheduleAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin_session_id: Option<String>,
     },
+    /// Resolve the active conversation at fire time, across resets.
+    ResumeWindow { window_id: String, prompt: String },
     /// Each fire queues a turn in an existing session.
     ResumeSession { session_id: String, prompt: String },
 }
@@ -84,6 +86,10 @@ pub struct Schedule {
     pub action: ScheduleAction,
     pub status: ScheduleStatus,
     pub policy: SchedulePolicy,
+    pub team: bool,
+    pub transferred_by: Option<String>,
+    pub transferred_at: Option<i64>,
+    pub report_to: Option<String>,
     pub owner_session_id: Option<String>,
     pub revision: u32,
     pub fire_count: u32,

@@ -356,7 +356,7 @@ impl Agent {
                 if cut > 0 && count(&self.messages[cut - 1..cut]) > w * KEEP_PERCENT / 100 {
                     text.push_str("\n[Incomplete recent-history excerpt]\n");
                     text.push_str(last_bytes(
-                        chunks.last().map_or("", String::as_str),
+                        &visible_excerpt(&self.messages[cut - 1]),
                         EXCERPT_BYTES.min(w as usize / 2),
                     ));
                 }
@@ -553,6 +553,14 @@ async fn request_summary(
     (Summary::Text(text), usage)
 }
 
+// A degraded excerpt may be persisted outside the private journal.
+fn visible_excerpt(message: &Message) -> String {
+    match message {
+        Message::Assistant { parts, .. } | Message::User { parts } => texts(parts),
+        Message::ToolResult { .. } => "[tool result omitted]".into(),
+    }
+}
+
 /// The conversation as plain text for the summarizer: roles in brackets, tool arguments as
 /// JSON, long tool results cut, reasoning kept as text and its signatures left out.
 pub fn conversation_text(messages: &[Message]) -> String {
@@ -735,6 +743,7 @@ mod tests {
                 is_error: false,
             },
         ];
+        assert_eq!(visible_excerpt(&messages[1]), "ok");
         assert_eq!(
             conversation_text(&messages),
             "[User]: hi\n\n[Assistant thinking]: hmm\n\n[Assistant]: ok\n\n\

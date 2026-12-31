@@ -458,17 +458,17 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     } else {
         None
     };
-    let discovery = if run.snapshot.settings.tool_discovery {
-        let local = run.extensions.iter().map(|e| e.spec.name.clone());
-        let remote = run
-            .server_tools
-            .iter()
-            .filter(|s| s.binding.is_some())
-            .map(|s| s.name.clone());
-        meepo_agent::Discovery::defer(&mut tools, local.chain(remote))
-    } else {
-        None
-    };
+    let local = run
+        .extensions
+        .iter()
+        .filter(|e| e.deferred)
+        .map(|e| e.spec.name.clone());
+    let remote = run
+        .server_tools
+        .iter()
+        .filter(|s| s.binding.as_ref().is_some_and(|b| b.deferred))
+        .map(|s| s.name.clone());
+    meepo_agent::Discovery::defer(&mut tools, local.chain(remote));
     let delivery = match run.task {
         Task::Session { .. } => Delivery::Chat,
         Task::Ticket { .. } => Delivery::TicketResult,
@@ -504,7 +504,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
         Ok(agent) => agent,
         Err(error) => return failed(error.to_string(), "journal"),
     };
-    agent.set_discovery(discovery);
+
     agent.set_context(runtime.clone());
 
     let sink = ChannelSink {

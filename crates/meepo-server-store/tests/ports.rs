@@ -310,6 +310,7 @@ mod claiming {
         use meepo_server_domain::{ChatMessage, HistoryEntry, OpenWindow};
         let f = fixture(true).await;
         enroll(&f, "w1", 4).await;
+        f._dir.bind(&f.space_id, "ch").await;
         let session = f
             .store
             .open_window(
@@ -409,6 +410,7 @@ mod claiming {
             f.store.take_input(
                 "w1",
                 meepo_protocol::notice::TakeInputParams {
+                    finishing: false,
                     run_id: first.id.clone(),
                     dispatch_epoch: 2,
                     batch_id: "batch".into(),
@@ -466,6 +468,7 @@ mod claiming {
             f.store.take_input(
                 "w1",
                 TakeInputParams {
+                    finishing: false,
                     run_id: first.id.clone(),
                     dispatch_epoch: 1,
                     batch_id: batch.into(),
@@ -594,6 +597,7 @@ mod claiming {
                 .unwrap()
         );
         let request = meepo_protocol::notice::TakeInputParams {
+            finishing: false,
             run_id: first.id,
             dispatch_epoch: 1,
             batch_id: "one".into(),
@@ -1559,6 +1563,7 @@ mod continuity {
                 .is_err()
         );
         let input = meepo_protocol::notice::TakeInputParams {
+            finishing: false,
             run_id: report.run_id.clone(),
             dispatch_epoch: 1,
             batch_id: "batch".into(),
@@ -1689,4 +1694,108 @@ async fn process_wakes_are_atomic_scoped_and_not_replayed_after_close() {
             .retire,
         report.notify
     );
+}
+
+#[tokio::test]
+async fn event_delivery_survives_pause_replay_steering_and_session_close() {
+    use meepo_protocol::notice::TakeInputParams;
+    use meepo_server_domain::events::{EventStore, EventUpdate, Operation, Request, Source};
+    let f = fixture(true).await;
+    enroll(&f, "w1", 2).await;
+    let schema = sqlx::query_scalar::<_, String>("SELECT 'plugin_'||current_schema()")
+        .fetch_one(&f._dir.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(&format!("CREATE SCHEMA {schema};
+    CREATE FUNCTION {schema}.handle(text,text,jsonb,bigint) RETURNS jsonb LANGUAGE sql AS $$
+    SELECT CASE WHEN $2='ingress' THEN $3->'body'
+                WHEN $2='check' THEN jsonb_build_object('correction','Verify missing receipts')
+                WHEN $2='settle' THEN jsonb_build_object('complete',true) ELSE '{{}}'::jsonb END $$"))
+        .execute(&f._dir.pool).await.unwrap();
+    let src = Source {
+        id: "alerts".into(),
+        namespace: schema.clone(),
+        space: f.space_id.clone(),
+    };
+    f.store.install(src.clone()).await.unwrap();
+    let set = |mode: &str, revision| {
+        f.store.sources(
+            &f.space_id,
+            Some((
+                "owner".into(),
+                EventUpdate {
+                    id: "alerts".into(),
+                    mode: mode.into(),
+                    revision,
+                    audience: "members".into(),
+                },
+            )),
+        )
+    };
+    set("paused", 1).await.unwrap();
+    let send = |id: &str, busy: &str| {
+        f.store.apply(Operation{source:src.clone(),now:1,input:json!({"deliveries":[{"id":id,"route":"desk","busy":busy,"check":true,"merge":"batch","prompt":format!("request {id}")}]}),request:Request::Ingress{path:"input".into()}})
+    };
+    send("one", "wait").await.unwrap();
+    send("one", "wait").await.unwrap();
+    send("two", "wait").await.unwrap();
+    assert!(f.store.claim_runs("w1", LEASE, 2).await.unwrap().is_empty());
+    assert_eq!(set("active", 2).await.unwrap()[0].pending, 2);
+    let tick = || {
+        f.store.apply(Operation {
+            source: src.clone(),
+            now: 3,
+            input: json!({}),
+            request: Request::Tick,
+        })
+    };
+    tick().await.unwrap();
+    let r = claim_one(&f, "w1", 4).await;
+    f.store
+        .append_events("w1", &r.id, 1, vec![started("w1")], 5)
+        .await
+        .unwrap();
+    send("three", "steer").await.unwrap();
+    let pull = |batch: &str, finishing| {
+        f.store.take_input(
+            "w1",
+            TakeInputParams {
+                run_id: r.id.clone(),
+                dispatch_epoch: 1,
+                batch_id: batch.into(),
+                finishing,
+            },
+            6,
+        )
+    };
+    assert_eq!(pull("a", true).await.unwrap(), ["request three"]);
+    assert!(pull("b", false).await.unwrap().is_empty());
+    assert_eq!(pull("c", true).await.unwrap(), ["Verify missing receipts"]);
+    assert_eq!(pull("c", true).await.unwrap(), ["Verify missing receipts"]);
+    send("late", "steer").await.unwrap();
+    assert_eq!(pull("c", true).await.unwrap(), ["Verify missing receipts"]);
+    assert_eq!(pull("d", true).await.unwrap(), ["request late"]);
+    assert!(pull("e", true).await.unwrap().is_empty());
+    f.store
+        .append_events("w1", &r.id, 1, vec![completed(2)], 7)
+        .await
+        .unwrap();
+    tick().await.unwrap();
+    assert_eq!(
+        f.store.sources(&f.space_id, None).await.unwrap()[0].pending,
+        0
+    );
+    f.store
+        .close_session(r.session_id.as_ref().unwrap(), 8)
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(send("four", "wait"), send("five", "wait"));
+    a.unwrap();
+    b.unwrap();
+    let next = claim_one(&f, "w1", 9).await;
+    assert_ne!(next.session_id, r.session_id);
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&f._dir.pool)
+        .await
+        .unwrap();
 }

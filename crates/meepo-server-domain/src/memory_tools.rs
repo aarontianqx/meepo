@@ -15,17 +15,24 @@ use crate::server_tools::ServerTool;
 
 const PAGE_MAX: u64 = 50;
 
-/// The five memory tools over one service.
+/// The memory tools over one service.
 pub fn memory_tools(memory: Arc<MemoryService>) -> Vec<Arc<dyn ServerTool>> {
-    [Op::List, Op::Search, Op::Read, Op::Write, Op::Delete]
-        .into_iter()
-        .map(|op| {
-            Arc::new(MemoryTool {
-                op,
-                memory: memory.clone(),
-            }) as Arc<dyn ServerTool>
-        })
-        .collect()
+    [
+        Op::List,
+        Op::Search,
+        Op::Read,
+        Op::Write,
+        Op::Edit,
+        Op::Delete,
+    ]
+    .into_iter()
+    .map(|op| {
+        Arc::new(MemoryTool {
+            op,
+            memory: memory.clone(),
+        }) as Arc<dyn ServerTool>
+    })
+    .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -34,6 +41,7 @@ enum Op {
     Search,
     Read,
     Write,
+    Edit,
     Delete,
 }
 
@@ -71,6 +79,13 @@ struct WriteArgs {
     input: MemoryWriteInput,
 }
 
+#[derive(Deserialize)]
+struct EditArgs {
+    path: String,
+    expected_revision: u64,
+    old_text: String,
+    new_text: String,
+}
 #[derive(Deserialize)]
 struct DeleteArgs {
     path: String,
@@ -112,6 +127,12 @@ impl Op {
                 json!({"type": "object", "required": ["path"], "properties": {
                     "path": path, "offset": {"type":"integer","minimum":0}, "limit": bytes, "tail": bytes}}),
                 ToolEffect::Read,
+            ),
+            Op::Edit => (
+                "memory_edit",
+                "Edit part of an existing shared entry at its current revision. Replace one exact unique old_text, or append with empty old_text. Preserve metadata.",
+                json!({"type":"object","required":["path","expected_revision","old_text","new_text"],"properties":{"path":path,"expected_revision":{"type":"integer","minimum":1},"old_text":{"type":"string"},"new_text":{"type":"string"}}}),
+                ToolEffect::Write,
             ),
             Op::Write => (
                 "memory_write",
@@ -188,6 +209,22 @@ impl ServerTool for MemoryTool {
                     })),
                     other => json_of(&other?),
                 }
+            }
+            Op::Edit => {
+                let a: EditArgs = args(input)?;
+                json_of(
+                    &self
+                        .memory
+                        .edit(
+                            space,
+                            &a.path,
+                            a.expected_revision,
+                            &a.old_text,
+                            &a.new_text,
+                            actor(),
+                        )
+                        .await?,
+                )
             }
             Op::Write => {
                 let a: WriteArgs = args(input)?;

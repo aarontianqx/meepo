@@ -30,7 +30,7 @@ All timestamps are Unix epoch milliseconds in UTC (`integer`). Identifiers (`id`
 
 ### Managed tool accounts
 
-- Each (Space, provider) policy has three booleans: `enabled`, `allowShared` and `allowExec`. Absent policies grant nothing.
+- Each (Space, provider) policy has four booleans, `enabled`, `allowShared`, `automationOnly` (default true) and `allowExec`. Absent policies grant nothing.
 - A Connection stores an owner (IM principal or shared Space), provider, verified account ID, display label, encrypted credentials and revision. The owner, provider and account ID are unique together.
 - One grant per Space, owner and provider records a grant ID, nullable Connection ID and a custom execution flag. A null selection preserves revocation. Running work pins a grant ID per provider until the Run ends. See [Tool accounts](../features/tool-identity.md) for lifetime and selection.
 
@@ -146,6 +146,12 @@ _Rationale: Credentials change with the upstream service and models change with 
 
 ## 4. Sessions, Transcripts, and Memory
 
+### Window
+
+A Window gives callers a stable address when the current Session may end. Store an opaque `win_` ID, Space, creation time, title (160 characters), description (512 characters), revision, archive state and last mail reset time. Names are optional, single-line and need not be unique. Internal Windows have no channel address. An IM Window is unique by Space, Channel, application ID, chat and sub-address. Recheck the application and current group binding or private admission before delivery. Replacing the bot cannot silently redirect an old address.
+
+Each Window has at most one open Session. Opening it concurrently yields the same Session. Closing retires the execution context and leaves the address intact. Archiving an internal Window closes its Session and pauses Window schedules in the same transaction. Restoring permits a new Session without resuming timers. Directed links connect distinct Windows within one Space. Store each pair once, at most 256 outgoing per Window. Links confer no authority and copy no history.
+
 ### Session
 
 | Field             | Type                             | Constraints & Semantics                                                                                       |
@@ -153,9 +159,9 @@ _Rationale: Credentials change with the upstream service and models change with 
 | `id`              | `string`                         | Primary key.                                                                                                  |
 | `spaceId`         | `string`                         | Owning space.                                                                                                 |
 | `channelId`       | `string?`                        | Owning IM channel (`''` or absent for console/API-created sessions).                                          |
-| `windowId`        | `string?`                        | Derived IM address `{channelId}:{chatId}:{subId}`.                                                            |
+| `windowId`        | `string`                         | Stable Window ID.                                                                                             |
 | `kind`            | `'main' \| 'thread'`             | `main` follows space rebinds and supports `/new`; `thread` stays pinned to its initial worker.                |
-| `chatId`          | `string`                         | IM `chat_id` (or `console:<userId>` for API-opened sessions).                                                 |
+| `chatId`          | `string`                         | IM `chat_id` or empty for internal Sessions.                                                                  |
 | `threadId`        | `string`                         | Thread identifier (`senderOpenId` for p2p, `'_group'` for group main stream, `thread_id` for thread).         |
 | `anchorMessageId` | `string?`                        | Root IM message ID used as the reply target for outbound cards and notifications.                             |
 | `prewarmCardId`   | `string?`                        | Card entity that spawned the thread; claimed once (atomically cleared) by the first run that streams into it. |
@@ -178,6 +184,10 @@ The Server stores `muted` (boolean, default false) for each group thread. It gov
   - `{ sessionId, coversThroughSeq, summary (≤ 32 KiB), degraded: boolean, createdAt }`.
   - Disposable prefix summary cache accelerating cold recovery from the transcript (a worker that resumes from its own journal does not read it); raw `SessionEvent` rows are never mutated or deleted, and `degraded = true` caches are excluded from snapshot reuse so future cold starts retry from raw events.
 
+### Event sources and receipts
+
+A source records immutable ID, Space, schema namespace, mode, audience and revision. A route maps (source, business key) to one current Session. A delivery records (source, delivery ID), route, ordinal, creation time, prompt, busy policy, optional merge key, completion check flag, optional Run and outcome (pending until skipped, complete or incomplete). One correction per Run stores the batch ID and prompt. Each (Run, call ID) receipt binds the tool handle and JSON result. Plugin-specific records remain in a separate schema keyed by source. See [Event sources](../features/event-sources.md).
+
 ### MemoryEntry
 
 Keyed uniquely by `(spaceId, path)`:
@@ -188,7 +198,7 @@ Keyed uniquely by `(spaceId, path)`:
 | `path`        | `string`      | `1–5` slash-separated segments, each matching `[a-z0-9][a-z0-9_-]{0,63}`.                                   |
 | `description` | `string`      | Required single-line summary (`1–200` chars, no CR/LF).                                                     |
 | `keywords`    | `string[]`    | `0–10` non-empty strings, each `1–32` chars.                                                                |
-| `content`     | `string`      | UTF-8 Markdown body (`≤ 64 KiB`).                                                                           |
+| `content`     | `string`      | UTF-8 Markdown body (`≤ 1 MiB`).                                                                            |
 | `revision`    | `integer`     | Monotonic per `(spaceId, path)` starting at `1`. Preserved across deletion via tombstone (`deleted` flag).  |
 | `pinned`      | `boolean`     | Prioritized in browse ordering and search ranking.                                                          |
 | `updatedAt`   | `integer`     | Last write timestamp.                                                                                       |
@@ -242,9 +252,9 @@ At most one question per session is `open`: opening a question supersedes the pr
 
 ### Schedule & ScheduleFire
 
-- **Schedule** stores `id`, `spaceId`, `createdByUserId`, `createdAt`, `ownerSessionId?`, `revision` and `status` (`active`, `paused`, `done` or `deleted`).
+- **Schedule** stores `id`, `spaceId`, `createdByUserId`, `createdAt`, `ownerSessionId?`, `team`, `transferredBy?`, `transferredAt?`, `reportTo?`, `revision` and `status` (`active`, `paused`, `done` or `deleted`).
   - `timing` is `{kind: "at", at}`, `{kind: "interval", seconds}` or `{kind: "cron", expression, timezone?}`.
-  - `action` is `{kind: "create_ticket", objective, contextSummary?, requiredTags?, originSessionId?}` or `{kind: "resume_session", sessionId, prompt}`.
+  - `action` is `{kind: "create_ticket", objective, contextSummary?, requiredTags?, originSessionId?}` or a follow-up with `{kind: "resume_session", sessionId, prompt}` or `{kind: "resume_window", windowId, prompt}`.
   - `policy` contains `busyPolicy?` (`wait`, `coalesce` or `if_idle`), `notification` (`always` or `when_needed`), `endAt?` and `maxFires?`. Time fields use Unix milliseconds.
   - `cursor` anchors the next search. `fireCount`, `lastFiredAt?`, `lastScheduledAt?` and `lastOutcome?` record decisions separately from execution results.
 - **ScheduleFire** records `scheduleId`, `scheduledAt`, `firedAt`, `coalescedCount`, `conditional`, `outcome` (`queued`, `created`, `coalesced` or `skipped_busy`) and `workId?` for the emitted Run or Ticket. See [scheduling rules](../features/triggers-and-scheduling.md).

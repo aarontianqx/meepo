@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import type { SessionItem } from '../../api/contract.generated';
-import { mergeSessions } from './useSessions';
+import { mergeSessions, readPins } from './useSessions';
 
 vi.hoisted(() => {
   vi.stubGlobal('localStorage', { getItem: () => null });
@@ -13,7 +13,8 @@ function item(id: string, revision: number): SessionItem {
     revision,
     kind: 'main',
     status: 'idle',
-    chatId: 'console:test',
+    windowId: `win_${id}`,
+    chatId: '',
     threadId: id,
     spaceId: 'space',
     title: 'First',
@@ -43,4 +44,31 @@ it('filters new stream rows by the active source and author', () => {
   const row = { ...item('a', 1), author: 'Example' };
   expect(mergeSessions([], [row], { ...filter, search: 'EXAM' })).toEqual([row]);
   expect(mergeSessions([], [row], { ...filter, source: 'thread' })).toEqual([]);
+});
+
+it('keeps bounded, distinct conversation IDs per viewer without caching their content', () => {
+  const storage = vi.spyOn(localStorage, 'getItem');
+  storage.mockReturnValueOnce('invalid');
+  expect(readPins('a')).toEqual([]);
+  storage.mockReturnValueOnce(
+    JSON.stringify([
+      'ses_a',
+      'ses_a',
+      7,
+      '../other',
+      ...Array.from({ length: 10 }, (_, i) => 'ses_' + i),
+    ])
+  );
+  expect(readPins('b')).toEqual([
+    'ses_a',
+    'ses_0',
+    'ses_1',
+    'ses_2',
+    'ses_3',
+    'ses_4',
+    'ses_5',
+    'ses_6',
+  ]);
+  expect(storage).toHaveBeenLastCalledWith('b');
+  storage.mockRestore();
 });

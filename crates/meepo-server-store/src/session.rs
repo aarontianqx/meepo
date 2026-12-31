@@ -26,28 +26,57 @@ const CONSOLE_NOTE_PREFIX: &str = "[Console message from ";
 
 #[async_trait]
 impl SessionStore for PgStore {
+    async fn windows(
+        &self,
+        space: &str,
+        change: Option<(String, i64, meepo_server_domain::windows::WindowChange)>,
+        now: i64,
+    ) -> Result<(Vec<meepo_server_domain::windows::WindowInfo>, Fallout), DomainError> {
+        let space = space.to_owned();
+        self.write(move |db| Box::pin(crate::windows::manage(db, space, change, now)))
+            .await
+    }
+    async fn send_letter(
+        &self,
+        ctx: &meepo_server_domain::RunContext,
+        letter: meepo_server_domain::windows::Letter,
+        now: i64,
+    ) -> Result<Value, DomainError> {
+        let ctx = ctx.clone();
+        self.write(move |db| Box::pin(crate::windows::send(db, ctx, letter, now)))
+            .await
+    }
+    async fn destinations(
+        &self,
+        ctx: &meepo_server_domain::RunContext,
+        query: String,
+    ) -> Result<Value, DomainError> {
+        let ctx = ctx.clone();
+        self.read(move |db| Box::pin(crate::windows::destinations(db, ctx, query)))
+            .await
+    }
+    async fn im_destination(
+        &self,
+        ctx: &meepo_server_domain::RunContext,
+        id: &str,
+    ) -> Result<Session, DomainError> {
+        let (ctx, id) = (ctx.clone(), id.to_owned());
+        self.read(move |db| Box::pin(crate::windows::im(db, ctx, id)))
+            .await
+    }
     async fn create_session(
         &self,
         space_id: &str,
-        user_id: &str,
+        _user_id: &str,
         now: i64,
     ) -> Result<Session, DomainError> {
-        let (space_id, user_id) = (space_id.to_owned(), user_id.to_owned());
+        let space_id = space_id.to_owned();
         self.write(move |tx| {
             Box::pin(async move {
                 load_space(tx, &space_id).await?;
                 let id = new_id("ses");
                 tx.execute(
-                    "INSERT INTO sessions (id, space_id, kind, chat_id, thread_id, created_at,
-                 last_active_at) VALUES ($1, $2, 'main', $3, $4, $5, $5)",
-                    params![
-                        id,
-                        space_id,
-                        format!("console:{user_id}"),
-                        new_id("th"),
-                        now
-                    ],
-                )
+                    "INSERT INTO sessions(id,space_id,created_at,last_active_at) VALUES($1,$2,$3,$3)", params![id, space_id,now])
                 .await?;
                 load_session(tx, &id).await
             })

@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Details {
+    #[serde(default)]
+    pub mail: bool,
     pub manual: bool,
     pub waiting: bool,
     pub model: Option<String>,
@@ -131,6 +133,9 @@ pub(super) fn panel(card: &CardState, phase: Phase) -> Value {
         "执行结束"
     };
     let mut header = vec![status.to_string()];
+    if d.mail {
+        header.insert(0, "来自其他会话".to_owned());
+    }
     if let Some(model) = &d.model {
         header.push(model.clone())
     }

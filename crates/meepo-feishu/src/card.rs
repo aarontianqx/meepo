@@ -193,6 +193,11 @@ impl CardState {
             RunStatus::Running => "正在处理",
             _ => return,
         };
+        let label = if self.details.mail {
+            format!("来自其他会话 · {label}")
+        } else {
+            label.to_owned()
+        };
         // A slow run should look live without spending the platform budget on a stopwatch.
         let seconds = elapsed_ms.max(0) / 1000;
         let bucket = if seconds < 60 {

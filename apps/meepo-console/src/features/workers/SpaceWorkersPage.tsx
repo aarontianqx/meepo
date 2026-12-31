@@ -45,7 +45,7 @@ export function SpaceWorkersPage(): React.JSX.Element {
     if (!impact) return;
     const ok = await confirm({
       title: `Make ${hostname} the primary worker?`,
-      message: `${impact.mainSessions} main conversations move, interrupting ${impact.mainHeld} dispatched or running turns. ${impact.mainQueued} queued inputs follow the new binding. Files and journals stay on the previous worker. Threads and tickets keep their current workers.`,
+      message: `${impact.mainSessions} main conversations, including internal windows and their follow-ups, move, interrupting ${impact.mainHeld} dispatched or running turns. ${impact.mainQueued} queued inputs follow the new binding. Files and journals stay on the previous worker. Threads and tickets keep their current workers.`,
       confirmLabel: 'Make primary',
     });
     if (!ok) return;

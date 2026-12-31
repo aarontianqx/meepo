@@ -23,6 +23,7 @@ async fn open() -> (PgStore, String, TestDb) {
         ..NewSpace::default()
     };
     let space = store.create_space("owner", input, 0).await.unwrap().id;
+    dir.bind(&space, CHANNEL).await;
     (store, space, dir)
 }
 

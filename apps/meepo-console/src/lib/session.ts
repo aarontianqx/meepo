@@ -14,7 +14,7 @@ export function sessionWhere(session: SessionItem): string {
   const label = session.chatLabel && session.chatLabel !== '私聊' ? session.chatLabel : undefined;
   switch (flavor) {
     case 'console':
-      return `Console · ${session.chatId.slice('console:'.length)}`;
+      return 'Internal window';
     case 'private':
       return session.author ? `Private chat · ${session.author}` : 'Private chat';
     case 'group':

@@ -26,5 +26,9 @@ export function actionLabel(action: Schedule['action']): string {
 }
 
 export function actionKindLabel(action: Schedule['action']): string {
-  return action.kind === 'create_ticket' ? 'Creates a ticket' : 'Resumes a conversation';
+  return action.kind === 'create_ticket'
+    ? 'Creates a ticket'
+    : action.kind === 'resume_window'
+      ? 'Follows a window'
+      : 'Resumes a conversation';
 }

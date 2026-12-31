@@ -15,15 +15,19 @@ pub(super) async fn apply(
     match change {
         Mutation::Configure(v) if a.admin => {
             db.execute(
-                "INSERT INTO access_policy(space_id,provider_key,enabled,allow_shared,allow_exec) VALUES($1,$2,$3,$4,$5)
+            "UPDATE access_grants SET id=gen_random_uuid()::text WHERE owner=$1 AND provider_key=$2 AND
+            space_id=$3 AND EXISTS (SELECT FROM access_policy WHERE provider_key=$2 AND space_id=$3 AND
+            (allow_shared<>$4 OR automation_only<>$5))",params![a.owner,p,a.space,v.allow_shared,v.automation_only]).await?;
+            db.execute(
+                "INSERT INTO access_policy(space_id,provider_key,enabled,allow_shared,allow_exec,automation_only) VALUES($1,$2,$3,$4,$5,$6)
                  ON CONFLICT(space_id, provider_key) DO UPDATE
-                 SET enabled=excluded.enabled, allow_shared=excluded.allow_shared, allow_exec=excluded.allow_exec",
+                 SET enabled=excluded.enabled, allow_shared=excluded.allow_shared,automation_only=excluded.automation_only, allow_exec=excluded.allow_exec",
                 params![
                     a.space,
                     p,
                     v.enabled,
                     v.allow_shared,
-                    v.allow_exec
+                    v.allow_exec,v.automation_only
                 ],
             ).await?;
             db.execute(
@@ -83,9 +87,6 @@ pub(super) async fn apply(
             ).await?;
         }
         Mutation::Grant(id, exec) => {
-            if a.admin && exec {
-                return Err(denied().into());
-            }
             let valid: bool = db.one(
                 "SELECT EXISTS(SELECT 1 FROM access_connections c JOIN access_policy p ON
                  p.provider_key=c.provider_key WHERE p.space_id=$1 AND c.owner=$2 AND c.provider_key=$3 AND c.id=$4 AND

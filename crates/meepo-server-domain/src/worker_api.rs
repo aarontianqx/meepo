@@ -32,6 +32,7 @@ const SNAPSHOT_PAGE_BYTES: usize = 512 * 1024;
 pub struct WorkerApi {
     store: Arc<dyn WorkerStore>,
     clock: Arc<dyn Clock>,
+    pub events: Option<Arc<dyn crate::events::Events>>,
     pub extensions: Option<Arc<dyn crate::extensions::ExtensionHost>>,
     tools: ServerTools,
     heartbeat_sec: u32,
@@ -46,6 +47,7 @@ impl WorkerApi {
     ) -> WorkerApi {
         WorkerApi {
             extensions: None,
+            events: None,
             store,
             clock,
             tools,
@@ -274,6 +276,19 @@ impl WorkerApi {
         params: ToolCallParams,
         upload: Option<(Option<String>, crate::Upload)>,
     ) -> Result<ToolCallResult, DomainError> {
+        if params
+            .binding_id
+            .as_deref()
+            .is_some_and(|b| b.starts_with("event_"))
+        {
+            let host = self
+                .events
+                .as_ref()
+                .ok_or_else(|| DomainError::Fenced("Events unavailable".into()))?;
+            return Ok(ToolCallResult {
+                result: host.invoke(worker_id, &params).await?,
+            });
+        }
         if params.binding_id.is_some() {
             let host = self
                 .extensions
@@ -385,6 +400,7 @@ impl WorkerApi {
             }
         };
         Ok(PrepareResult {
+            links: source.links,
             window: source.window,
             conditional: source.conditional,
             base,
@@ -515,6 +531,16 @@ impl WorkerApi {
                 && let Some(host) = &self.extensions
             {
                 tools.extend(host.dispatch(&c.run).await?);
+            }
+            if c.private_share.is_none()
+                && let Some(host) = &self.events
+            {
+                let extra = host.dispatch(&c.run).await?;
+                for spec in extra {
+                    if !tools.iter().any(|t| t.name == spec.name) {
+                        tools.push(spec)
+                    }
+                }
             }
             if let Some(dispatch) = self
                 .store

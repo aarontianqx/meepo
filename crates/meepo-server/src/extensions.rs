@@ -260,6 +260,7 @@ impl ExtensionHost for Host {
                 export_name: e.original.clone(),
                 generation: e.version.clone(),
                 contract_digest: e.digest.clone(),
+                deferred: e.deferred,
             };
             specs.push(ServerToolSpec {
                 name: e.spec.name.clone(),

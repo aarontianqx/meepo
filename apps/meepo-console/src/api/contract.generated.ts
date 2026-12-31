@@ -120,6 +120,11 @@ export type ScheduleAction =
       requiredTags?: string[] | null;
     }
   | {
+      kind: 'resume_window';
+      prompt: string;
+      windowId: string;
+    }
+  | {
       kind: 'resume_session';
       prompt: string;
       sessionId: string;
@@ -167,6 +172,25 @@ export type SpaceRole = 'owner' | 'operator' | 'member';
  */
 export type TicketStatus =
   ('pending' | 'running' | 'completed' | 'failed' | 'cancelled') | 'claimed' | 'manual_review';
+export type WindowChange =
+  | {
+      action: 'edit';
+      description: string;
+      links: string[];
+      title: string;
+    }
+  | {
+      action: 'archive';
+    }
+  | {
+      action: 'restore';
+    }
+  | {
+      action: 'open';
+    }
+  | {
+      action: 'resume_mail';
+    };
 export type WorkerStatus = ('online' | 'offline') | 'busy';
 
 export interface AbortResponse {
@@ -184,6 +208,7 @@ export interface Binding {
 export interface Policy {
   allowExec: boolean;
   allowShared: boolean;
+  automationOnly: boolean;
   enabled: boolean;
 }
 export interface BindingInput {
@@ -324,6 +349,13 @@ export interface DeleteMemoryResponse {
 export interface DeleteResponse {
   deleted: boolean;
 }
+export interface DeliveryView {
+  createdAt: number;
+  route: string;
+  runId: string | null;
+  sessionId: string | null;
+  status: string;
+}
 /**
  * An enrollment token without its secret; the plaintext is shown once, at issue time.
  */
@@ -346,6 +378,21 @@ export interface ErrorDetail {
 export interface ErrorPayload {
   error: ErrorDetail;
 }
+export interface EventSource {
+  audience: string;
+  id: string;
+  incomplete: number;
+  mode: string;
+  pending: number;
+  recent: DeliveryView[];
+  revision: number;
+}
+export interface EventUpdate {
+  audience: string;
+  id: string;
+  mode: string;
+  revision: number;
+}
 export interface ExtensionOption {
   acceptsKey: boolean;
   alias: string;
@@ -359,6 +406,11 @@ export interface ExtensionView {
   bindings: BindingView[];
   degraded: boolean;
   options: ExtensionOption[];
+}
+export interface Handover {
+  reportTo: string | null;
+  revision: number;
+  summary: string | null;
 }
 export interface HealthStatus {
   status: string;
@@ -698,10 +750,14 @@ export interface Schedule {
   lastScheduledAt: number | null;
   ownerSessionId: string | null;
   policy: SchedulePolicy;
+  reportTo: string | null;
   revision: number;
   spaceId: string;
   status: ScheduleStatus;
+  team: boolean;
   timing: ScheduleTiming;
+  transferredAt: number | null;
+  transferredBy: string | null;
 }
 export interface SchedulePolicy {
   busyPolicy: BusyPolicy | null;
@@ -741,10 +797,14 @@ export interface ScheduleItem {
   nextFireAt: number | null;
   ownerSessionId: string | null;
   policy: SchedulePolicy;
+  reportTo: string | null;
   revision: number;
   spaceId: string;
   status: ScheduleStatus;
+  team: boolean;
   timing: ScheduleTiming;
+  transferredAt: number | null;
+  transferredBy: string | null;
 }
 /**
  * A conversation. Its runs execute one at a time, all on the same worker.
@@ -764,7 +824,7 @@ export interface Session {
    */
   channelId?: string | null;
   /**
-   * The IM chat, or `console:<userId>` for a session opened through the API.
+   * The IM chat, empty for an internal window.
    */
   chatId: string;
   createdAt: number;
@@ -798,7 +858,7 @@ export interface SessionItem {
    */
   channelId?: string | null;
   /**
-   * The IM chat, or `console:<userId>` for a session opened through the API.
+   * The IM chat, empty for an internal window.
    */
   chatId: string;
   chatLabel?: string | null;
@@ -821,6 +881,7 @@ export interface SessionItem {
    * The opening message collapsed to one line.
    */
   title?: string | null;
+  windowId: string;
 }
 export interface SessionPage {
   closed: number;
@@ -1002,6 +1063,16 @@ export interface TokenResponse {
 }
 export interface TransferOwnerResponse {
   transferred: boolean;
+}
+export interface WindowInfo {
+  archived: boolean;
+  description: string;
+  id: string;
+  internal: boolean;
+  links: string[];
+  revision: number;
+  sessionId: string | null;
+  title: string;
 }
 /**
  * A worker as the console shows it.

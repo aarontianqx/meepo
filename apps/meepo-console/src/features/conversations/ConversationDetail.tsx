@@ -1,3 +1,4 @@
+import { WindowButton } from './WindowButton';
 import { acceptsWork } from '../../lib/workers';
 import { RunDetails } from '../transcript/RunDetails';
 // One conversation: header, live transcript, run controls and the console note composer.
@@ -28,7 +29,17 @@ import { Transcript } from '../transcript/Transcript';
 
 const NOTE_LIMIT = 32_000;
 
-export function ConversationDetail({ session }: { session: SessionItem }): React.JSX.Element {
+export function ConversationDetail({
+  session,
+  pinned,
+  pinsFull,
+  onPin,
+}: {
+  session: SessionItem;
+  pinned: boolean;
+  pinsFull: boolean;
+  onPin: () => void;
+}): React.JSX.Element {
   const space = useSpace();
   const confirm = useConfirm();
   const { run, pendingKey } = useAction();
@@ -66,7 +77,7 @@ export function ConversationDetail({ session }: { session: SessionItem }): React
   const close = async (): Promise<void> => {
     const ok = await confirm({
       title: 'Close this conversation?',
-      message: `This stops ${session.held} dispatched or running turns, cancels ${session.queued} queued inputs and disables ${session.schedules} schedules. The transcript stays readable. Files and local journals remain on the worker. The next message starts a fresh conversation.`,
+      message: `This stops ${session.held} dispatched or running turns, cancels ${session.queued} queued inputs and cancels its session follow-ups. Window schedules, independent tickets and historical records remain. New mail or events addressed to the window can start a fresh conversation.`,
       confirmLabel: 'Close conversation',
       tone: 'danger',
     });
@@ -128,8 +139,27 @@ export function ConversationDetail({ session }: { session: SessionItem }): React
             </div>
           </div>
           <div className='row'>
+            <WindowButton id={session.windowId} />
             <LiveBadge state={stream.state} closed={closed} />
             <StatusBadge status={sessionStatus(session.status)} />
+            {(!closed || pinned) && (
+              <Button
+                variant='ghost'
+                icon='pin'
+                size='sm'
+                aria-pressed={pinned}
+                title={
+                  pinned
+                    ? 'Unpin conversation'
+                    : pinsFull
+                      ? 'Pin here and replace the oldest of 8 pins'
+                      : 'Pin on this browser'
+                }
+                onClick={onPin}
+              >
+                {pinned ? 'Unpin' : 'Pin'}
+              </Button>
+            )}
             <CopyButton text={session.id} label='' variant='ghost' size='sm' />
             {!closed ? (
               <Button

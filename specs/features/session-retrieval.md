@@ -76,6 +76,12 @@ Return `{items, coverage, truncated, nextCursor?}`. Each item has `sessionRef`, 
 - The reader does not edit the file, repair a partial last line or create checkpoints. Skip an unfinished tail. Reject malformed or unsupported records and lines over 32 MiB. Preserve pre-compaction entries and represent compactions as boundaries. Exclude internal replay state, images, private reasoning and direct history CLI calls and their results to avoid recursive matches. Treat old content as evidence, never authority. A call records an attempt. Check its paired result before reporting success.
 - Revalidate a referenced conversation before and after reading through [history resolution](../architecture/worker-protocol.md#history-resolution). Only the assigned Worker and generation may provide that execution. Missing files and transferred work can leave only recorded messages available. Do not scan other Workers or archives. A CLI read is an ordinary shell command. Its output can enter the requesting conversation's canonical transcript, journal and later summaries. Use focused excerpts.
 
+### Archived execution segments
+
+`list --here` and `list SESSION_REF --detail full` include available segment UUIDs. Use `--segment UUID` on a local read or search to select one independent journal. Do not combine it with a child selector. Positions start at one in each segment. Apply the same visibility and reasoning filters as for live execution records.
+
+Store read-only native segments beside the active journal in `<sessionId>.history/<uuid>.jsonl`. They never seed a live checkpoint or resume a process. Preserve incomplete evidence as such. The Server transcript contains visible messages only. Missing segments on a replacement Worker imply partial coverage.
+
 ## Current Implementation Notes
 
 Queries of two or more characters use an index of consecutive Unicode character pairs followed by exact, case-insensitive substring verification. Only single-character queries require at most 2,000 visible candidates. Larger sets require narrowing the Session or time range. Confirmation offers use common Chinese and English phrases. The explicit marker works independently of phrase recognition.
