@@ -3,14 +3,23 @@
 use async_trait::async_trait;
 use meepo_core::{DomainError, Space};
 
-use crate::registry::{ModelChoice, ModelInput, ModelOption, ProviderInput, ProviderView};
+use crate::registry::{
+    ModelChoice, ModelInput, ModelOption, ProviderInput, ProviderKeyInput, ProviderView,
+};
 
 /// The global model registry and each space's choice from it. Credentials are encrypted at rest
 /// and appear only in the `ModelConfig` of a dispatch.
 #[async_trait]
 pub trait RegistryStore: Send + Sync {
     async fn list_providers(&self) -> Result<Vec<ProviderView>, DomainError>;
-    /// Creates or updates a provider; a blank key on update keeps the stored one.
+    async fn space_providers(&self, space: &str) -> Result<Vec<ProviderView>, DomainError>;
+    async fn set_provider_key(
+        &self,
+        space: &str,
+        provider: &str,
+        owner: &str,
+        input: Option<ProviderKeyInput>,
+    ) -> Result<(), DomainError>;
     async fn upsert_provider(
         &self,
         input: ProviderInput,

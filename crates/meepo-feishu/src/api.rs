@@ -90,15 +90,14 @@ pub struct ReplyOptions {
 pub enum CardMatch<'a> {
     /// The reply that shows this card entity.
     Entity(&'a str),
-    /// Any card replying to the query's parent message.
-    ReplyToParent,
+    /// Any card replying to this parent message.
+    ReplyToParent(&'a str),
 }
 
 /// What a lookup of an earlier reply matches on.
 pub struct ReplyQuery<'a> {
     pub chat_id: &'a str,
     pub thread_id: Option<&'a str>,
-    pub parent_id: &'a str,
     /// Epoch ms the send may have started at.
     pub since: i64,
     pub card: CardMatch<'a>,
@@ -201,6 +200,41 @@ impl FeishuApi {
             "uuid": options.uuid,
         });
         self.reply("reply a text", message_id, body).await
+    }
+
+    pub async fn post_card(
+        &self,
+        target: &meepo_server_domain::PostTarget,
+        card_id: &str,
+        uuid: &str,
+    ) -> Result<Sent, ApiError> {
+        if let Some(anchor) = &target.anchor_message_id {
+            return self
+                .reply_card(
+                    anchor,
+                    card_id,
+                    &ReplyOptions {
+                        in_thread: target.in_thread,
+                        uuid: Some(uuid.to_owned()),
+                    },
+                )
+                .await;
+        }
+        let body = json!({
+            "receive_id": target.chat_id,
+            "msg_type": "interactive",
+            "content": json!({ "type": "card", "data": { "card_id": card_id } }).to_string(),
+            "uuid": uuid,
+        });
+        let data = self
+            .call(
+                "send a card",
+                Method::POST,
+                "/open-apis/im/v1/messages?receive_id_type=chat_id",
+                Some(body),
+            )
+            .await?;
+        sent_of("send a card", &data)
     }
 
     pub async fn reply_card(
@@ -318,8 +352,8 @@ impl FeishuApi {
                 let (Some(message_id), true) = (message_id, from_app && is_card && !deleted) else {
                     continue;
                 };
-                if matches!(query.card, CardMatch::ReplyToParent)
-                    && item.get("parent_id").and_then(Value::as_str) != Some(query.parent_id)
+                if let CardMatch::ReplyToParent(parent) = query.card
+                    && item.get("parent_id").and_then(Value::as_str) != Some(parent)
                 {
                     continue;
                 }
@@ -328,7 +362,7 @@ impl FeishuApi {
                 };
                 let wanted = match query.card {
                     CardMatch::Entity(id) => id == card_id,
-                    CardMatch::ReplyToParent => true,
+                    CardMatch::ReplyToParent(_) => true,
                 };
                 if wanted {
                     return Ok(Some(FoundCard {

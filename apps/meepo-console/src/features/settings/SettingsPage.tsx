@@ -1,3 +1,4 @@
+import { useSpaceOwner } from '../../app/useSpaceOwner';
 // Space settings, split into small tabs so each screen answers one question.
 import { IdentitySettings } from './IdentitySettings';
 
@@ -25,7 +26,9 @@ type TabId = (typeof TABS)[number]['id'];
 
 export function SettingsPage({ item }: SectionProps): React.JSX.Element {
   const space = useSpace();
-  const tab: TabId = TABS.find((t) => t.id === item)?.id ?? 'general';
+  const owner = useSpaceOwner();
+  const available = TABS.filter((t) => owner || (t.id !== 'identity' && t.id !== 'webhook'));
+  const tab: TabId = available.find((t) => t.id === item)?.id ?? 'general';
   return (
     <div className='view'>
       <PageHeader title='Settings' subtitle={`Configure ${space.name}.`} />
@@ -33,7 +36,7 @@ export function SettingsPage({ item }: SectionProps): React.JSX.Element {
         <Tabs
           label='Settings sections'
           value={tab}
-          tabs={TABS.map((t) => ({
+          tabs={available.map((t) => ({
             id: t.id,
             label: t.label,
             href: spaceHref(space.id, 'settings', t.id),
@@ -45,7 +48,7 @@ export function SettingsPage({ item }: SectionProps): React.JSX.Element {
         {tab === 'agent' ? <AgentSettings /> : null}
         {tab === 'extensions' ? <ExtensionSettings /> : null}
         {tab === 'identity' ? <IdentitySettings key={space.id} space={space.id} /> : null}
-        {tab === 'chats' ? <ChatSettings /> : null}
+        {tab === 'chats' ? <ChatSettings key={space.id} /> : null}
         {tab === 'members' ? <MemberSettings /> : null}
         {tab === 'webhook' ? <WebhookSettings /> : null}
       </Page>

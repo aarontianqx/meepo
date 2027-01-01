@@ -82,6 +82,7 @@ pub(crate) async fn project(
         if !node.space_ids.contains(&p.space_id) {
             continue;
         }
+        if let Some(sid)=&p.session_id && !db.one("SELECT NOT EXISTS(SELECT FROM sessions s JOIN windows w ON w.id=s.window_id WHERE s.id=$1 AND window_audience(w)='private' AND NOT window_visible(w.id,$2))",params![sid,viewer.user_id],|r| r.get::<_,bool>(0)).await? {continue}
         let manager = match managers.get(&p.space_id) {
             Some(v) => *v,
             None => {

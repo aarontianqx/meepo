@@ -21,8 +21,9 @@ async fn open(path: &str) -> PgStore {
 
 fn user_turn(text: &str) -> Turn {
     Turn::User {
+        generation: None,
         text: text.to_owned(),
-        author_id: "u".to_owned(),
+        author_id: "owner".into(),
         author_name: "U".to_owned(),
     }
 }

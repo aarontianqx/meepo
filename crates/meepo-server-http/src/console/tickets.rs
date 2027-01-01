@@ -246,7 +246,7 @@ async fn webhook(
         ),
         None => None,
     };
-    let credentials = credentials_of(&headers);
+    let credentials = credentials_of(&headers, state.authenticator.proof_header());
     let ticket = match webhook_token(&credentials) {
         Some(token) => {
             state

@@ -111,6 +111,25 @@ fn queued_suffix(index: usize, text: &str) -> String {
     format!("\n\n[queued message {index}]\n{text}")
 }
 
+/// A missing origin is ordinary service work. An invalid origin must never become service work.
+pub(super) async fn requester(db: &Connection, run: &Run) -> Result<Option<Value>, StoreError> {
+    let row=db.one("SELECT o.principal,coalesce(m.role,'guest'),
+       CASE WHEN o.channel_id IS NULL THEN 'console' ELSE 'chat' END,p.display_name,
+       i.principal IS NOT NULL AND NOT EXISTS(SELECT FROM space_suspensions WHERE space_id=$2 AND principal=o.principal)
+          AND (o.channel_id IS NOT NULL OR m.role IS NOT NULL)
+       FROM access_origins o LEFT JOIN external_identities i ON i.principal=o.principal AND i.generation=o.identity_generation AND NOT i.disabled
+       LEFT JOIN space_members m ON m.user_id=o.principal AND m.space_id=$2
+       LEFT JOIN im_people p ON p.channel_id=o.channel_id AND p.sender=o.sender
+       WHERE o.subject_id=$1",params![run.id,run.space_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,bool>(4)?))).await.optional()?;
+    Ok(match row {
+        Some((principal, role, source, name, true)) => Some(
+            serde_json::json!({"principal":principal,"role":role,"source":source,"displayName":name}),
+        ),
+        Some(_) => None,
+        None => Some(serde_json::json!({"source":"system"})),
+    })
+}
+
 pub(super) async fn finish(
     db: &Connection,
     mut dispatch: RunDispatchParams,
@@ -130,7 +149,27 @@ pub(super) async fn finish(
     if let (Some(chat), DispatchTarget::Turn { prompt, .. }) = (&chat, &mut dispatch.target) {
         *prompt = chat.dispatch(db, &run, dispatch.current_time).await?;
     }
-    let mut used = size(&dispatch);
+    let Some(actor) = requester(db, &run).await? else {
+        fail_held_run(
+            db,
+            &run,
+            "access_revoked",
+            "Initiating identity changed",
+            now,
+        )
+        .await?;
+        return Ok(None);
+    };
+    let identity = if let (Some(id), Some(role), Some(source)) = (
+        actor["principal"].as_str(),
+        actor["role"].as_str(),
+        actor["source"].as_str(),
+    ) {
+        format!("[Requester {id} · {role} · {source}]\n")
+    } else {
+        String::new()
+    };
+    let mut used = size(&dispatch) + identity.len() + usize::from(!identity.is_empty());
     let DispatchTarget::Turn {
         prompt,
         attachments,
@@ -229,6 +268,7 @@ pub(super) async fn finish(
         )
         .await?;
     }
+    prompt.insert_str(0, &identity);
     if size(&dispatch) > FRAME_BYTES {
         return Err(DomainError::Internal("Dispatch accounting mismatch".into()).into());
     }

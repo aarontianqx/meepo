@@ -32,7 +32,7 @@ async fn fixture(with_model: bool) -> Fixture {
     let store = open(&dir.url, KEY).await;
     let space = new_space(&store, "space").await;
     if with_model {
-        provider(&store, "p", "sk-test").await;
+        provider(&store, &space.id, "p", "sk-test").await;
         store.upsert_model(model("m", "p"), 0).await.unwrap();
         choose(&store, &space.id, "m").await;
     }
@@ -54,7 +54,7 @@ async fn open(path: &str, key: &str) -> PgStore {
         .with_recovery(0)
 }
 
-async fn provider(store: &PgStore, id: &str, api_key: &str) {
+async fn provider(store: &PgStore, space: &str, id: &str, api_key: &str) {
     store
         .upsert_provider(
             ProviderInput {
@@ -62,9 +62,21 @@ async fn provider(store: &PgStore, id: &str, api_key: &str) {
                 name: format!("Provider {id}"),
                 kind: ModelKind::Openai,
                 base_url: "https://example.invalid".to_owned(),
-                api_key: Some(api_key.to_owned()),
             },
             0,
+        )
+        .await
+        .unwrap();
+    store
+        .set_provider_key(
+            space,
+            id,
+            "owner",
+            Some(meepo_server_domain::ProviderKeyInput {
+                kind: ModelKind::Openai,
+                base_url: "https://example.invalid".to_owned(),
+                api_key: api_key.to_owned(),
+            }),
         )
         .await
         .unwrap();
@@ -154,6 +166,7 @@ async fn say(
     now: i64,
 ) -> Result<(meepo_core::SessionEvent, Run), DomainError> {
     let turn = Turn::User {
+        generation: None,
         text: text.to_owned(),
         author_id: "u1".to_owned(),
         author_name: "U1".to_owned(),
@@ -166,7 +179,13 @@ async fn new_space(store: &PgStore, name: &str) -> meepo_core::Space {
         name: name.to_owned(),
         ..NewSpace::default()
     };
-    store.create_space("owner", input, 0).await.unwrap()
+    let space = store.create_space("owner", input, 0).await.unwrap();
+    for user in ["u1", "u2"] {
+        meepo_server_domain::MemberStore::add_member(store, &space.id, user, 0)
+            .await
+            .unwrap();
+    }
+    space
 }
 
 async fn new_session(store: &PgStore, space_id: &str, now: i64) -> meepo_core::Session {
@@ -551,6 +570,7 @@ mod claiming {
         let f = fixture(true).await;
         enroll(&f, "w1", 4).await;
         let from = |author: &str, text: &str| Turn::User {
+            generation: None,
             text: text.to_owned(),
             author_id: author.to_owned(),
             author_name: author.to_owned(),
@@ -1059,15 +1079,17 @@ mod registry {
     #[tokio::test]
     async fn a_providers_key_is_encrypted_on_disk_and_never_listed() {
         let f = fixture(true).await;
-        let listed = serde_json::to_string(&f.store.list_providers().await.unwrap()).unwrap();
+        let listed =
+            serde_json::to_string(&f.store.space_providers(&f.space_id).await.unwrap()).unwrap();
         assert!(!listed.contains("sk-test"));
         assert!(listed.contains("\"hasApiKey\":true"));
 
         let disk = &f._dir.pool;
-        let sealed: Vec<u8> = sqlx::query_scalar("SELECT api_key FROM providers WHERE id = 'p'")
-            .fetch_one(disk)
-            .await
-            .unwrap();
+        let sealed: Vec<u8> =
+            sqlx::query_scalar("SELECT api_key FROM space_provider_keys WHERE provider_id = 'p'")
+                .fetch_one(disk)
+                .await
+                .unwrap();
         assert!(!sealed.windows(7).any(|w| w == b"sk-test"));
     }
 
@@ -1086,7 +1108,7 @@ mod registry {
     async fn a_space_without_a_choice_follows_the_registry_default() {
         let f = fixture(true).await;
         f.store.set_space_model(&f.space_id, None).await.unwrap();
-        provider(&f.store, "q", "sk-other").await;
+        provider(&f.store, &f.space_id, "q", "sk-other").await;
         let mut second = model("m2", "q");
         second.is_default = Some(true);
         f.store.upsert_model(second, 1).await.unwrap();
@@ -1105,7 +1127,7 @@ mod registry {
     #[tokio::test]
     async fn the_first_model_becomes_the_default_and_a_later_one_only_when_asked() {
         let f = fixture(true).await;
-        provider(&f.store, "q", "k").await;
+        provider(&f.store, &f.space_id, "q", "k").await;
         f.store.upsert_model(model("m2", "q"), 1).await.unwrap();
         let defaults: Vec<(String, bool)> = f
             .store
@@ -1119,31 +1141,53 @@ mod registry {
     }
 
     #[tokio::test]
-    async fn omitted_key_keeps_the_stored_one_and_a_new_provider_needs_one() {
+    async fn space_keys_are_isolated_and_cannot_be_redirected() {
         let f = fixture(true).await;
-        let rename = ProviderInput {
+        let other = new_space(&f.store, "other").await;
+        assert_eq!(
+            f.store.space_providers(&other.id).await.unwrap()[0].has_api_key,
+            Some(false)
+        );
+        assert!(matches!(
+            f.store
+                .set_provider_key(&f.space_id, "p", "intruder", None)
+                .await,
+            Err(DomainError::Unauthorized(_))
+        ));
+        let redirect = ProviderInput {
             id: "p".to_owned(),
             name: "Renamed".to_owned(),
             kind: ModelKind::Openai,
             base_url: "https://other.invalid".to_owned(),
-            api_key: Some("  ".to_owned()),
         };
-        f.store.upsert_provider(rename, 5).await.unwrap();
-        enroll(&f, "w1", 1).await;
-        post(&f, "hi", 6).await;
-        let claimed = f.store.claim_runs("w1", LEASE, 7).await.unwrap();
-        assert_eq!(claimed[0].model.api_key, "sk-test");
-        assert_eq!(claimed[0].model.base_url, "https://other.invalid");
-
-        let missing = ProviderInput {
-            id: "new".to_owned(),
-            name: "New".to_owned(),
-            kind: ModelKind::Anthropic,
-            base_url: "https://x.invalid".to_owned(),
-            api_key: None,
+        assert!(matches!(
+            f.store.upsert_provider(redirect, 5).await,
+            Err(DomainError::Conflict(_))
+        ));
+        let stale = meepo_server_domain::ProviderKeyInput {
+            kind: ModelKind::Openai,
+            base_url: "https://other.invalid".to_owned(),
+            api_key: "wrong".into(),
         };
-        let error = f.store.upsert_provider(missing, 8).await.unwrap_err();
-        assert!(matches!(error, DomainError::Validation(_)));
+        assert!(matches!(
+            f.store
+                .set_provider_key(&other.id, "p", "owner", Some(stale))
+                .await,
+            Err(DomainError::Conflict(_))
+        ));
+        provider(&f.store, &other.id, "p", "another").await;
+        f.store
+            .set_provider_key(&f.space_id, "p", "owner", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            f.store.space_providers(&other.id).await.unwrap()[0].has_api_key,
+            Some(true)
+        );
+        assert_eq!(
+            f.store.space_providers(&f.space_id).await.unwrap()[0].has_api_key,
+            Some(false)
+        );
     }
 
     #[tokio::test]
@@ -1154,7 +1198,6 @@ mod registry {
             name: "Provider p".to_owned(),
             kind: ModelKind::Gemini,
             base_url: "https://x.invalid".to_owned(),
-            api_key: Some("k".to_owned()),
         };
         let error = f.store.upsert_provider(clash, 1).await.unwrap_err();
         assert!(matches!(error, DomainError::Conflict(_)));
@@ -1171,7 +1214,7 @@ mod registry {
         );
 
         f.store.set_space_model(&f.space_id, None).await.unwrap();
-        provider(&f.store, "q", "k").await;
+        provider(&f.store, &f.space_id, "q", "k").await;
         f.store.upsert_model(model("m2", "q"), 1).await.unwrap();
         assert!(
             conflict(f.store.delete_model("m").await),
@@ -1194,7 +1237,7 @@ mod registry {
         let f = fixture(true).await;
         f.store.set_space_model(&f.space_id, None).await.unwrap();
         f.store.delete_model("m").await.unwrap();
-        provider(&f.store, "q", "k").await;
+        provider(&f.store, &f.space_id, "q", "k").await;
         let added = f.store.upsert_model(model("m3", "q"), 2).await.unwrap();
         assert!(
             added.is_default,

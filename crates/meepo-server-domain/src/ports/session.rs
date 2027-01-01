@@ -14,12 +14,15 @@ use super::space::Fallout;
 pub enum Turn {
     /// A user message (`POST /api/sessions/:id/turns`).
     User {
+        generation: Option<String>,
         text: String,
         author_id: String,
         author_name: String,
     },
     /// An attributed console note (`POST /api/sessions/:id/mailbox`).
     ConsoleNote {
+        generation: Option<String>,
+        sync_reply: bool,
         text: String,
         from: String,
         author_id: String,
@@ -50,6 +53,7 @@ impl Turn {
                 text,
                 author_id,
                 author_name,
+                ..
             } => (
                 "user_message",
                 json!({
@@ -58,9 +62,27 @@ impl Turn {
                 text.clone(),
             ),
             Turn::System { text } => ("system_note", json!({"content":text}), text.clone()),
-            Turn::ConsoleNote { text, from, .. } => {
+            Turn::ConsoleNote {
+                text,
+                from,
+                sync_reply,
+                ..
+            } => {
                 let note = format!("[Console message from {from}]\n{text}");
-                ("system_note", json!({"content":note}), note)
+                let prompt = if *sync_reply {
+                    format!(
+                        "[Publish only the final answer to the original chat. Make it self-contained for that audience.]\n{note}"
+                    )
+                } else {
+                    format!(
+                        "[Reply in the Console. This conversation retains the exchange. Do not send it to IM unless explicitly requested.]\n{note}"
+                    )
+                };
+                (
+                    "system_note",
+                    json!({"content":note,"syncReply":sync_reply}),
+                    prompt,
+                )
             }
             Turn::Chat(chat) => {
                 let payload = json!({
@@ -94,6 +116,7 @@ impl Turn {
 #[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionItem {
+    pub audience: String,
     pub window_id: String,
     pub revision: i64,
     pub queued: u32,
@@ -166,6 +189,7 @@ pub trait SessionStore: Send + Sync {
     /// A manager may update one address and receive the resulting directory and interruptions.
     async fn windows(
         &self,
+        viewer: String,
         space: &str,
         change: Option<(String, i64, crate::windows::WindowChange)>,
         now: i64,
@@ -186,6 +210,15 @@ pub trait SessionStore: Send + Sync {
         ctx: &super::RunContext,
         id: &str,
     ) -> Result<Session, DomainError>;
+    async fn owns_private(&self, viewer: &str, window: &str) -> Result<bool, DomainError>;
+    async fn can_manage_rule(&self, viewer: &str, id: &str) -> Result<bool, DomainError>;
+    async fn visible(&self, viewer: &str, window: &str) -> Result<bool, DomainError>;
+    async fn create_private(
+        &self,
+        space: &str,
+        user: &str,
+        now: i64,
+    ) -> Result<Session, DomainError>;
     async fn create_session(
         &self,
         space_id: &str,
@@ -195,16 +228,18 @@ pub trait SessionStore: Send + Sync {
     /// The space's sessions, newest activity first, each with its derived labels.
     async fn list_sessions(
         &self,
+        viewer: String,
         space_id: &str,
         filter: SessionFilter,
     ) -> Result<SessionPage, DomainError>;
     async fn session_changes(
         &self,
+        viewer: String,
         space_id: &str,
         after: i64,
     ) -> Result<Vec<SessionItem>, DomainError>;
     async fn session_item(&self, id: &str) -> Result<SessionItem, DomainError>;
-    async fn overview(&self, space_id: &str) -> Result<SpaceOverview, DomainError>;
+    async fn overview(&self, viewer: String, space_id: &str) -> Result<SpaceOverview, DomainError>;
     async fn channel_connected(&self, id: &str, connected: bool) -> Result<(), DomainError>;
     async fn get_session(&self, session_id: &str) -> Result<Session, DomainError>;
     /// Closes the session and ends its queued and running runs.

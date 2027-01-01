@@ -90,14 +90,18 @@ async fn list_token(
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
 ) -> Result<Json<super::response::TokenResponse>, ApiError> {
-    state.console.require_manager(&id, &who).await?;
-    let token = state.grants.issue_list(&id, who, state.clock.now_ms());
+    let generation = state.console.stream_generation(&id, &who).await?;
+    let token = state
+        .grants
+        .issue(&id, None, who, generation, state.clock.now_ms());
     Ok(Json(super::response::TokenResponse { token }))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct OpenBody {
+    #[serde(default)]
+    private: bool,
     space_id: String,
 }
 
@@ -107,7 +111,10 @@ async fn open(
     Body(body): Body<OpenBody>,
 ) -> Result<Json<Session>, ApiError> {
     Ok(Json(
-        state.console.open_session(&who, &body.space_id).await?,
+        state
+            .console
+            .open_session(&who, &body.space_id, body.private)
+            .await?,
     ))
 }
 
@@ -170,6 +177,8 @@ async fn post_turn(
 #[serde(deny_unknown_fields)]
 struct NoteBody {
     content: String,
+    #[serde(default, rename = "syncReply")]
+    sync_reply: bool,
 }
 
 async fn post_note(
@@ -180,7 +189,7 @@ async fn post_note(
 ) -> Result<Json<PostedTurn>, ApiError> {
     let posted = state
         .console
-        .post_console_note(&who, &id, body.content)
+        .post_console_note(&who, &id, body.content, body.sync_reply)
         .await?;
     state.wake.notify_one();
     Ok(Json(posted))
@@ -216,8 +225,11 @@ async fn stream_token(
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
 ) -> Result<Json<super::response::TokenResponse>, ApiError> {
-    state.console.session_for(&who, &id).await?;
-    let token = state.grants.issue(&id, who, state.clock.now_ms());
+    let space = state.console.session_for(&who, &id).await?.space_id;
+    let generation = state.console.stream_generation(&space, &who).await?;
+    let token = state
+        .grants
+        .issue(&space, Some(id), who, generation, state.clock.now_ms());
     Ok(Json(super::response::TokenResponse { token }))
 }
 

@@ -41,6 +41,7 @@ export function ConversationDetail({
   onPin: () => void;
 }): React.JSX.Element {
   const space = useSpace();
+  const manage = space.role !== 'member' || session.audience === 'private';
   const confirm = useConfirm();
   const { run, pendingKey } = useAction();
   const stream = useSessionStream(session.id);
@@ -53,7 +54,7 @@ export function ConversationDetail({
     runs.data?.find((r) => r.status === 'dispatched' || r.status === 'running') ??
     runs.data?.find((r) => ACTIVE_RUN.has(r.status));
   const workers = useQuery(keys.workers(space.id), () => api.listWorkers(space.id), {
-    enabled: activeRun?.status === 'queued',
+    enabled: space.role !== 'member' && activeRun?.status === 'queued',
     interval: 10000,
   });
   const bound = session.kind === 'main' ? space.boundWorkerId : session.boundWorkerId;
@@ -139,7 +140,16 @@ export function ConversationDetail({
             </div>
           </div>
           <div className='row'>
-            <WindowButton id={session.windowId} />
+            <Badge size='sm' tone='neutral'>
+              {session.audience === 'private'
+                ? 'Only you'
+                : session.audience === 'automation'
+                  ? 'Managers'
+                  : 'Space members'}
+            </Badge>
+            {(space.role !== 'member' || (manage && !session.channelId)) && (
+              <WindowButton id={session.windowId} />
+            )}
             <LiveBadge state={stream.state} closed={closed} />
             <StatusBadge status={sessionStatus(session.status)} />
             {(!closed || pinned) && (
@@ -161,7 +171,7 @@ export function ConversationDetail({
               </Button>
             )}
             <CopyButton text={session.id} label='' variant='ghost' size='sm' />
-            {!closed ? (
+            {!closed && manage ? (
               <Button
                 variant='ghost'
                 size='sm'
@@ -215,13 +225,26 @@ export function ConversationDetail({
             · {session.queued} queued
           </span>
           <span className='spacer' />
-          <Button size='sm' icon='stop' loading={pendingKey === 'stop'} onClick={() => void stop()}>
-            {activeRun.status === 'queued' ? 'Cancel queued turn' : 'Stop this run'}
-          </Button>
+          {manage && (
+            <Button
+              size='sm'
+              icon='stop'
+              loading={pendingKey === 'stop'}
+              onClick={() => void stop()}
+            >
+              {activeRun.status === 'queued' ? 'Cancel queued turn' : 'Stop this run'}
+            </Button>
+          )}
         </div>
       ) : null}
 
-      <Composer sessionId={session.id} disabled={closed} busy={Boolean(activeRun)} />
+      <Composer
+        key={session.id}
+        destination={session.channelId ? sessionWhere(session) : undefined}
+        sessionId={session.id}
+        disabled={closed}
+        busy={Boolean(activeRun)}
+      />
     </>
   );
 }
@@ -250,23 +273,27 @@ function LiveBadge({
 }
 
 function Composer({
+  destination,
   sessionId,
   disabled,
   busy,
 }: {
+  destination: string | undefined;
   sessionId: string;
   disabled: boolean;
   busy: boolean;
 }): React.JSX.Element {
   const { run, pending } = useAction();
   const [text, setText] = useState('');
+  const [syncReply, setSyncReply] = useState(false);
   const trimmed = text.trim();
 
   const send = async (): Promise<void> => {
     if (!trimmed || pending) return;
-    const sent = await run(() => api.sendMailbox(sessionId, trimmed), { key: 'send' });
+    const sent = await run(() => api.sendMailbox(sessionId, trimmed, syncReply), { key: 'send' });
     if (sent === undefined) return;
     setText('');
+    setSyncReply(false);
     invalidate(keys.sessionRuns(sessionId));
   };
 
@@ -303,9 +330,19 @@ function Composer({
       />
       <div className='composer-foot'>
         <span className='faint'>
-          {busy
-            ? 'The agent is busy: your note is delivered after the current run, never interrupting it. '
-            : 'The agent replies in the chat window; your note shows here as a console note. '}
+          {destination && (
+            <label className='composer-destination'>
+              <input
+                type='checkbox'
+                checked={syncReply}
+                disabled={pending}
+                onChange={(e) => setSyncReply(e.target.checked)}
+              />
+              Also send the final answer to {destination}
+            </label>
+          )}
+          {busy && 'Queued behind current work. '}
+          {destination && !syncReply && 'Console only. The conversation keeps this exchange. '}
           <kbd>⌘</kbd> <kbd>Enter</kbd> to send
         </span>
         <Button

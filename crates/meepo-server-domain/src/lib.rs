@@ -58,22 +58,22 @@ pub use media::{MediaRequest, MediaService};
 pub use memory::{MEMORY_MAX_ENTRIES, MemoryService, MemoryWindow, MemoryWriteInput, ReadWindow};
 pub use orchestration::{Orchestration, orchestration_tools};
 pub use platform::{
-    CardTarget, ChatPlatform, MEDIA_MAX_BYTES, Media, Platforms, PostTarget, PostedCard, Upload,
+    ChatPlatform, MEDIA_MAX_BYTES, Media, Platforms, PostTarget, PostedCard, Upload,
 };
 pub use ports::{
     AbortOutcome, BotPost, CardRecord, Channel, ChannelCredentials, ChannelInput, ChannelKind,
     ChannelPatch, ChannelStore, ChatMessage, ChatTurn, ClaimedRun, DirectMessage, Effect,
     EnrollmentStore, ExpiredOutcome, ExpiredRun, Fallout, Fire, Fired, FrozenIdentity,
     HistoryEntry, ImPerson, ImStore, InboxEntry, Initiator, Interrupted, IssueEnrollment, LiveRun,
-    MaintenanceAction, MaintenanceChange, MemberStore, MemoryStore, MemoryWrite, NewCompaction,
-    NewSchedule, NewSpace, NewTicket, OpenWindow, OutboundStore, PauseScope, PromptOrigin,
-    PromptSource, QuestionEffects, QuestionStore, Readiness, Receipt, Reconciled, RegistryStore,
-    Resolution, RetrievalChange, RetrievalSettings, RunContext, ScheduleStore, SessionFilter,
-    SessionItem, SessionPage, SessionRef, SessionStore, SettingsStore, ShareCardUpdate,
-    ShareConfirmation, SpaceOverview, SpaceStore, SpaceUpdate, SpaceUsage, Store, StoredCompaction,
-    TicketAttempt, TicketBrief, TicketStore, TranscriptPage, Turn, TurnBrief, TurnCursor,
-    WebhookKey, WebhookStore, WindowStop, WorkerGrant, WorkerHealth, WorkerInfo, WorkerStore,
-    WorkerViewer, window_key,
+    MaintenanceAction, MaintenanceChange, MemberStore, MembershipAction, MemoryStore, MemoryWrite,
+    NewCompaction, NewSchedule, NewSpace, NewTicket, OpenWindow, OutboundStore, PauseScope,
+    PromptOrigin, PromptSource, QuestionEffects, QuestionStore, Readiness, Receipt, Reconciled,
+    RegistryStore, Resolution, RetrievalChange, RetrievalSettings, RunContext, ScheduleStore,
+    SessionFilter, SessionItem, SessionPage, SessionRef, SessionStore, SettingsStore,
+    ShareCardUpdate, ShareConfirmation, SpaceOverview, SpaceStore, SpaceUpdate, SpaceUsage, Store,
+    StoredCompaction, TicketAttempt, TicketBrief, TicketStore, TranscriptPage, Turn, TurnBrief,
+    TurnCursor, WebhookKey, WebhookStore, WindowStop, WorkerGrant, WorkerHealth, WorkerInfo,
+    WorkerStore, WorkerViewer, window_key,
 };
 pub use prompt::{Window, render_base};
 pub use questions::{
@@ -81,8 +81,8 @@ pub use questions::{
     Selection,
 };
 pub use registry::{
-    Capabilities, ModelChoice, ModelInput, ModelOption, ProviderInput, ProviderView,
-    merge_capabilities, suggest_capabilities, validate_model_ids, validate_provider,
+    Capabilities, ModelChoice, ModelInput, ModelOption, ProviderInput, ProviderKeyInput,
+    ProviderView, merge_capabilities, suggest_capabilities, validate_model_ids, validate_provider,
 };
 pub use rules::{
     AppendPlan, check_owner, normalize_channel, normalize_channel_patch, normalize_name,

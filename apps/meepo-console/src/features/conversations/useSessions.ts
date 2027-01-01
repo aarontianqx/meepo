@@ -32,7 +32,9 @@ export function mergeSessions(
     .filter(
       (s) =>
         (s.status === 'closed') === filter.closed &&
-        (filter.source === 'all' || sessionFlavor(s) === filter.source) &&
+        (filter.source === 'all' ||
+          sessionFlavor(s) === filter.source ||
+          (s.audience === 'private' ? 'mine' : s.audience) === filter.source) &&
         (!needle ||
           `${sessionName(s)} ${sessionWhere(s)} ${s.author ?? ''}`.toLowerCase().includes(needle))
     )

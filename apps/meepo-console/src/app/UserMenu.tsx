@@ -85,32 +85,37 @@ export function UserMenu({ onSwitchUser }: { onSwitchUser: () => void }): React.
               />
             </div>
             <div className='menu-sep' />
-            <div className='menu-label'>Switch identity</div>
-            <form
-              className='user-menu-section'
-              onSubmit={(event) => {
-                event.preventDefault();
-                switchUser();
-              }}
-            >
-              <Field label='User id' hint='Sent as x-meepo-user-id (development header auth).'>
-                <Input
-                  mono
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  placeholder='User ID'
-                />
-              </Field>
-              <div className='row' style={{ marginTop: 8 }}>
-                <Button
-                  type='submit'
-                  size='sm'
-                  disabled={!draft.trim() || draft.trim() === me.userId}
+            <a href='/personal'>Accounts &amp; permissions</a>
+            {!me.federated && (
+              <>
+                <div className='menu-label'>Switch identity</div>
+                <form
+                  className='user-menu-section'
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    switchUser();
+                  }}
                 >
-                  Switch
-                </Button>
-              </div>
-            </form>
+                  <Field label='User id' hint='Sent as x-meepo-user-id (development header auth).'>
+                    <Input
+                      mono
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                      placeholder='User ID'
+                    />
+                  </Field>
+                  <div className='row' style={{ marginTop: 8 }}>
+                    <Button
+                      type='submit'
+                      size='sm'
+                      disabled={!draft.trim() || draft.trim() === me.userId}
+                    >
+                      Switch
+                    </Button>
+                  </div>
+                </form>
+              </>
+            )}
             <div className='menu-sep' />
             <div className='health-line'>
               <span

@@ -72,7 +72,10 @@ export function SpaceRoute({
     );
   }
 
-  const Section = SECTIONS[route.section];
+  const Section =
+    space.role === 'member' && route.section !== 'memory'
+      ? ConversationsPage
+      : SECTIONS[route.section];
   return (
     <SpaceProvider value={space}>
       <QueryNotice query={spaces} label='Spaces' />

@@ -67,6 +67,7 @@ pub fn public(state: Arc<AppState>) -> Router {
 }
 pub fn admin() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/api/me/association", get(association).post(associate))
         .route("/api/spaces/{id}/identity", get(dashboard).post(configure))
         .layer(axum::extract::DefaultBodyLimit::max(16384))
         .layer(middleware::from_fn(private_response))
@@ -117,13 +118,61 @@ async fn complete(State(s): Shared, h: HeaderMap, Body(b): Body<Callback>) -> Re
     s.access.complete(actor, &key, &b.state, &b.code).await?;
     Ok(Json(json!({})))
 }
+fn login(who: Identity) -> Result<VerifiedIdentity> {
+    Ok(VerifiedIdentity {
+        principal: who.user_id,
+        generation: who.generation.ok_or_else(denied)?,
+    })
+}
+async fn association(State(s): Shared, h: HeaderMap, Extension(who): Extension<Identity>) -> Reply {
+    let actor = s.access.user(&personal_session(&h)?).await?;
+    let display_name = who.display_name.clone();
+    let login = login(who)?;
+    Ok(Json(
+        json!({"linked":actor.owner==login.principal,"principal":login.principal,"displayName":display_name}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Association {
+    Start { unlink: bool, principal: String },
+    Finish { id: String, proof: String },
+}
+async fn associate(
+    State(s): Shared,
+    h: HeaderMap,
+    Extension(who): Extension<Identity>,
+    Body(request): Body<Association>,
+) -> Reply {
+    let session = personal_session(&h)?;
+    let actor = s.access.user(&session).await?;
+    let login = login(who)?;
+    if s.console.is_admin(&actor.owner) && actor.owner != login.principal {
+        return Err(denied().into());
+    }
+    let reply = match request {
+        Association::Start { unlink, principal } => {
+            if principal != login.principal {
+                return Err(denied().into());
+            }
+            let (id, code, proof) = s.access.associate_start(&session, login, unlink).await?;
+            json!({"id":id,"code":code,"proof":proof})
+        }
+        Association::Finish { id, proof } => {
+            json!({"done":s.access.associate_finish(&session,login,&id,&proof).await?})
+        }
+    };
+    Ok(Json(reply))
+}
 async fn dashboard(
     State(s): Shared,
     Extension(who): Extension<Identity>,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<Dashboard>, ApiError> {
-    s.console.require_manager(&id, &who).await?;
-    Ok(Json(s.access.dashboard(Actor::manager(id)).await?))
+    s.console.require_owner(&id, &who).await?;
+    Ok(Json(
+        s.access.dashboard(Actor::manager(id, who.user_id)).await?,
+    ))
 }
 async fn configure(
     State(s): Shared,
@@ -131,11 +180,13 @@ async fn configure(
     Path(id): Path<String>,
     Body(c): Body<Change>,
 ) -> Reply {
-    s.console.require_manager(&id, &who).await?;
+    s.console.require_owner(&id, &who).await?;
     if matches!(c, Change::OAuth { .. } | Change::Cancel) {
         return Err(ApiError(denied()));
     }
-    s.access.change(Actor::manager(id), c, "").await?;
+    s.access
+        .change(Actor::manager(id, who.user_id), c, "")
+        .await?;
     Ok(Json(json!({})))
 }
 

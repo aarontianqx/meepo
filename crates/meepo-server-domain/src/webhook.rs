@@ -106,7 +106,7 @@ impl WebhookService {
                 key,
                 self.clock.now_ms(),
                 match auth {
-                    WebhookAuth::Manager(id) => crate::Initiator::Console(id),
+                    WebhookAuth::Manager(id) => crate::Initiator::Console(id, None),
                     WebhookAuth::Token(t) => crate::Initiator::Webhook(hash_token(&t)),
                 },
             )

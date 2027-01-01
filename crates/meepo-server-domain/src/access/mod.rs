@@ -11,22 +11,37 @@ pub type Result<T> = std::result::Result<T, DomainError>;
 pub fn denied() -> DomainError {
     DomainError::Unauthorized("Identity unavailable or authorization expired".into())
 }
-pub fn principal(app: &str, sender: &str) -> String {
-    format!("im:{}", crate::hash_token(&format!("{app}\0{sender}")))
+/// A verified external identity. The generation fences outstanding browser and tool grants.
+#[derive(Clone, PartialEq, Eq)]
+pub struct VerifiedIdentity {
+    pub principal: String,
+    pub generation: String,
 }
+
 #[derive(Clone)]
 pub struct Actor {
     pub space: String,
     pub owner: String,
-    pub admin: bool,
+    pub proof: AccountProof,
 }
+
+#[derive(Clone)]
+pub enum AccountProof {
+    SpaceOwner(String),
+    ExternalGeneration(String),
+}
+
 impl Actor {
-    pub fn manager(space: String) -> Self {
+    pub fn manager(space: String, user: String) -> Self {
         Self {
             owner: format!("space:{space}"),
             space,
-            admin: true,
+            proof: AccountProof::SpaceOwner(user),
         }
+    }
+
+    pub fn shared(&self) -> bool {
+        matches!(self.proof, AccountProof::SpaceOwner(_))
     }
 }
 #[derive(Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -48,10 +63,12 @@ pub enum Change {
     Connect {
         provider: String,
         token: String,
+        replace: Option<String>,
     },
     #[serde(rename = "oauth")]
     OAuth {
         provider: String,
+        replace: Option<String>,
     },
     Grant {
         provider: String,
@@ -69,7 +86,7 @@ pub enum Change {
 #[derive(Clone)]
 pub enum Mutation {
     Configure(Policy),
-    Save(Account),
+    Save(Account, Option<String>),
     Grant(String, bool),
     Revoke,
     Delete(String),
@@ -191,7 +208,8 @@ pub trait Accounts: Send + Sync {
     async fn check(&self, worker: String, report: AccessCheck) -> Result<Vec<LiveGrant>>;
     async fn advance(&self, now: i64) -> Result<Vec<Pending>>;
     async fn notified(&self, run: String) -> Result<bool>;
-    async fn current(&self, window: Window) -> Result<bool>;
+    async fn associate(&self, actor: Actor, login: VerifiedIdentity, unlink: bool) -> Result<()>;
+    async fn verified_identity(&self, window: Window) -> Result<VerifiedIdentity>;
 }
 
 #[async_trait]
@@ -242,6 +260,7 @@ pub enum Notice {
         provider: Option<String>,
     },
     Confirm {
+        association: Option<bool>,
         id: String,
         code: String,
     },

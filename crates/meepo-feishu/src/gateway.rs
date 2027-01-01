@@ -106,6 +106,13 @@ impl Gateway {
         let Some(msg) = normalize(event, &self.bot_open_id) else {
             return Ok(());
         };
+        if self
+            .store
+            .sender_blocked(&channel.id, &msg.sender_open_id)
+            .await?
+        {
+            return Ok(());
+        }
         let command = event.command(&self.bot_open_id);
         if command == Some(Command::Activate) {
             let active = self
@@ -397,9 +404,8 @@ impl Gateway {
                     .find_card_reply(&ReplyQuery {
                         chat_id: &msg.chat_id,
                         thread_id: None,
-                        parent_id: &msg.message_id,
                         since: msg.create_time.unwrap_or_else(|| self.clock.now_ms()),
-                        card: CardMatch::ReplyToParent,
+                        card: CardMatch::ReplyToParent(&msg.message_id),
                     })
                     .await?;
                 let (reply, card_id) = match earlier {
@@ -544,7 +550,7 @@ impl Gateway {
             .await;
         let (kind, content) = match result {
             Ok(Some(count)) => {
-                if let Some(anchor) = session.anchor_message_id {
+                if let Ok(target) = self.store.run_target(run_id).await {
                     let api = self.api.clone();
                     let notice = run_id.to_owned();
                     tokio::spawn(async move {
@@ -554,17 +560,17 @@ impl Gateway {
                         } else {
                             &name
                         };
-                        let options = ReplyOptions {
-                            in_thread: session.kind == SessionKind::Thread,
-                            uuid: Some(idempotency_key("stop", &notice, "button")),
-                        };
-                        let _ = api
-                            .reply_text(
-                                &anchor,
-                                &format!("{name} 已停止当前执行，共取消 {count} 项。"),
-                                &options,
-                            )
-                            .await;
+                        let uuid = idempotency_key("stop", &notice, "button");
+                        let text = format!("{name} 已停止当前执行，共取消 {count} 项。");
+                        if let Some(anchor) = target.anchor_message_id {
+                            let options = ReplyOptions {
+                                in_thread: target.in_thread,
+                                uuid: Some(uuid),
+                            };
+                            let _ = api.reply_text(&anchor, &text, &options).await;
+                        } else {
+                            let _ = api.send_text(&target.chat_id, &text, &uuid).await;
+                        }
                     });
                 }
                 ("success", format!("你已停止当前执行，共取消 {count} 项。"))

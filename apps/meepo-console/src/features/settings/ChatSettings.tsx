@@ -1,3 +1,4 @@
+import { useSpaceOwner } from '../../app/useSpaceOwner';
 import { QueryNotice } from '../../ui/QueryNotice';
 import type { Channel } from '../../api/contract.generated';
 import { useEffect, useState } from 'react';
@@ -5,33 +6,57 @@ import { useEffect, useState } from 'react';
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { invalidate, useQuery } from '../../api/query';
-import { useMe, useSpace } from '../../app/context';
+import { useSpace } from '../../app/context';
 import { Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
 import { Field, TagInput } from '../../ui/Form';
 import { EmptyState, ErrorState, ListSkeleton } from '../../ui/Misc';
 import { useAction } from '../../ui/useAction';
-import { ChannelModal } from '../admin/ChannelModal';
+import { ChannelModal } from './ChannelModal';
+import { useConfirm } from '../../ui/Modal';
 
 /** IM groups the bot answers in; private chats work without binding. */
 export function ChatSettings(): React.JSX.Element {
   const space = useSpace();
-  const me = useMe();
+  const owner = useSpaceOwner();
   const channels = useQuery(keys.spaceChannels(space.id), () => api.spaceChannels(space.id));
-  const [connecting, setConnecting] = useState(false);
+
+  const [editing, setEditing] = useState<Channel | 'new'>();
+  const confirm = useConfirm();
+  const { run, pending } = useAction();
+  const remove = async (channel: Channel): Promise<void> => {
+    if (
+      !(await confirm({
+        title: `Disconnect ${channel.name}?`,
+        message: 'The bot will stop replying in all connected chats.',
+        confirmLabel: 'Disconnect',
+        tone: 'danger',
+      }))
+    )
+      return;
+    if (await run(() => api.deleteChannel(channel.id), { success: 'Channel disconnected' })) {
+      invalidate(keys.spaceChannels(space.id));
+      invalidate(keys.spaces);
+    }
+  };
 
   if (channels.error && !channels.data)
     return <ErrorState message={channels.error} onRetry={() => void channels.refresh()} />;
   if (!channels.data) return <ListSkeleton rows={2} />;
 
   const connect = (
-    <Button variant='primary' icon='plus' onClick={() => setConnecting(true)}>
+    <Button variant='primary' icon='plus' onClick={() => setEditing('new')}>
       Connect a Feishu bot
     </Button>
   );
-  const dialog = connecting ? (
-    <ChannelModal space={space} onClose={() => setConnecting(false)} />
-  ) : null;
+  const dialog =
+    owner && editing ? (
+      <ChannelModal
+        space={space}
+        channel={editing === 'new' ? undefined : editing}
+        onClose={() => setEditing(undefined)}
+      />
+    ) : null;
 
   if (channels.data.length === 0)
     return (
@@ -40,11 +65,11 @@ export function ChatSettings(): React.JSX.Element {
         <EmptyState
           icon='plug'
           title='No bot is connected to this space'
-          action={me.isAdmin ? connect : undefined}
+          action={owner ? connect : undefined}
         >
-          {me.isAdmin
+          {owner
             ? 'Connect a Feishu app so people can talk to this space from chat.'
-            : 'A platform admin connects a Feishu bot to this space. Once done, you can bind group chats here.'}
+            : 'The space owner connects a Feishu bot to this space. Once done, you can bind group chats here.'}
         </EmptyState>
         {dialog}
       </div>
@@ -59,10 +84,22 @@ export function ChatSettings(): React.JSX.Element {
           linked Feishu identity can also mention the bot and send <code>/activate</code> in that
           group. All group participants can then use the assistant and its tools.
         </p>
-        {me.isAdmin && !channels.data.some((c) => c.type === 'feishu') ? connect : null}
+        {owner && !channels.data.some((c) => c.type === 'feishu') ? connect : null}
       </div>
       {channels.data.map((channel) => (
-        <ChannelCard key={channel.id} channel={channel} />
+        <div key={channel.id} className='stack-sm'>
+          <ChannelCard channel={channel} />
+          {owner && (
+            <div className='row-end'>
+              <Button icon='pencil' onClick={() => setEditing(channel)}>
+                Edit channel
+              </Button>
+              <Button icon='trash' disabled={pending} onClick={() => void remove(channel)}>
+                Disconnect
+              </Button>
+            </div>
+          )}
+        </div>
       ))}
       {dialog}
     </>

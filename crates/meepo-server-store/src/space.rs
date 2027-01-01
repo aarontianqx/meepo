@@ -70,14 +70,16 @@ impl SpaceStore for PgStore {
 
     async fn list_spaces(&self, user_id: &str) -> Result<Vec<Space>, DomainError> {
         let user_id = user_id.to_owned();
-        self.read(move |conn| Box::pin(async move {
-            let statement = conn.statement(&format!(
-                "SELECT {SPACE_COLUMNS} FROM spaces WHERE id IN \
-                 (SELECT space_id FROM space_members WHERE user_id = $1 AND role IN ('owner','operator')) ORDER BY created_at, id"
-            ));
-            let rows = statement.map(params![user_id], space_from_row).await?;
-            Ok(rows.collect::<crate::db::Result<Vec<_>>>()?)
-        }))
+        self.read(move |conn| {
+            Box::pin(async move {
+                let statement = conn.statement(&format!(
+                    "SELECT {SPACE_COLUMNS} FROM spaces WHERE id IN \
+                 (SELECT space_id FROM space_members WHERE user_id = $1) ORDER BY created_at, id"
+                ));
+                let rows = statement.map(params![user_id], space_from_row).await?;
+                Ok(rows.collect::<crate::db::Result<Vec<_>>>()?)
+            })
+        })
         .await
     }
 

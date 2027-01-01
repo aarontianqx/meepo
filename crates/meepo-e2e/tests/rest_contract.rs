@@ -164,7 +164,7 @@ async fn the_console_reads_what_the_server_sends() {
         .put(
             "/api/providers",
             json!({"id": "prov", "name": "Provider", "kind": "openai",
-                   "baseUrl": "http://model.example", "apiKey": "shh"}),
+                   "baseUrl": "http://model.example"}),
         )
         .await;
     seen.add("savedProvider", "ProviderView", provider);
@@ -205,14 +205,26 @@ async fn the_console_reads_what_the_server_sends() {
     );
 
     // A space, its members and its channel.
-    let space = alice
+    let space = stack
+        .console
         .post(
             "/api/spaces",
-            json!({"name": "team", "description": "d", "instructions": "i",
+            json!({"ownerId":"alice","name": "team", "description": "d", "instructions": "i",
                    "requiredTags": [], "timezone": "UTC"}),
         )
         .await;
     let id = space["id"].as_str().unwrap().to_owned();
+    alice
+        .put(
+            &format!("/api/spaces/{id}/providers/prov/key"),
+            json!({"kind":"openai","baseUrl":"http://model.example","apiKey":"shh"}),
+        )
+        .await;
+    seen.add(
+        "spaceProviders",
+        "ProviderView[]",
+        alice.get(&format!("/api/spaces/{id}/providers")).await,
+    );
     seen.add("createdSpace", "SpaceView", space);
     let path = format!("/api/spaces/{id}");
     seen.add(
@@ -244,8 +256,7 @@ async fn the_console_reads_what_the_server_sends() {
     seen.add(
         "channel",
         "Channel",
-        stack
-            .console
+        alice
             .post(
                 "/api/channels",
                 json!({"type": "feishu", "name": "bot", "appId": "cli_a", "appSecret": "shh",
@@ -253,11 +264,7 @@ async fn the_console_reads_what_the_server_sends() {
             )
             .await,
     );
-    seen.add(
-        "channels",
-        "Channel[]",
-        stack.console.get("/api/channels").await,
-    );
+    seen.add("channels", "Channel[]", alice.get("/api/channels").await);
     seen.add(
         "spaceChannels",
         "Channel[]",

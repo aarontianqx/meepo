@@ -800,6 +800,15 @@ kbd {
   font-size: 12px;
 }
 
+.composer-destination {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
 .composer-closed {
   flex-direction: row;
   align-items: center;

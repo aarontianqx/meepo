@@ -1,3 +1,4 @@
+import { IdentityLink } from './IdentityLink';
 import { useEffect, useState, useRef } from 'react';
 import { Button } from '../../ui/Button';
 import { Callout } from '../../ui/Misc';
@@ -94,7 +95,10 @@ export function Personal(): React.JSX.Element {
           busy ? (
             <p>Verifying account…</p>
           ) : (
-            <IdentitySettings />
+            <>
+              <IdentityLink />
+              <IdentitySettings />
+            </>
           )
         ) : (
           <section className='card card-pad stack'>

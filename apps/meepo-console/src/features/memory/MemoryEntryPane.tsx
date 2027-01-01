@@ -1,3 +1,4 @@
+import { useSpace } from '../../app/context';
 import { QueryNotice } from '../../ui/QueryNotice';
 // Memory entry detail: read, edit with unsaved-draft safety, and explicit conflict recovery.
 
@@ -53,7 +54,9 @@ interface Props {
 
 export function MemoryEntryPane(props: Props): React.JSX.Element {
   // The creation form is always an edit; existing entries switch into edit mode through a draft.
+  const member = useSpace().role === 'member';
   if (props.path === NEW_ENTRY) {
+    if (member) return <p>Only managers can create entries.</p>;
     return (
       <EditForm
         {...props}
@@ -96,6 +99,7 @@ function differs(draft: MemoryDraft, entry: MemoryEntry): boolean {
 }
 
 function ExistingEntry(props: Props): React.JSX.Element {
+  const member = useSpace().role === 'member';
   const { spaceId, path, meta, draft } = props;
   const confirm = useConfirm();
   const toast = useToast();
@@ -120,7 +124,7 @@ function ExistingEntry(props: Props): React.JSX.Element {
   if (!entry.data) return <ListSkeleton rows={5} />;
   const data = entry.data;
 
-  if (draft || editing)
+  if (!member && (draft || editing))
     return (
       <EditForm
         {...props}
@@ -197,29 +201,33 @@ function ExistingEntry(props: Props): React.JSX.Element {
           </div>
           <div className='row'>
             <CopyButton text={data.path} label='' variant='ghost' size='sm' />
-            <Button
-              size='sm'
-              variant='ghost'
-              icon='star'
-              aria-pressed={data.pinned}
-              title={data.pinned ? 'Unpin' : 'Pin to the top of the map and search'}
-              loading={busy === 'pin'}
-              onClick={() => void togglePin()}
-            >
-              {data.pinned ? 'Pinned' : 'Pin'}
-            </Button>
-            <Button
-              size='sm'
-              variant='danger'
-              icon='trash'
-              loading={busy === 'delete'}
-              onClick={() => void remove()}
-            >
-              Delete
-            </Button>
-            <Button size='sm' variant='primary' icon='pencil' onClick={startEdit}>
-              Edit
-            </Button>
+            {!member && (
+              <>
+                <Button
+                  size='sm'
+                  variant='ghost'
+                  icon='star'
+                  aria-pressed={data.pinned}
+                  title={data.pinned ? 'Unpin' : 'Pin to the top of the map and search'}
+                  loading={busy === 'pin'}
+                  onClick={() => void togglePin()}
+                >
+                  {data.pinned ? 'Pinned' : 'Pin'}
+                </Button>
+                <Button
+                  size='sm'
+                  variant='danger'
+                  icon='trash'
+                  loading={busy === 'delete'}
+                  onClick={() => void remove()}
+                >
+                  Delete
+                </Button>
+                <Button size='sm' variant='primary' icon='pencil' onClick={startEdit}>
+                  Edit
+                </Button>
+              </>
+            )}
           </div>
         </div>
       </div>

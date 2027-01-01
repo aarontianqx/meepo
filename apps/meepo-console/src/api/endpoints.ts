@@ -32,6 +32,7 @@ import type {
   NewTicket,
   PostedTurn,
   ProviderInput,
+  ProviderKeyInput,
   ProviderView,
   RemoveMemberResponse,
   RevokeResponse,
@@ -98,6 +99,8 @@ export const api = {
   listMembers: (id: string) => request<SpaceMember[]>('GET', `${space(id)}/members`),
   addMember: (id: string, userId: string) =>
     request<SpaceMember>('POST', `${space(id)}/members`, { userId }),
+  membership: (id: string, userId: string, action: 'member' | 'operator' | 'suspend' | 'restore') =>
+    request<{ updated: boolean }>('POST', `${space(id)}/members/${enc(userId)}`, { action }),
   removeMember: (id: string, userId: string) =>
     request<RemoveMemberResponse>('DELETE', `${space(id)}/members/${enc(userId)}`),
   transferOwner: (id: string, userId: string) =>
@@ -125,7 +128,8 @@ export const api = {
   revokeEnrollment: (id: string) =>
     request<RevokeResponse>('POST', `/api/enrollments/${enc(id)}/revoke`),
 
-  openSession: (spaceId: string) => request<Session>('POST', '/api/sessions', { spaceId }),
+  openSession: (spaceId: string, personal: boolean) =>
+    request<Session>('POST', '/api/sessions', { spaceId, private: personal }),
   // Sessions
   overview: (id: string) => request<SpaceOverview>('GET', `/api/spaces/${enc(id)}/overview`),
   sessionListToken: (id: string) =>
@@ -163,8 +167,8 @@ export const api = {
   sessionRuns: (id: string) => request<RunView[]>('GET', `/api/sessions/${enc(id)}/runs`),
   streamToken: (id: string) =>
     request<TokenResponse>('POST', `/api/sessions/${enc(id)}/stream-token`),
-  sendMailbox: (id: string, content: string) =>
-    request<PostedTurn>('POST', `/api/sessions/${enc(id)}/mailbox`, { content }),
+  sendMailbox: (id: string, content: string, syncReply: boolean) =>
+    request<PostedTurn>('POST', `/api/sessions/${enc(id)}/mailbox`, { content, syncReply }),
   abortRun: (sessionId: string, runId: string) =>
     request<AbortResponse>('POST', `/api/sessions/${enc(sessionId)}/runs/${enc(runId)}/abort`),
   closeSession: (id: string) => request<Session>('POST', `/api/sessions/${enc(id)}/close`),
@@ -229,6 +233,11 @@ export const api = {
 
   // Global registries (admin)
   modelOptions: () => request<ModelOption[]>('GET', '/api/model-options'),
+  spaceProviders: (id: string) => request<ProviderView[]>('GET', `${space(id)}/providers`),
+  saveProviderKey: (id: string, provider: string, input: ProviderKeyInput) =>
+    request<boolean>('PUT', `${space(id)}/providers/${enc(provider)}/key`, input),
+  removeProviderKey: (id: string, provider: string) =>
+    request<boolean>('DELETE', `${space(id)}/providers/${enc(provider)}/key`),
   listProviders: () => request<ProviderView[]>('GET', '/api/providers'),
   saveProvider: (input: ProviderInput) => request<ProviderView>('PUT', '/api/providers', input),
   deleteProvider: (id: string) => request<DeleteResponse>('DELETE', `/api/providers/${enc(id)}`),
@@ -238,7 +247,7 @@ export const api = {
   getGlobalInstructions: () => request<Instructions>('GET', '/api/settings/instructions'),
   setGlobalInstructions: (instructions: string) =>
     request<Instructions>('PUT', '/api/settings/instructions', { instructions }),
-  listChannels: () => request<Channel[]>('GET', '/api/channels'),
+
   createChannel: (input: ChannelInput) => request<Channel>('POST', '/api/channels', input),
   updateChannel: (id: string, input: ChannelPatch) =>
     request<Channel>('PATCH', `/api/channels/${enc(id)}`, input),

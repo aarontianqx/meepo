@@ -358,8 +358,10 @@ mod webhooks {
     #[tokio::test]
     async fn a_member_may_post_without_a_token_and_a_stranger_may_not() {
         let stack = Stack::start().await;
-        let alice = stack.console.as_user("alice");
-        let space = alice.post("/api/spaces", json!({"name": "team"})).await;
+        let space = stack
+            .console
+            .post("/api/spaces", json!({"ownerId":"alice","name": "team"}))
+            .await;
         let id = space["id"].as_str().unwrap();
         let url = format!("http://{}/api/webhooks/{id}/tickets", stack.addr());
         let client = reqwest::Client::new();

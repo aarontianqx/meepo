@@ -4,7 +4,7 @@ import { api } from '../api/endpoints';
 import { keys } from '../api/keys';
 import { useQuery } from '../api/query';
 import { AllWorkersPage } from '../features/workers/AllWorkersPage';
-import { ChannelsPage } from '../features/admin/ChannelsPage';
+
 import { InstructionsPage } from '../features/admin/InstructionsPage';
 import { ModelsPage } from '../features/admin/ModelsPage';
 import { SpacesHome } from '../features/spaces/SpacesHome';
@@ -36,6 +36,18 @@ export function Shell({ onSwitchUser }: { onSwitchUser: () => void }): React.JSX
     return () => document.removeEventListener('keydown', onKey);
   }, [drawer]);
 
+  const me = useMe();
+  if (spaces.data?.length === 0 && !me.isAdmin)
+    return (
+      <main className='personal'>
+        <section className='card card-pad stack'>
+          <h1>Personal access</h1>
+          <p>Signed in as {me.displayName}. Give a space owner your ID to request membership.</p>
+          <code>{me.userId}</code>
+          <a href='/personal'>Manage connected accounts</a>
+        </section>
+      </main>
+    );
   return (
     <div className='app' data-drawer={drawer ? 'open' : 'closed'}>
       <Sidebar
@@ -81,8 +93,6 @@ function RouteView({ route }: { route: Route }): React.JSX.Element {
       return <AllWorkersPage />;
     case 'models':
       return me.isAdmin ? <ModelsPage /> : <AdminOnly />;
-    case 'channels':
-      return me.isAdmin ? <ChannelsPage /> : <AdminOnly />;
     case 'instructions':
       return me.isAdmin ? <InstructionsPage /> : <AdminOnly />;
     case 'not-found':

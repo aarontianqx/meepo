@@ -11,9 +11,10 @@ pub(super) async fn apply(
     change: Mutation,
     now: i64,
 ) -> Tx<()> {
+    require_actor(db, &a).await?;
     let binding = params![a.space, a.owner, p];
     match change {
-        Mutation::Configure(v) if a.admin => {
+        Mutation::Configure(v) if a.shared() => {
             db.execute(
             "UPDATE access_grants SET id=gen_random_uuid()::text WHERE owner=$1 AND provider_key=$2 AND
             space_id=$3 AND EXISTS (SELECT FROM access_policy WHERE provider_key=$2 AND space_id=$3 AND
@@ -54,7 +55,7 @@ pub(super) async fn apply(
             )
             .await?;
         }
-        Mutation::Save(account) => {
+        Mutation::Save(account, replace) => {
             let enabled: bool = db.one(
                 "SELECT EXISTS(SELECT 1 FROM access_policy WHERE space_id=$1 AND provider_key=$2 AND enabled)",
                 params![a.space, p],
@@ -63,35 +64,44 @@ pub(super) async fn apply(
             if !enabled {
                 return Err(denied().into());
             }
-            let id = db
-                .one(
-                    "SELECT id FROM access_connections
-                     WHERE owner=$1 AND provider_key=$2 AND account=$3",
-                    params![a.owner, p, account.id],
-                    |r| r.get::<_, String>(0),
+            // A verified upstream account can have several independently managed keys.
+            // A new connection cannot silently rotate another space's credential.
+            if let Some(id) = replace {
+                let sealed = key.seal(&id, &serde_json::to_string(&account)?)?;
+                let updated = db
+                    .execute(
+                        "UPDATE access_connections SET label=$5, sealed=$6, revision=revision+1
+                     WHERE id=$1 AND owner=$2 AND provider_key=$3 AND account=$4",
+                        params![id, a.owner, p, account.id, account.label, sealed],
+                    )
+                    .await?;
+                if updated == 0 {
+                    return Err(DomainError::Conflict(
+                        "Choose the matching saved account or add a new connection".into(),
+                    )
+                    .into());
+                }
+                db.execute(
+                    "UPDATE access_grants SET id=gen_random_uuid()::text WHERE connection_id=$1",
+                    params![id],
                 )
-                .await
-                .optional()?
-                .unwrap_or_else(|| new_id("conn"));
-            db.execute(
-                "UPDATE access_grants SET id=gen_random_uuid()::text WHERE connection_id=$1",
-                params![&id],
-            )
-            .await?;
-            let sealed = key.seal(&id, &serde_json::to_string(&account)?)?;
-            db.execute(
-                "INSERT INTO access_connections VALUES($1,$2,$3,$4,$5,$6,1)
-                 ON CONFLICT(id) DO UPDATE
-                 SET label=excluded.label, sealed=excluded.sealed, revision=access_connections.revision+1",
-                params![id, a.owner, p, account.id, account.label, sealed],
-            ).await?;
+                .await?;
+            } else {
+                let id = new_id("conn");
+                let sealed = key.seal(&id, &serde_json::to_string(&account)?)?;
+                db.execute(
+                    "INSERT INTO access_connections(id,owner,provider_key,account,label,sealed,revision)
+                     VALUES($1,$2,$3,$4,$5,$6,1)",
+                    params![id, a.owner, p, account.id, account.label, sealed],
+                ).await?;
+            }
         }
         Mutation::Grant(id, exec) => {
             let valid: bool = db.one(
                 "SELECT EXISTS(SELECT 1 FROM access_connections c JOIN access_policy p ON
                  p.provider_key=c.provider_key WHERE p.space_id=$1 AND c.owner=$2 AND c.provider_key=$3 AND c.id=$4 AND
                  p.enabled AND (NOT $5 OR p.allow_exec) AND (NOT $6 OR p.allow_shared))",
-                params![a.space, a.owner, p, id, exec, a.admin],
+                params![a.space, a.owner, p, id, exec, a.shared()],
                 |r| r.get(0),
             ).await?;
             if !valid {

@@ -101,7 +101,7 @@ async fn delivery_to_an_address_opens_once_and_respects_archive_and_links() {
     let id = f.store.session_item(&work.id).await.unwrap().window_id;
     let update = async |w: &str, revision, op| {
         f.store
-            .windows(&f.space, Some((w.into(), revision, op)), 60)
+            .windows("owner".into(), &f.space, Some((w.into(), revision, op)), 60)
             .await
     };
     update(
@@ -257,7 +257,12 @@ async fn personal_rule_survives_reset_and_handover_severs_personal_access() {
         panic!()
     };
     f.store
-        .windows(&f.space, Some((window_id, 1, WindowChange::Archive)), 70)
+        .windows(
+            "owner".into(),
+            &f.space,
+            Some((window_id, 1, WindowChange::Archive)),
+            70,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -330,6 +335,7 @@ async fn private_links_stay_hidden_and_foreign_targets_cannot_be_linked() {
     let link = async |id: String| {
         f.store
             .windows(
+                "owner".into(),
                 &f.space,
                 Some((
                     src.clone(),
@@ -348,7 +354,7 @@ async fn private_links_stay_hidden_and_foreign_targets_cannot_be_linked() {
     assert!(f.mail(&group, &foreign, Delivery::Wait).await.is_err());
     assert!(f.mail(&group, &dest.id, Delivery::Wait).await.is_err());
     let private = f.address(&alice).await;
-    link(private.clone()).await.unwrap();
+    assert!(link(private.clone()).await.is_err());
     assert!(
         !f.store
             .destinations(&group, String::new())

@@ -28,12 +28,13 @@ const CONSOLE_NOTE_PREFIX: &str = "[Console message from ";
 impl SessionStore for PgStore {
     async fn windows(
         &self,
+        viewer: String,
         space: &str,
         change: Option<(String, i64, meepo_server_domain::windows::WindowChange)>,
         now: i64,
     ) -> Result<(Vec<meepo_server_domain::windows::WindowInfo>, Fallout), DomainError> {
         let space = space.to_owned();
-        self.write(move |db| Box::pin(crate::windows::manage(db, space, change, now)))
+        self.write(move |db| Box::pin(crate::windows::manage(db, viewer, space, change, now)))
             .await
     }
     async fn send_letter(
@@ -64,6 +65,53 @@ impl SessionStore for PgStore {
         self.read(move |db| Box::pin(crate::windows::im(db, ctx, id)))
             .await
     }
+    async fn owns_private(&self, viewer: &str, window: &str) -> Result<bool, DomainError> {
+        let (viewer, window) = (viewer.to_owned(), window.to_owned());
+        self.read(move|db|Box::pin(async move{Ok(db.one("SELECT EXISTS(SELECT FROM windows WHERE id=$1 AND private_owner=$2 AND window_visible(id,$2))",params![window,viewer],|r|r.get(0)).await?)})).await
+    }
+    async fn can_manage_rule(&self, viewer: &str, id: &str) -> Result<bool, DomainError> {
+        let (viewer, id) = (viewer.to_owned(), id.to_owned());
+        self.read(move |db| {
+            Box::pin(async move {
+                Ok(db.one(
+                    "SELECT EXISTS(SELECT FROM schedules sc WHERE id=$1 AND schedule_visible(sc,$2))",
+                    params![id, viewer],
+                    |r| r.get(0),
+                ).await?)
+            })
+        }).await
+    }
+    async fn visible(&self, viewer: &str, window: &str) -> Result<bool, DomainError> {
+        let (viewer, window) = (viewer.to_owned(), window.to_owned());
+        self.read(move |db| {
+            Box::pin(async move {
+                Ok(db
+                    .one(
+                        "SELECT window_visible($1,$2)",
+                        params![window, viewer],
+                        |r| r.get(0),
+                    )
+                    .await?)
+            })
+        })
+        .await
+    }
+    async fn create_private(
+        &self,
+        space: &str,
+        user: &str,
+        now: i64,
+    ) -> Result<Session, DomainError> {
+        let (space, user) = (space.to_owned(), user.to_owned());
+        self.write(move|tx|Box::pin(async move{
+            let id=new_id("ses");
+            let inserted=tx.execute("WITH created AS (INSERT INTO windows(space_id,private_owner,created_at)
+            SELECT space_id,user_id,$3 FROM space_members WHERE space_id=$1 AND user_id=$2 RETURNING id)
+            INSERT INTO sessions(id,space_id,window_id,created_at,last_active_at) SELECT $4,$1,id,$3,$3 FROM created",params![space,user,now,id]).await?;
+            if inserted==0{return Err(DomainError::Unauthorized("membership required".into()).into())}
+            load_session(tx,&id).await
+        })).await
+    }
     async fn create_session(
         &self,
         space_id: &str,
@@ -86,15 +134,17 @@ impl SessionStore for PgStore {
 
     async fn list_sessions(
         &self,
+        viewer: String,
         space_id: &str,
         filter: SessionFilter,
     ) -> Result<SessionPage, DomainError> {
         let id = space_id.to_owned();
-        self.read(move |db| Box::pin(async move { index::list(db, &id, filter).await }))
+        self.read(move |db| Box::pin(async move { index::list(db, &viewer, &id, filter).await }))
             .await
     }
     async fn session_changes(
         &self,
+        viewer: String,
         space_id: &str,
         after: i64,
     ) -> Result<Vec<SessionItem>, DomainError> {
@@ -103,8 +153,8 @@ impl SessionStore for PgStore {
             Box::pin(async move {
                 index::items(
                     db,
-                    "space_id=$1 AND revision>$2 ORDER BY revision LIMIT 100",
-                    params![id, after],
+                    "space_id=$1 AND revision>$2 AND window_visible(window_id,$3) ORDER BY revision LIMIT 100",
+                    params![id, after,viewer],
                 )
                 .await
             })
@@ -123,7 +173,7 @@ impl SessionStore for PgStore {
         })
         .await
     }
-    async fn overview(&self, space_id: &str) -> Result<SpaceOverview, DomainError> {
+    async fn overview(&self, viewer: String, space_id: &str) -> Result<SpaceOverview, DomainError> {
         let id = space_id.to_owned();
         let secrets = self.secrets.clone();
         self.read(move |db| {
@@ -131,7 +181,7 @@ impl SessionStore for PgStore {
                 let ready = crate::registry::space_model(db, &secrets, &id)
                     .await
                     .is_ok_and(|m| m.is_some());
-                index::overview(db, &id, ready).await
+                index::overview(db, &viewer, &id, ready).await
             })
         })
         .await

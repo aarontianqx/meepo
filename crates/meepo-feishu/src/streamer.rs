@@ -201,6 +201,7 @@ impl Streamer {
             .map(|r| r.session.id.clone())
             .collect();
         for LiveRun {
+            final_only,
             mail,
             manual_compact,
             card_model,
@@ -240,6 +241,11 @@ impl Streamer {
             entry.worker = run.worker_id;
             entry.card.offer_share = offer_share;
             entry.card.details.mail = mail;
+            entry.card.details.final_only = final_only;
+            if final_only && run.acked_seq == 0 {
+                entry.card.phase = Phase::Silent;
+                entry.card.dirty = true;
+            }
             entry.card.details.manual = manual_compact;
             if entry.card.details.waiting == head {
                 entry.card.details.waiting = !head;
@@ -252,12 +258,36 @@ impl Streamer {
             entry.card.details.queued = start.saturating_sub(run.created_at).max(0) as u64 / 1000;
             entry.session = session;
             if run.acked_seq > entry.card.last_seq {
-                for stored in self
+                let events = self
                     .store
                     .run_events_after(&run.id, entry.card.last_seq)
-                    .await?
-                {
-                    entry.card.apply(stored.seq, &stored.event);
+                    .await?;
+                if final_only {
+                    entry.card.details.minimal = true;
+                    entry.card.last_seq = run.acked_seq;
+                    entry.card.dirty = true;
+                    let answer = events
+                        .iter()
+                        .rev()
+                        .find(|e| {
+                            matches!(
+                                e.event["type"].as_str(),
+                                Some("assistant_text" | "tool_call")
+                            )
+                        })
+                        .filter(|e| e.event["type"] == "assistant_text")
+                        .and_then(|e| e.event["content"].as_str())
+                        .filter(|text| !text.trim().is_empty());
+                    if let Some(answer) = answer.filter(|_| run.status == RunStatus::Completed) {
+                        entry.card.text = answer.to_owned();
+                        entry.card.phase = Phase::Completed;
+                    } else {
+                        entry.card.phase = Phase::Silent;
+                    }
+                } else {
+                    for stored in events {
+                        entry.card.apply(stored.seq, &stored.event);
+                    }
                 }
             }
             if !manual_compact
@@ -333,9 +363,6 @@ impl Streamer {
         session: &Session,
     ) -> Result<(), FlushError> {
         let ending = card.phase != Phase::Streaming;
-        let Some(anchor) = session.anchor_message_id.as_deref() else {
-            return self.finish(channel_id, card, ending).await;
-        };
         // A restart loses the transient progress label, but a visible card still needs closure.
         let settles_visible = ending
             && (card.card_id.is_some() || (card.part == 0 && session.prewarm_card_id.is_some()));
@@ -346,6 +373,7 @@ impl Streamer {
             && card.card_id.is_none()
             && card.part == 0
             && session.prewarm_card_id.is_some()
+            && !card.details.final_only
         {
             // The thread-spawning card is the first reply: stream into it instead.
             if let Some(prewarm) = self.store.claim_prewarm_card(&session.id).await? {
@@ -387,8 +415,7 @@ impl Streamer {
                 card.details.pages.push(card_id.clone());
             }
             if !card.replied {
-                self.send_card(channel_id, card, session, anchor, &card_id)
-                    .await?;
+                self.send_card(channel_id, card, session, &card_id).await?;
             }
             // The reserved sequence is recorded before sending: a retry uses a larger one.
             card.sequence += 1;
@@ -468,7 +495,6 @@ impl Streamer {
         channel_id: &str,
         card: &mut CardState,
         session: &Session,
-        anchor: &str,
         card_id: &str,
     ) -> Result<(), FlushError> {
         let uuid = card_uuid(channel_id, &card.run_id, card.part);
@@ -479,7 +505,6 @@ impl Streamer {
                     chat_id: &session.chat_id,
                     thread_id: (session.kind == SessionKind::Thread)
                         .then_some(session.thread_id.as_str()),
-                    parent_id: anchor,
                     since,
                     card: CardMatch::Entity(card_id),
                 })
@@ -490,11 +515,8 @@ impl Streamer {
         if !already_sent {
             card.send_started_at.get_or_insert(self.clock.now_ms());
             self.persist(channel_id, card, false).await?;
-            let options = crate::api::ReplyOptions {
-                in_thread: session.kind != SessionKind::Main,
-                uuid: Some(uuid),
-            };
-            self.api.reply_card(anchor, card_id, &options).await?;
+            let target = self.store.run_target(&card.run_id).await?;
+            self.api.post_card(&target, card_id, &uuid).await?;
         }
         card.replied = true;
         self.persist(channel_id, card, false).await?;

@@ -44,13 +44,14 @@ pub(super) async fn items(
         "SELECT {SESSION_COLUMNS},coalesce((SELECT nullif(w.title,'') FROM windows w WHERE w.id=sessions.window_id),title),chat_label,author,revision,
         (SELECT count(*) FROM runs WHERE session_id=sessions.id AND status='queued'),
         (SELECT count(*) FROM runs WHERE session_id=sessions.id AND status IN ('running','dispatched')),
-        (SELECT count(*) FROM schedules WHERE (owner_session_id=sessions.id OR session_id=sessions.id) AND status='active'),window_id
+        (SELECT count(*) FROM schedules WHERE (owner_session_id=sessions.id OR session_id=sessions.id) AND status='active'),window_id,(SELECT window_audience(w) FROM windows w WHERE w.id=sessions.window_id)
         FROM sessions WHERE {condition}"));
     Ok(stmt
         .map(params, |r| {
             Ok(SessionItem {
                 session: session_from_row(r)?,
                 window_id: r.get(19)?,
+                audience: r.get(20)?,
                 title: r.get(12)?,
                 chat_label: r.get(13)?,
                 author: r.get(14)?,
@@ -66,6 +67,7 @@ pub(super) async fn items(
 
 pub(super) async fn list(
     db: &Connection,
+    viewer: &str,
     id: &str,
     filter: SessionFilter,
 ) -> Result<SessionPage, StoreError> {
@@ -73,31 +75,33 @@ pub(super) async fn list(
         .one(
             "SELECT count(*) FILTER(WHERE closed_at IS NULL),
                 count(closed_at),coalesce(max(revision),0)
-         FROM sessions WHERE space_id=$1",
-            params![id],
+         FROM sessions WHERE space_id=$1 AND window_visible(window_id,$2)",
+            params![id, viewer],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .await?;
     let needle = filter.search.unwrap_or_default().trim().to_lowercase();
     let source = filter.source.as_deref().unwrap_or("all");
-    if !matches!(source, "all" | "private" | "group" | "thread" | "console")
-        || filter.before.is_some() != filter.after_id.is_some()
+    if !matches!(
+        source,
+        "all" | "private" | "group" | "thread" | "console" | "mine" | "shared" | "automation"
+    ) || filter.before.is_some() != filter.after_id.is_some()
         || needle.len() > 1024
     {
         return Err(DomainError::Validation("Invalid session filter or cursor".into()).into());
     }
     let mut items = items(
         db,
-        "space_id=$1 AND (closed_at IS NOT NULL)=$2
+        "space_id=$1 AND window_visible(window_id,$7) AND (closed_at IS NOT NULL)=$2
         AND ($3 IS NULL OR last_active_at<$3 OR (last_active_at=$3 AND id>$4))
-        AND ($5='all' OR $5=CASE WHEN channel_id IS NULL THEN 'console' WHEN kind='thread' THEN 'thread'
+        AND ($5='all' OR $5=(SELECT CASE window_audience(w) WHEN 'private' THEN 'mine' ELSE window_audience(w) END FROM windows w WHERE w.id=sessions.window_id) OR $5=CASE WHEN channel_id IS NULL THEN 'console' WHEN kind='thread' THEN 'thread'
             WHEN thread_id='_group' THEN 'group' ELSE 'private' END)
         AND ($6='' OR strpos(lower(coalesce((SELECT nullif(w.title,'') FROM windows w WHERE w.id=sessions.window_id),title,'Conversation without messages')||' '||
             CASE WHEN channel_id IS NULL THEN 'Internal'
             WHEN kind='thread' THEN coalesce('Thread · '||chat_label,'Thread')
             WHEN thread_id='_group' THEN coalesce('Group · '||chat_label,'Group chat')
             ELSE coalesce('Private chat · '||author,'Private chat') END ||' '||coalesce(author,'')),$6)>0)
-        ORDER BY last_active_at DESC,id LIMIT 51",params![id,filter.closed,filter.before,filter.after_id,source,needle]).await?;
+        ORDER BY last_active_at DESC,id LIMIT 51",params![id,filter.closed,filter.before,filter.after_id,source,needle,viewer]).await?;
     let more = items.len() > 50;
     items.truncate(50);
     Ok(SessionPage {
@@ -111,21 +115,20 @@ pub(super) async fn list(
 
 pub(super) async fn overview(
     db: &Connection,
+    viewer: &str,
     id: &str,
     model_ready: bool,
 ) -> Result<SpaceOverview, StoreError> {
     let recent = items(
         db,
-        "space_id=$1 AND closed_at IS NULL ORDER BY last_active_at DESC,id LIMIT 5",
-        params![id],
+        "space_id=$1 AND window_visible(window_id,$2) AND closed_at IS NULL ORDER BY last_active_at DESC,id LIMIT 5",params![id,viewer],
     )
     .await?;
     let (open,active,main_sessions) = db.one(
         "SELECT count(*),
                 count(*) FILTER(WHERE EXISTS(SELECT 1 FROM runs r WHERE r.session_id=sessions.id AND status IN ('queued','dispatched','running'))),
                 count(*) FILTER(WHERE kind='main')
-         FROM sessions WHERE space_id=$1 AND closed_at IS NULL",
-        params![id],
+         FROM sessions WHERE space_id=$1 AND window_visible(window_id,$2) AND closed_at IS NULL",params![id,viewer],
         |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
     ).await?;
     let (main_held, main_queued) = db
@@ -133,8 +136,7 @@ pub(super) async fn overview(
             "SELECT count(*) FILTER(WHERE status IN ('running','dispatched')),
                 count(*) FILTER(WHERE status='queued')
          FROM runs WHERE session_id IN (SELECT id
-         FROM sessions WHERE space_id=$1 AND kind='main' AND closed_at IS NULL)",
-            params![id],
+         FROM sessions WHERE space_id=$1 AND window_visible(window_id,$2) AND kind='main' AND closed_at IS NULL)",params![id,viewer],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .await?;
@@ -164,8 +166,7 @@ pub(super) async fn overview(
         .one(
             "SELECT count(*) FILTER(WHERE delivery='pending' AND completed_at IS NOT NULL),
                 count(*) FILTER(WHERE delivery='failed')
-         FROM runs WHERE space_id=$1",
-            params![id],
+         FROM runs WHERE space_id=$1 AND session_id IN (SELECT id FROM sessions WHERE window_visible(window_id,$2))",params![id,viewer],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .await?;

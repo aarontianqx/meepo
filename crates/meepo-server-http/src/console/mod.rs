@@ -57,13 +57,13 @@ async fn identify(
     mut request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    let credentials = credentials_of(request.headers());
+    let credentials = credentials_of(request.headers(), state.authenticator.proof_header());
     let identity = state.authenticator.authenticate(&credentials).await?;
     request.extensions_mut().insert(identity);
     Ok(next.run(request).await)
 }
 
-fn credentials_of(headers: &HeaderMap) -> Credentials {
+fn credentials_of(headers: &HeaderMap, proof: Option<&str>) -> Credentials {
     let text = |name: &str| {
         headers
             .get(name)
@@ -73,6 +73,9 @@ fn credentials_of(headers: &HeaderMap) -> Credentials {
             .map(str::to_owned)
     };
     Credentials {
+        proof: proof
+            .filter(|h| headers.get_all(*h).iter().count() == 1)
+            .and_then(text),
         bearer: text(header::AUTHORIZATION.as_str())
             .and_then(|value| value.strip_prefix("Bearer ").map(|t| t.trim().to_owned())),
         user_id: text("x-meepo-user-id"),

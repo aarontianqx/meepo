@@ -24,6 +24,9 @@ async fn channel_stack(chats: &[&str]) -> (Stack, FakeFeishu, support::Space, St
                 "spaceId": space.id, "allowedOpenIds": [], "boundChatIds": chats}),
         )
         .await;
+    // These channel tests also inspect the participant's own conversation via the Console.
+    sqlx::query("INSERT INTO external_identities(issuer,subject,principal,proof) VALUES($1,'ou_user','admin','fixture')")
+        .bind(format!("im/feishu/{APP_ID}")).execute(&stack.db.pool).await.unwrap();
     feishu.connected().await;
     let channel_id = channel["id"].as_str().unwrap().to_owned();
     (stack, feishu, space, channel_id)
@@ -31,6 +34,74 @@ async fn channel_stack(chats: &[&str]) -> (Stack, FakeFeishu, support::Space, St
 
 mod private_chat {
     use super::*;
+
+    #[tokio::test]
+    async fn direct_replies_quote_their_input_and_scheduled_cards_have_no_parent() {
+        let (stack, feishu, space, _) = channel_stack(&[]).await;
+        let models = ScriptedModels::new(vec![
+            reply(vec![text("greeting")]),
+            reply(vec![support::models::call(
+                "c1",
+                "schedule_followup",
+                json!({
+                    "instruction":"report", "scope":"window", "maxFires":1,
+                    "timing":{"kind":"at","at":"1970-01-01T01:00:00+00:00"}
+                }),
+            )]),
+            reply(vec![text("scheduled")]),
+            reply(vec![text("weekly summary")]),
+        ]);
+        let worker = TestWorker::start(
+            format!("ws://{}", stack.addr()),
+            &space.token,
+            models.provider(),
+        );
+        worker.connected().await;
+        for (id, message, answer) in [
+            ("om_start", "hello", "greeting"),
+            ("om_request", "remind me", "scheduled"),
+        ] {
+            feishu.say(&Say::dm(id, message)).await;
+            eventually(answer, || async {
+                feishu
+                    .cards()
+                    .values()
+                    .any(|c| c.streaming_off && c.text().contains(answer))
+            })
+            .await;
+        }
+        stack.clock.advance(std::time::Duration::from_secs(2601));
+        eventually("scheduled delivery", || async {
+            feishu
+                .cards()
+                .values()
+                .any(|c| c.streaming_off && c.text().contains("weekly summary"))
+        })
+        .await;
+        assert_eq!(
+            feishu
+                .card_replies()
+                .into_iter()
+                .map(|(_, id, _)| id)
+                .collect::<Vec<_>>(),
+            ["om_start", "om_request"]
+        );
+        let sent: Vec<_> = feishu
+            .calls("POST", "/open-apis/im/v1/messages")
+            .into_iter()
+            .filter(|c| !c.path.contains("/reply") && c.body["msg_type"] == "interactive")
+            .collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].body["receive_id"], "oc_dm");
+        let body: serde_json::Value =
+            serde_json::from_str(sent[0].body["content"].as_str().unwrap()).unwrap();
+        assert!(
+            feishu.cards()[body["data"]["card_id"].as_str().unwrap()]
+                .text()
+                .contains("weekly summary")
+        );
+        worker.stop().await;
+    }
 
     #[tokio::test]
     async fn a_message_becomes_a_turn_and_its_answer_streams_into_a_card() {
@@ -241,6 +312,67 @@ mod private_chat {
 
 mod group_chat {
     use super::*;
+
+    #[tokio::test]
+    async fn console_chooses_delivery_per_turn_and_only_publishes_the_final_answer() {
+        let (stack, feishu, space, _) = channel_stack(&["oc_group"]).await;
+        let models = ScriptedModels::new(vec![
+            reply(vec![text("starting point")]),
+            reply(vec![text("internal observation")]),
+            reply(vec![
+                text("private draft"),
+                support::models::call("c1", "ls", json!({"path":"."})),
+            ]),
+            reply(vec![text("published answer")]),
+            reply(vec![text("another local answer")]),
+        ]);
+        let worker = TestWorker::start(
+            format!("ws://{}", stack.addr()),
+            &space.token,
+            models.provider(),
+        );
+        worker.connected().await;
+        feishu
+            .say(&Say::mention("om_root", "oc_group", "start"))
+            .await;
+        eventually("thread", || async {
+            feishu.cards().values().any(|c| c.streaming_off)
+        })
+        .await;
+        let page = stack
+            .console
+            .get(&format!("/api/sessions?spaceId={}&source=thread", space.id))
+            .await;
+        let session = page["items"][0]["id"].as_str().unwrap();
+        let url = format!("/api/sessions/{session}/mailbox");
+        for body in [
+            json!({"content":"check first"}),
+            json!({"content":"share","syncReply":true}),
+            json!({"content":"continue"}),
+        ] {
+            let posted = stack.console.post(&url, body.clone()).await;
+            let run = posted["run"]["id"].as_str().unwrap();
+            stack.console.wait_for_status(run, "completed").await;
+            if body["syncReply"] == true {
+                eventually("published once", || async {
+                    stack.console.run(run).await["delivery"] == "delivered"
+                })
+                .await;
+            } else {
+                assert!(stack.console.run(run).await["delivery"].is_null());
+            }
+        }
+        let replies = feishu.card_replies();
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[1].1, "om_root");
+        assert_eq!(replies[1].2["reply_in_thread"], true);
+        let cards = feishu.cards();
+        let answer = cards[&replies[1].0].text();
+        assert!(answer.contains("published answer"), "{answer}");
+        assert!(!answer.contains("private draft"));
+        assert_eq!(cards.len(), 2);
+        worker.stop().await;
+    }
 
     #[tokio::test]
     async fn a_mention_opens_a_thread_whose_first_card_is_the_answer() {

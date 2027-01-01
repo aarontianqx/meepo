@@ -36,7 +36,7 @@ async fn update(
     Path(space): Path<String>,
     Body(input): Body<EventUpdate>,
 ) -> Result<Json<Vec<EventSource>>, ApiError> {
-    s.console.require_manager(&space, &who).await?;
+    s.console.require_owner(&space, &who).await?;
     let host = s
         .worker_api
         .events

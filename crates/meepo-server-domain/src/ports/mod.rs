@@ -5,7 +5,7 @@
 #[derive(Clone)]
 pub enum Initiator {
     System,
-    Console(String),
+    Console(String, Option<String>),
     Run(String),
     Webhook(String),
 }
@@ -36,7 +36,7 @@ pub use im::{
     CardRecord, ChatMessage, DirectMessage, HistoryEntry, ImStore, InboxEntry, LiveRun, OpenWindow,
     Receipt, ShareCardUpdate, ShareConfirmation, TurnCursor, WindowStop, window_key,
 };
-pub use members::{ImPerson, MemberStore, RetrievalChange, RetrievalSettings};
+pub use members::{ImPerson, MemberStore, MembershipAction, RetrievalChange, RetrievalSettings};
 pub use memory::{MemoryStore, MemoryWrite};
 pub use outbound::{BotPost, OutboundStore};
 pub use question::{Effect, QuestionEffects, QuestionStore, Resolution};

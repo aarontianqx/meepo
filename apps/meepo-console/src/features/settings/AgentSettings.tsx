@@ -1,3 +1,4 @@
+import { ProviderKeys } from './ProviderKeys';
 import { QueryNotice } from '../../ui/QueryNotice';
 import { type ModelChoice, type SpaceView, REASONING_EFFORTS } from '../../api/contract.generated';
 import { useState } from 'react';
@@ -23,6 +24,7 @@ export function AgentSettings(): React.JSX.Element {
   return (
     <>
       <ModelCard />
+      <ProviderKeys />
       <InstructionsCard />
     </>
   );

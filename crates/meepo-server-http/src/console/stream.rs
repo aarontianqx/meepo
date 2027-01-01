@@ -21,12 +21,10 @@ const POLL: Duration = Duration::from_millis(250);
 /// The WebSocket close code for a policy violation.
 const POLICY: u16 = 1008;
 
-enum Subject {
-    Session(String),
-    Space(String),
-}
 struct Grant {
-    subject: Subject,
+    space: String,
+    session: Option<String>,
+    generation: String,
     who: Identity,
     expires_at: i64,
 }
@@ -39,21 +37,23 @@ pub struct StreamGrants {
 }
 
 impl StreamGrants {
-    /// A new token for `who` to follow `session_id`, valid for 30 seconds.
-    pub fn issue(&self, session_id: &str, who: Identity, now: i64) -> String {
-        self.grant(Subject::Session(session_id.into()), who, now)
-    }
-    pub fn issue_list(&self, space_id: &str, who: Identity, now: i64) -> String {
-        self.grant(Subject::Space(space_id.into()), who, now)
-    }
-    fn grant(&self, subject: Subject, who: Identity, now: i64) -> String {
+    pub fn issue(
+        &self,
+        space: &str,
+        session: Option<String>,
+        who: Identity,
+        generation: String,
+        now: i64,
+    ) -> String {
         let token = generate_token();
         let mut grants = self.lock();
         grants.retain(|_, grant| grant.expires_at > now);
         grants.insert(
             token.clone(),
             Grant {
-                subject,
+                space: space.to_owned(),
+                session,
+                generation,
                 who,
                 expires_at: now + GRANT_TTL_MS,
             },
@@ -105,12 +105,21 @@ async fn follow(state: Arc<AppState>, mut socket: WebSocket, token: String, afte
     loop {
         tokio::select! {
             _ = ticker.tick() => {
-                let events = match &grant.subject {
-                    Subject::Session(id) => state.console
+                if !state.authenticator.current(&grant.who).await {
+                    close(&mut socket,"login ended").await;
+                    return;
+                }
+                let membership = state.console.stream_generation(&grant.space, &grant.who).await;
+                if !matches!(membership, Ok(generation) if generation == grant.generation) {
+                    close(&mut socket,"membership changed").await;
+                    return;
+                }
+                let events = match &grant.session {
+                    Some(id) => state.console
                         .session_events(&grant.who, id, seq, EVENTS_PAGE).await
                         .map(|list| list.into_iter().map(|e| (e.seq, serde_json::json!(e))).collect::<Vec<_>>()),
-                    Subject::Space(id) => state.console
-                        .session_changes(&grant.who, id, seq as i64).await
+                    None => state.console
+                        .session_changes(&grant.who, &grant.space, seq as i64).await
                         .map(|list| list.into_iter().map(|e| (e.revision as u64, serde_json::json!(e))).collect()),
                 };
                 let Ok(events) = events else {

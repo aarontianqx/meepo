@@ -33,6 +33,8 @@ impl Authenticator for HeaderAuthenticator {
         if let Some(bearer) = &credentials.bearer {
             return match &self.admin_token_hash {
                 Some(expected) if hash_token(bearer) == *expected => Ok(Identity {
+                    generation: None,
+                    expires: None,
                     user_id: ADMIN_USER.to_owned(),
                     display_name: "Administrator".to_owned(),
                 }),
@@ -51,6 +53,8 @@ impl Authenticator for HeaderAuthenticator {
             .clone()
             .unwrap_or_else(|| user_id.clone());
         Ok(Identity {
+            generation: None,
+            expires: None,
             user_id,
             display_name,
         })

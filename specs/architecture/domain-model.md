@@ -30,19 +30,22 @@ All timestamps are Unix epoch milliseconds in UTC (`integer`). Identifiers (`id`
 
 ### Managed tool accounts
 
+- An external identity has a unique `(issuer, subject)`, opaque human principal, proof source, verification time, disabled flag and unique generation. Source applications scope platform identifiers. Separate applications may refer to the same principal through trusted provisioning or confirmation of both identities. A delegation snapshots its identity generation independently of Space membership and grant IDs.
+
 - Each (Space, provider) policy has four booleans, `enabled`, `allowShared`, `automationOnly` (default true) and `allowExec`. Absent policies grant nothing.
-- A Connection stores an owner (IM principal or shared Space), provider, verified account ID, display label, encrypted credentials and revision. The owner, provider and account ID are unique together.
+- A Connection stores an owner (human principal or shared Space), provider, verified account ID, display label, encrypted credentials and revision. The Connection ID identifies a credential instance. Multiple instances can refer to the same verified account.
 - One grant per Space, owner and provider records a grant ID, nullable Connection ID and a custom execution flag. A null selection preserves revocation. Running work pins a grant ID per provider until the Run ends. See [Tool accounts](../features/tool-identity.md) for lifetime and selection.
 
 ### UserIdentity (Transient Context)
 
 Meepo stores no user account table. Every authenticated HTTP request resolves a transient `UserIdentity`:
 
-| Field         | Type     | Constraints & Semantics                                   |
-| ------------- | -------- | --------------------------------------------------------- |
-| `userId`      | `string` | Non-empty stable principal identifier from Authenticator. |
-| `displayName` | `string` | Human-readable label attributed on console notes.         |
-| `email`       | `string` | Optional email claim from upstream identity provider.     |
+| Field         | Type      | Constraints & Semantics                                                  |
+| ------------- | --------- | ------------------------------------------------------------------------ |
+| `userId`      | `string`  | Non-empty stable principal identifier from Authenticator.                |
+| `displayName` | `string`  | Human-readable label attributed on console notes.                        |
+| `generation`  | `string`  | Federated login generation checked against the active external identity. |
+| `expires`     | `integer` | Federated proof expiry in milliseconds.                                  |
 
 ### Space & SpaceMember
 
@@ -65,7 +68,7 @@ A **Space** is the sovereign unit of isolation:
 **SpaceMember** (`unique (spaceId, userId)`):
 
 - Fields: `spaceId`, `userId`, `role` (`'owner' | 'operator' | 'member'`), `createdAt`.
-- Every space has at least one `owner` (initially its creator). Removing the sole owner is forbidden; ownership changes via atomic ownership transfer to an operator. A membership has an internal lifetime identifier that changes on recreation.
+- Every space has at least one `owner` (designated at creation, defaulting to the administrator who created it). Removing the sole owner is forbidden; ownership changes via atomic ownership transfer to an operator. A membership has an internal lifetime identifier that changes on recreation or role change. A separate suspension keyed by Space and principal blocks admission even without a membership row. Restoring access deletes only that suspension.
 
 ### Retrieval records
 
@@ -93,22 +96,22 @@ Each **Channel** represents one IM bot application in a single Space. The pair `
 
 ### ModelRegistry, Provider & ModelEntry
 
-Global catalog of upstream model services and the models they host. Providers and model entries are stored as rows; each provider's key is encrypted on its own and authenticated against the provider id, so a ciphertext copied into another row does not open.
+Global catalog of upstream model services and the models they host. Providers and model entries are stored as rows; each Space provider key is encrypted separately and authenticated against both IDs, so a ciphertext copied into another row does not open.
 
 - `ModelRegistry`: `{ providers: Provider[], entries: ModelEntry[], defaultModelId?: string }`. Three deletions are rejected with conflict: the active `defaultModelId` entry while other models exist (until another default is selected; the last remaining model may be deleted and leaves no default), any model a Space explicitly selects through `Space.model.modelId`, and any provider that still has models. Deleting an unknown model is not found. A Space without an explicit model follows `defaultModelId`. The first model ever registered becomes the default (and so does the next one after the last was deleted); afterwards only `isDefault: true` on a write moves it.
 - `Provider`:
   - `id` (`string`, primary key), `name` (`string`, unique, display only), `baseUrl` (`http:` or `https:` URL).
   - `kind` (`'openai' | 'openai_resp' | 'anthropic' | 'gemini'`): The wire-protocol family of the endpoint (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Gemini), sent to workers with every dispatch. It is not a label: it selects the request and streaming format and how reasoning state is replayed, so changing it changes request behavior.
-  - `apiKey` (`string`): Encrypted at rest (AES-256-GCM); never returned in HTTP responses (`GET /api/providers` returns `hasApiKey: true`; model lists omit `baseUrl` and `apiKey` entirely). Injected transiently into worker dispatch envelopes.
+- **Space provider key** (`spaceId`, `providerId`, `apiKey`). Encrypted at rest with AES-256-GCM. Only the Space owner can read the presence flag or replace or remove the key. The plaintext only travels in dispatch to a trusted Worker. A default model requires the same Space-local key as an explicit selection.
 - `ModelEntry`:
   - `id` (`string`, primary key): The stable reference used by `Space.model.modelId`.
   - `providerId` (`string`): The owning `Provider`; `model` (`string`, upstream model identifier).
   - Capabilities, all required and authoritative once stored: `contextWindow` (integer tokens, at least `4096`: the worker compacts in chunks of a quarter of the window and a chunk needs 1,024 bytes), `maxTokens` (positive integer, below `contextWindow`), `reasoningEfforts` (unique subset of `'low' | 'high' | 'max'`; empty means a non-reasoning model), `defaultEffort` (required exactly when `reasoningEfforts` is non-empty, and one of them), and `imageInput` (`boolean`: whether the model accepts image content).
   - A new entry that omits capabilities is filled from a name-based suggestion (`kimi-k*`: `1,048,576` / `128,000` / low, high, max / default `max` / images; `gpt-5.6*`: `1,050,000` / `128,000` / low, high, max / default `high` / images; anything else: `128,000` / `16,384` / non-reasoning / no images). The suggestion applies only when an entry is written; it is never consulted at run time, and an edit that omits a field keeps the stored value.
 
-Resolving a model id yields the `ModelConfig` sent to workers: the provider's `kind`, `baseUrl` and `apiKey`, plus the entry's `model`, `imageInput` and capabilities. The Space's `thinkingLevel` is carried only when the entry's `reasoningEfforts` contains it.
+Resolving a model id yields the `ModelConfig` sent to workers: the provider's `kind` and `baseUrl`, the Space's `apiKey` for this provider, plus the entry's `model`, `imageInput` and capabilities. The Space's `thinkingLevel` is carried only when the entry's `reasoningEfforts` contains it.
 
-_Rationale: Credentials change with the upstream service and models change with its catalog, so keys live once per provider (rotation touches one record and models never carry secrets) while `ModelEntry.id` stays the Space-facing key. `kind` is stored apart from the display `name` because renaming a provider must never alter request behavior. Capabilities are stored data rather than a worker-side lookup by model name so that a new or private model is correct the moment it is registered, with no worker release and no silent guess about an unknown name._
+_Rationale: Credentials change with the upstream service and models change with its catalog, so keys live once per Space and provider (rotation touches one record and models never carry secrets) while `ModelEntry.id` stays the Space-facing key. `kind` is stored apart from the display `name` because renaming a provider must never alter request behavior. Capabilities are stored data rather than a worker-side lookup by model name so that a new or private model is correct the moment it is registered, with no worker release and no silent guess about an unknown name._
 
 ## 3. Workers, Enrollment, and Webhooks
 
@@ -149,6 +152,8 @@ _Rationale: Credentials change with the upstream service and models change with 
 ### Window
 
 A Window gives callers a stable address when the current Session may end. Store an opaque `win_` ID, Space, creation time, title (160 characters), description (512 characters), revision, archive state and last mail reset time. Names are optional, single-line and need not be unique. Internal Windows have no channel address. An IM Window is unique by Space, Channel, application ID, chat and sub-address. Recheck the application and current group binding or private admission before delivery. Replacing the bot cannot silently redirect an old address.
+
+Internal Windows have a nullable private owner and an automation flag, mutually exclusive. Both absent means shared. Group streams and threads are shared. A direct chat requires a current binding to the original application and an active external identity for the peer. Unresolved private addresses remain private. Membership and Window audience must both authorize a Console read.
 
 Each Window has at most one open Session. Opening it concurrently yields the same Session. Closing retires the execution context and leaves the address intact. Archiving an internal Window closes its Session and pauses Window schedules in the same transaction. Restoring permits a new Session without resuming timers. Directed links connect distinct Windows within one Space. Store each pair once, at most 256 outgoing per Window. Links confer no authority and copy no history.
 

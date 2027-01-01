@@ -63,13 +63,17 @@ async fn load_schedule(conn: &Connection, schedule_id: &str) -> Result<Schedule,
 async fn query(
     conn: &Connection,
     condition: &str,
-    arg: Option<&str>,
+    arg: Option<(&str, &str)>,
 ) -> Result<Vec<Schedule>, StoreError> {
     let statement = conn.statement(&format!(
         "SELECT {SCHEDULE_COLUMNS} FROM schedules WHERE {condition} ORDER BY created_at, ordinal"
     ));
     let rows = match arg {
-        Some(arg) => statement.map(params![arg], schedule_from_row).await?,
+        Some((space, viewer)) => {
+            statement
+                .map(params![space, viewer], schedule_from_row)
+                .await?
+        }
         None => statement.map(&[], schedule_from_row).await?,
     };
     Ok(rows.collect::<crate::db::Result<Vec<_>>>()?)
@@ -95,10 +99,21 @@ impl ScheduleStore for PgStore {
             .await
     }
 
-    async fn list_schedules(&self, space_id: &str) -> Result<Vec<Schedule>, DomainError> {
-        let space_id = space_id.to_owned();
+    async fn list_schedules(
+        &self,
+        space_id: &str,
+        viewer: &str,
+    ) -> Result<Vec<Schedule>, DomainError> {
+        let (space_id, viewer) = (space_id.to_owned(), viewer.to_owned());
         self.read(move |conn| {
-            Box::pin(async move { query(conn, "space_id = $1", Some(&space_id)).await })
+            Box::pin(async move {
+                query(
+                    conn,
+                    "space_id = $1 AND schedule_visible(schedules,$2)",
+                    Some((&space_id, &viewer)),
+                )
+                .await
+            })
         })
         .await
     }
@@ -513,12 +528,12 @@ async fn managed(db: &Connection, run: String, scope: String) -> Result<Vec<Sche
  LEFT JOIN access_origins o ON o.subject_id=r.id
  LEFT JOIN search_authority a ON a.subject_id=r.id
  WHERE r.id=$1 AND r.space_id=s.space_id AND r.status='running' AND (
- ($2 IN ('current','manageable') AND s.owner_session_id=r.session_id AND s.session_id=r.session_id AND (NOT s.team OR o.principal IS NULL))
+ ($2 IN ('current','manageable') AND s.owner_session_id=r.session_id AND s.session_id=r.session_id AND o.principal IS NULL AND s.team)
  OR ($2 IN ('mine','manageable','current') AND ($2<>'current' OR s.owner_session_id=r.session_id OR s.window_id=h.window_id)
- AND NOT s.team AND a.mode IN ('dm','group') AND EXISTS(SELECT FROM access_origins p WHERE p.subject_id=s.id AND p.principal=o.principal))
+ AND NOT s.team AND a.mode IN ('dm','group','console') AND EXISTS(SELECT FROM access_origins p WHERE p.subject_id=s.id AND p.principal=o.principal))
  OR ($2 IN ('team','manageable','current') AND s.team AND ($2<>'current' OR s.owner_session_id=r.session_id OR s.window_id=h.window_id)
  AND a.mode IN ('group','dm','console') AND EXISTS(SELECT FROM space_members m WHERE m.space_id=s.space_id AND m.user_id=a.member
- AND m.generation=a.generation AND m.role IN ('owner','operator') AND (a.person_id IS NULL OR EXISTS(SELECT FROM im_people i WHERE i.id=a.person_id AND i.link=a.link AND i.member=m.user_id))))
+ AND m.generation=a.generation AND m.role IN ('owner','operator') AND (a.person_id IS NULL OR (a.link IS NULL AND m.user_id=o.principal) OR EXISTS(SELECT FROM im_people i WHERE i.id=a.person_id AND i.link=a.link AND i.member=m.user_id))))
  OR ($2 IN ('current','manageable') AND s.team AND s.owner_session_id=r.session_id AND h.channel_id IS NULL AND o.principal IS NULL)
  )) ORDER BY created_at,id");
     Ok(db

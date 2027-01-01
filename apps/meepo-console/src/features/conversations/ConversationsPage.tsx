@@ -26,8 +26,8 @@ type Scope = 'open' | 'closed';
 export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
   const space = useSpace();
   const { run, pending } = useAction();
-  const create = async () => {
-    const s = await run(() => api.openSession(space.id));
+  const create = async (personal: boolean) => {
+    const s = await run(() => api.openSession(space.id, personal));
     if (s) {
       invalidate(keys.windows(space.id));
       invalidate(keys.sessions(space.id));
@@ -41,7 +41,9 @@ export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
   });
   const selected = detail.data?.spaceId === space.id ? detail.data : undefined;
   const [chosenScope, setScope] = useState<Scope>();
-  const [flavor, setFlavor] = useState<SessionFlavor | 'all'>('all');
+  const [flavor, setFlavor] = useState<SessionFlavor | 'all' | 'mine' | 'shared' | 'automation'>(
+    'all'
+  );
   const [search, setSearch] = useState('');
 
   // A deep-linked closed conversation opens the Closed list unless the user picked a tab.
@@ -93,12 +95,22 @@ export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
     <div className='view'>
       <PageHeader
         actions={
-          <Button variant='primary' icon='plus' loading={pending} onClick={() => void create()}>
-            New internal window
-          </Button>
+          <div className='row'>
+            <Button loading={pending} onClick={() => void create(false)}>
+              New shared
+            </Button>
+            <Button
+              variant='primary'
+              icon='plus'
+              loading={pending}
+              onClick={() => void create(true)}
+            >
+              New private
+            </Button>
+          </div>
         }
         title='Conversations'
-        subtitle='Chats where teammates work with the agent. Read along live, or leave a note.'
+        subtitle='Private chats are visible only to you in the workspace. Workers can access local files. Memory is shared.'
       />
       <SplitView
         detailOpen={Boolean(item)}
@@ -130,10 +142,17 @@ export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
                 <Select
                   aria-label='Source'
                   value={flavor}
-                  onChange={(e) => setFlavor(e.target.value as SessionFlavor | 'all')}
+                  onChange={(e) =>
+                    setFlavor(
+                      e.target.value as SessionFlavor | 'all' | 'mine' | 'shared' | 'automation'
+                    )
+                  }
                   style={{ width: 'auto' }}
                 >
-                  <option value='all'>All sources</option>
+                  <option value='all'>All conversations</option>
+                  <option value='mine'>My private chats</option>
+                  <option value='shared'>Shared</option>
+                  {space.role !== 'member' && <option value='automation'>Automation</option>}
                   {(Object.keys(FLAVOR_LABEL) as SessionFlavor[]).map((f) => (
                     <option key={f} value={f}>
                       {FLAVOR_LABEL[f]}

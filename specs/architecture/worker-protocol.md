@@ -73,6 +73,10 @@ Worker                                              Server
 
 `prompt.prepare` may include `links`, an array of summaries for up to five live outgoing internal or group destinations. Each entry contains a stable Window ID, title and up to 96 characters of description. A final notice indicates additional links. Never include private destinations. Checkpoint changes with other prompt resources and use `window_list` for live discovery.
 
+### Requester resolution
+
+The execution CLI uses `tool.call` with the reserved name `meepo_requester`, empty arguments and no extension binding. Require an owned, running Run with a current lease and dispatch epoch. Reject isolated private publication and invalidated delegation. Return `{principal, role, source, displayName}` for a human, with a nullable name, a Space role or `guest`, and source `chat` or `console`. Return `{source:"system"}` for work without a personal origin. This read accepts no target subject and does not register a model tool.
+
 ### History resolution
 
 `history.resolve` is a Worker-only read. Without a reference, a successful null reply verifies the calling Worker's running Run, epoch and live lease. An isolated private publication has no access. With a reference, apply the same checks as a visible Session read, including current grants, the original source and a surviving visible row. Return the internal Session ID and current workspace epoch only if still bound to the requesting Worker. Return null for a different binding. A stale, foreign or unauthorized reference fails. Resolution returns no message text and does not create references. The Worker verifies the local epoch before opening the journal and checks the target again before releasing results. Keep internal locators out of CLI responses.

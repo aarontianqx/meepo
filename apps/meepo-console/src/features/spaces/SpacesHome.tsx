@@ -29,10 +29,10 @@ export function SpacesHome(): React.JSX.Element {
   // The space switcher links here with ?new=1 to open the creation dialog directly.
   useEffect(() => {
     if (window.location.hash.includes('new=1')) {
-      setCreating(true);
+      setCreating(me.isAdmin);
       navigate('#/spaces', { replace: true });
     }
-  }, [route]);
+  }, [route, me.isAdmin]);
 
   const list = spaces.data;
   return (
@@ -41,9 +41,11 @@ export function SpacesHome(): React.JSX.Element {
         title='Spaces'
         subtitle='A space is a team workspace: its own chats, tasks, memory and workers.'
         actions={
-          <Button variant='primary' icon='plus' onClick={() => setCreating(true)}>
-            New space
-          </Button>
+          me.isAdmin && (
+            <Button variant='primary' icon='plus' onClick={() => setCreating(true)}>
+              New space
+            </Button>
+          )
         }
       />
       <Page>
@@ -57,14 +59,16 @@ export function SpacesHome(): React.JSX.Element {
             icon='layers'
             title='No spaces yet'
             action={
-              <Button variant='primary' icon='plus' onClick={() => setCreating(true)}>
-                Create your first space
-              </Button>
+              me.isAdmin && (
+                <Button variant='primary' icon='plus' onClick={() => setCreating(true)}>
+                  Create your first space
+                </Button>
+              )
             }
           >
             {me.isAdmin
-              ? 'Create a space to start, or open Models and Channels in the sidebar to configure the platform.'
-              : 'Create a space, or ask an owner to add you to an existing one.'}
+              ? 'Create a space to start, or open Models in the sidebar to configure the platform.'
+              : 'Ask an owner to add you to an existing one.'}
           </EmptyState>
         ) : null}
         {list && list.length > 0 ? (
@@ -81,12 +85,20 @@ export function SpacesHome(): React.JSX.Element {
 }
 
 function SpaceCard({ space }: { space: SpaceView }): React.JSX.Element {
-  const tickets = useQuery(keys.tickets(space.id), () => api.listTickets(space.id), {
-    interval: 10_000,
-  });
-  const workers = useQuery(keys.workers(space.id), () => api.listWorkers(space.id), {
-    interval: 15_000,
-  });
+  const tickets = useQuery(
+    space.role === 'member' ? null : keys.tickets(space.id),
+    () => api.listTickets(space.id),
+    {
+      interval: 10_000,
+    }
+  );
+  const workers = useQuery(
+    space.role === 'member' ? null : keys.workers(space.id),
+    () => api.listWorkers(space.id),
+    {
+      interval: 15_000,
+    }
+  );
   const active = tickets.data?.filter((t) => ACTIVE_TICKET.has(t.status)).length ?? 0;
   const review = tickets.data?.filter((t) => t.status === 'manual_review').length ?? 0;
   const online = workers.data?.filter((w) => w.status !== 'offline').length;
@@ -133,6 +145,8 @@ function SpaceCard({ space }: { space: SpaceView }): React.JSX.Element {
 
 function CreateSpaceModal({ onClose }: { onClose: () => void }): React.JSX.Element {
   const { run, pending } = useAction();
+  const me = useMe();
+  const [owner, setOwner] = useState('');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [timezone, setTimezone] = useState(browserTimezone());
@@ -141,6 +155,7 @@ function CreateSpaceModal({ onClose }: { onClose: () => void }): React.JSX.Eleme
 
   const submit = async (): Promise<void> => {
     const input: NewSpace = {
+      ownerId: nonEmpty(owner),
       name: name.trim(),
       description: nonEmpty(description),
       timezone,
@@ -148,6 +163,14 @@ function CreateSpaceModal({ onClose }: { onClose: () => void }): React.JSX.Eleme
     };
     const created = await run(() => api.createSpace(input), { success: 'Space created' });
     if (!created) return;
+    if (owner.trim() && owner.trim() !== me.userId) {
+      onClose();
+      return;
+    }
+    if (!created.role) {
+      onClose();
+      return;
+    }
     setQueryData<SpaceView[]>(keys.spaces, (current) => [...(current ?? []), created]);
     onClose();
     navigate(spaceHref(created.id));
@@ -156,7 +179,7 @@ function CreateSpaceModal({ onClose }: { onClose: () => void }): React.JSX.Eleme
   return (
     <Modal
       title='New space'
-      description='You become the owner. You can change everything later in Settings.'
+      description='Only the initial owner receives access.'
       onClose={onClose}
       locked={pending}
       onSubmit={(event) => {
@@ -174,6 +197,9 @@ function CreateSpaceModal({ onClose }: { onClose: () => void }): React.JSX.Eleme
         </>
       }
     >
+      <Field label='Owner user ID' optional hint='Leave blank to own this space yourself.'>
+        <Input value={owner} onChange={(e) => setOwner(e.target.value)} placeholder={me.userId} />
+      </Field>
       <Field label='Name'>
         <Input
           value={name}

@@ -5,8 +5,8 @@ use meepo_core::{DomainError, Space};
 use meepo_protocol::dispatch::{ModelConfig, ModelKind};
 use meepo_protocol::reasoning::ReasoningEffort;
 use meepo_server_domain::{
-    Capabilities, ModelChoice, ModelInput, ModelOption, ProviderInput, ProviderView, RegistryStore,
-    merge_capabilities, validate_model_ids, validate_provider,
+    Capabilities, ModelChoice, ModelInput, ModelOption, ProviderInput, ProviderKeyInput,
+    ProviderView, RegistryStore, merge_capabilities, validate_model_ids, validate_provider,
 };
 
 use crate::db::{Connection, OptionalExtension, Row, params};
@@ -37,13 +37,84 @@ impl RegistryStore for PgStore {
         .await
     }
 
+    async fn space_providers(&self, space: &str) -> Result<Vec<ProviderView>, DomainError> {
+        let space = space.to_owned();
+        self.read(move |conn| {
+            Box::pin(async move {
+                let stmt = conn.statement(&format!(
+                    "SELECT p.*, EXISTS(SELECT 1 FROM space_provider_keys k
+                        WHERE k.space_id=$1 AND k.provider_id=p.id)
+                     FROM ({PROVIDER_SELECT}) p ORDER BY p.name"
+                ));
+                let rows = stmt
+                    .map(params![space], |r| {
+                        let mut provider = provider_from_row(r)?;
+                        provider.has_api_key = Some(r.get(5)?);
+                        Ok(provider)
+                    })
+                    .await?;
+                Ok(rows.collect::<crate::db::Result<Vec<_>>>()?)
+            })
+        })
+        .await
+    }
+
+    async fn set_provider_key(
+        &self,
+        space: &str,
+        provider: &str,
+        owner: &str,
+        input: Option<ProviderKeyInput>,
+    ) -> Result<(), DomainError> {
+        let (space, provider, owner) = (space.to_owned(), provider.to_owned(), owner.to_owned());
+        let secrets = self.secrets.clone();
+        self.write(move |tx| {
+            Box::pin(async move {
+                let authorized = tx.one(
+                    "SELECT 1 FROM space_members WHERE space_id=$1 AND user_id=$2
+                     AND role='owner' FOR SHARE",
+                    params![space,owner], |_| Ok(())
+                ).await.optional()?;
+                if authorized.is_none() {
+                    return Err(DomainError::Unauthorized("space owner required".into()).into());
+                }
+                let (kind, url) = tx.one(
+                    "SELECT kind,base_url FROM providers WHERE id=$1 FOR UPDATE",
+                    params![provider],
+                    |r| Ok((text_column::<ModelKind>(r,0)?, r.get::<_,String>(1)?))
+                ).await.optional()?.ok_or_else(||DomainError::NotFound("provider".into()))?;
+                if let Some(input) = input {
+                    if kind != input.kind || url != input.base_url {
+                        return Err(DomainError::Conflict("provider changed; reload before saving".into()).into());
+                    }
+                    let key = input.api_key.trim();
+                    if key.is_empty() {
+                        return Err(DomainError::Validation("apiKey is required".into()).into());
+                    }
+                    let sealed = secrets.seal(&format!("model/{space}/{provider}"),key)?;
+                    tx.execute(
+                        "INSERT INTO space_provider_keys(space_id,provider_id,api_key) VALUES($1,$2,$3)
+                         ON CONFLICT(space_id,provider_id) DO UPDATE SET api_key=$3",
+                        params![space,provider,sealed]
+                    ).await?;
+                } else {
+                    tx.execute(
+                        "DELETE FROM space_provider_keys WHERE space_id=$1 AND provider_id=$2",
+                        params![space,provider]
+                    ).await?;
+                }
+                Ok(())
+            })
+        }).await
+    }
+
     async fn upsert_provider(
         &self,
         input: ProviderInput,
         now: i64,
     ) -> Result<ProviderView, DomainError> {
         validate_provider(&input)?;
-        let secrets = self.secrets.clone();
+
         self.write(move |tx| Box::pin(async move {
             let taken = tx
                 .one(
@@ -59,43 +130,23 @@ impl RegistryStore for PgStore {
                 ))
                 .into());
             }
-            let exists = exists(tx, "providers", &input.id).await?;
-            let key = input
-                .api_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|key| !key.is_empty());
-            let sealed = key.map(|key| secrets.seal(&input.id, key)).transpose()?;
             let kind = to_text(&input.kind)?;
-            match (exists, sealed) {
-                (true, Some(sealed)) => {
-                    tx.execute(
-                        "UPDATE providers SET name = $2, kind = $3, base_url = $4, api_key = $5, \
-                         updated_at = $6 WHERE id = $1",
-                        params![input.id, input.name, kind, input.base_url, sealed, now],
-                    ).await?;
-                }
-                (true, None) => {
-                    tx.execute(
-                        "UPDATE providers SET name = $2, kind = $3, base_url = $4, updated_at = $5 \
-                         WHERE id = $1",
-                        params![input.id, input.name, kind, input.base_url, now],
-                    ).await?;
-                }
-                (false, Some(sealed)) => {
-                    tx.execute(
-                        "INSERT INTO providers (id, name, kind, base_url, api_key, created_at, updated_at)
-                         VALUES ($1, $2, $3, $4, $5, $6, $6)",
-                        params![input.id, input.name, kind, input.base_url, sealed, now],
-                    ).await?;
-                }
-                (false, None) => {
-                    return Err(DomainError::Validation(
-                        "apiKey is required when a provider is created".to_owned(),
-                    )
-                    .into());
-                }
+            let redirected = tx.one(
+                "SELECT EXISTS(SELECT FROM providers p JOIN space_provider_keys k ON p.id=k.provider_id
+                  WHERE p.id=$1 AND (p.kind<>$2 OR p.base_url<>$3))",
+                params![input.id, kind, input.base_url], |r| r.get::<_,bool>(0)
+            ).await?;
+            if redirected {
+                return Err(DomainError::Conflict(
+                    "endpoint has space keys attached; create a separate provider".into()
+                ).into());
             }
+            tx.execute(
+                "INSERT INTO providers (id,name,kind,base_url,created_at,updated_at)
+                 VALUES ($1,$2,$3,$4,$5,$5) ON CONFLICT(id) DO UPDATE
+                 SET name=$2,kind=$3,base_url=$4,updated_at=$5",
+                params![input.id,input.name,kind,input.base_url,now]
+            ).await?;
             load_provider(tx, &input.id).await
         }))
         .await
@@ -289,12 +340,12 @@ pub(crate) async fn space_model(
     let found = conn
         .one(
             "SELECT e.model, e.image_input, e.context_window, e.max_tokens, e.reasoning_efforts, \
-                    e.default_effort, p.id, p.kind, p.base_url, p.api_key, s.thinking_level \
+                    e.default_effort, p.id, p.kind, p.base_url, k.api_key, s.thinking_level \
              FROM spaces s \
              JOIN model_entries e ON e.id = COALESCE(s.model_id, \
                   (SELECT value FROM settings WHERE key = 'default_model_id')) \
              JOIN providers p ON p.id = e.provider_id \
-             WHERE s.id = $1",
+             JOIN space_provider_keys k ON k.provider_id=p.id AND k.space_id=s.id WHERE s.id = $1",
             params![space_id],
             |row| {
                 Ok((
@@ -333,7 +384,7 @@ pub(crate) async fn space_model(
     Ok(Some(ModelConfig {
         kind,
         base_url,
-        api_key: secrets.open(&provider_id, &sealed)?,
+        api_key: secrets.open(&format!("model/{space_id}/{provider_id}"), &sealed)?,
         model,
         context_window,
         max_tokens,
@@ -354,7 +405,7 @@ fn provider_from_row(row: &Row) -> crate::db::Result<ProviderView> {
         name: row.get(1)?,
         kind: text_column(row, 2)?,
         base_url: row.get(3)?,
-        has_api_key: true,
+        has_api_key: None,
         model_count: row.get(4)?,
     })
 }

@@ -15,7 +15,7 @@ fn unavailable() -> DomainError {
 pub(crate) async fn create(db: &Connection, space: &str, title: &str, now: i64) -> Db<String> {
     Ok(db
         .one(
-            "INSERT INTO windows(space_id,title,created_at) VALUES($1,$2,$3) RETURNING id",
+            "INSERT INTO windows(space_id,title,created_at,automation) VALUES($1,$2,$3,true) RETURNING id",
             params![space, title, now],
             |r| r.get(0),
         )
@@ -84,6 +84,7 @@ pub(crate) async fn open(db: &Connection, space: &str, id: &str, now: i64) -> Db
 
 pub(crate) async fn manage(
     db: &Connection,
+    viewer: String,
     space: String,
     change: Option<(String, i64, WindowChange)>,
     now: i64,
@@ -93,8 +94,8 @@ pub(crate) async fn manage(
         let internal = db
             .one(
                 "UPDATE windows SET revision=revision+1
-             WHERE space_id=$1 AND id=$2 AND revision=$3 RETURNING channel_id IS NULL",
-                params![space, id, rev],
+             WHERE space_id=$1 AND id=$2 AND revision=$3 AND window_visible(id,$4) RETURNING channel_id IS NULL",
+                params![space, id, rev,viewer],
                 |r| r.get::<_, bool>(0),
             )
             .await
@@ -125,8 +126,8 @@ pub(crate) async fn manage(
                     let added = db
                         .execute(
                             "INSERT INTO window_links SELECT $1,$2,id FROM windows
-                         WHERE space_id=$1 AND id=$3 AND id<>$2 ON CONFLICT DO NOTHING",
-                            params![space, id, target],
+                         WHERE space_id=$1 AND id=$3 AND id<>$2 AND window_visible(id,$4) AND window_audience(windows)<>'private' ON CONFLICT DO NOTHING",
+                            params![space, id, target,viewer],
                         )
                         .await?;
                     if added != 1 {
@@ -178,11 +179,11 @@ pub(crate) async fn manage(
     let query = db.statement(
         "SELECT w.id,w.title,w.description,w.channel_id IS NULL,w.archived,w.revision,s.id,
          coalesce((SELECT jsonb_agg(target_id ORDER BY target_id)
-                   FROM window_links WHERE source_id=w.id),'[]')
+                   FROM window_links WHERE source_id=w.id AND window_visible(target_id,$2)),'[]')
          FROM windows w LEFT JOIN sessions s ON s.window_id=w.id AND s.closed_at IS NULL
-         WHERE w.space_id=$1 ORDER BY w.archived,w.title,w.id",
+         WHERE w.space_id=$1 AND window_visible(w.id,$2) ORDER BY w.archived,w.title,w.id",
     );
-    for r in query.rows(params![space]).await? {
+    for r in query.rows(params![space, viewer]).await? {
         items.push(WindowInfo {
             id: r.get(0)?,
             title: r.get(1)?,
@@ -199,7 +200,7 @@ pub(crate) async fn manage(
 
 // Discovery never reveals another user's private address. A reply exception is
 // checked separately against the receiving run and the exact sending session.
-const VISIBLE:&str="(w.channel_id IS NULL OR w.thread_id='_group' OR h.kind='thread' OR EXISTS(
+const VISIBLE:&str="((w.channel_id IS NULL AND (w.private_owner IS NULL OR EXISTS(SELECT FROM access_origins o WHERE o.subject_id=$2 AND o.principal=w.private_owner AND NOT EXISTS(SELECT FROM session_mail WHERE recipient_run=$2) AND window_visible(w.id,o.principal)))) OR w.thread_id='_group' OR h.kind='thread' OR EXISTS(
  SELECT 1 FROM access_origins o WHERE o.subject_id=$2 AND o.channel_id=w.channel_id AND o.sender=w.thread_id AND NOT EXISTS(SELECT FROM session_mail WHERE recipient_run=$2)))";
 pub(crate) async fn destinations(db: &Connection, ctx: RunContext, query: String) -> Db<Value> {
     let mut items = vec![];
@@ -247,8 +248,8 @@ pub(crate) async fn im(db: &Connection, ctx: RunContext, id: String) -> Db<Sessi
 }
 pub(crate) async fn steer(db: &Connection, first: &str, next: &str) -> Db<bool> {
     Ok(db.one("SELECT EXISTS(SELECT 1 FROM session_mail a JOIN session_mail b ON b.target_id=a.target_id WHERE a.recipient_run=$1 AND b.recipient_run=$2 AND b.delivery='steer'
- AND (SELECT principal FROM access_origins WHERE subject_id=$1) IS NOT DISTINCT FROM
-     (SELECT principal FROM access_origins WHERE subject_id=$2))",params![first,next],|r|r.get(0)).await?)
+ AND (SELECT identity_generation FROM access_origins WHERE subject_id=$1) IS NOT DISTINCT FROM
+     (SELECT identity_generation FROM access_origins WHERE subject_id=$2))",params![first,next],|r|r.get(0)).await?)
 }
 
 pub(crate) async fn send(db: &Connection, ctx: RunContext, letter: Letter, now: i64) -> Db<Value> {
@@ -347,8 +348,8 @@ pub(crate) async fn send(db: &Connection, ctx: RunContext, letter: Letter, now: 
     // the sender's transcript search authority or interactive login flow.
     if let Some(recipient) = &run {
         db.execute(
-            "INSERT INTO access_origins(subject_id,principal,channel_id,sender,resumed)
-            SELECT $1,principal,channel_id,sender,true FROM access_origins WHERE subject_id=$2",
+            "INSERT INTO access_origins(subject_id,principal,channel_id,sender,resumed,identity_generation)
+            SELECT $1,principal,channel_id,sender,true,identity_generation FROM access_origins WHERE subject_id=$2",
             params![recipient, ctx.run_id],
         )
         .await?;
@@ -372,7 +373,7 @@ pub(crate) async fn links(db: &Connection, run: &meepo_core::Run) -> Db<Vec<Stri
     };
     // A prefix can outlive a single speaker. Never freeze private links into a shared context.
     let sql=format!("SELECT w.id,w.title,left(w.description,96) FROM sessions s JOIN window_links l ON s.window_id=l.source_id JOIN windows w ON w.id=l.target_id
- WHERE s.id=$1 AND {LIVE} AND (w.channel_id IS NULL OR w.thread_id='_group' OR EXISTS(SELECT FROM sessions h WHERE h.window_id=w.id AND h.kind='thread'))
+ WHERE s.id=$1 AND {LIVE} AND w.private_owner IS NULL AND (w.channel_id IS NULL OR w.thread_id='_group' OR EXISTS(SELECT FROM sessions h WHERE h.window_id=w.id AND h.kind='thread'))
  ORDER BY w.id LIMIT 6");
     let mut links = vec![];
     for r in db.statement(&sql).rows(params![id]).await? {

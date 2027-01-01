@@ -1,4 +1,4 @@
-//! The model registry: providers own endpoint credentials, model entries own capabilities.
+//! The model registry: spaces own endpoint credentials, model entries own capabilities.
 
 use meepo_core::DomainError;
 use meepo_protocol::dispatch::ModelKind;
@@ -17,8 +17,9 @@ pub struct ProviderView {
     pub name: String,
     pub kind: ModelKind,
     pub base_url: String,
-    /// Always true: a provider cannot exist without a key.
-    pub has_api_key: bool,
+    /// Only included in the owning space's settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_api_key: Option<bool>,
     pub model_count: u32,
 }
 
@@ -30,9 +31,15 @@ pub struct ProviderInput {
     pub name: String,
     pub kind: ModelKind,
     pub base_url: String,
-    /// Required on create; blank or absent on update keeps the stored key.
-    #[serde(default)]
-    pub api_key: Option<String>,
+}
+
+/// Bind the secret to the exact endpoint the owner reviewed.
+#[derive(schemars::JsonSchema, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProviderKeyInput {
+    pub kind: ModelKind,
+    pub base_url: String,
+    pub api_key: String,
 }
 
 /// What a model can do. All of it is stored: nothing is guessed at run time.
@@ -318,7 +325,6 @@ mod tests {
             name: "Provider".to_owned(),
             kind: ModelKind::Openai,
             base_url: base_url.to_owned(),
-            api_key: None,
         }
     }
 

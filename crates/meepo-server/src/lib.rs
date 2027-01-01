@@ -1,5 +1,6 @@
 //! Wires the store, the domain services and the transports into a running server.
 
+mod authentication;
 mod events;
 mod extensions;
 mod identity;
@@ -98,9 +99,13 @@ pub async fn start_with_clock(
     config: Config,
     clock: Arc<dyn Clock>,
 ) -> Result<RunningServer, StartError> {
-    if config.admin_token.is_none() && !config.allow_header_identity {
+    let login = std::env::var_os("MEEPO_AUTHENTICATOR");
+    if login.is_some() && (config.admin_token.is_some() || config.allow_header_identity) {
+        return Err(StartError::Config("choose one authentication mode"));
+    }
+    if login.is_none() && config.admin_token.is_none() && !config.allow_header_identity {
         return Err(StartError::Config(
-            "no way to sign in: set an admin token or allow header identity",
+            "no way to sign in: configure an authenticator, admin token or development header identity",
         ));
     }
 
@@ -165,8 +170,21 @@ pub async fn start_with_clock(
         offline_after_ms,
     ));
     let housekeeping = Arc::new(Housekeeping::new(store.clone(), clock.clone()));
-    let authenticator =
-        HeaderAuthenticator::new(config.admin_token.as_deref(), config.allow_header_identity);
+    let authenticator: Arc<dyn meepo_server_domain::Authenticator> = match login {
+        Some(path) => Arc::new(
+            authentication::Verifier::load(
+                std::path::Path::new(&path),
+                store.clone(),
+                clock.clone(),
+            )
+            .await
+            .map_err(|_| StartError::Config("invalid authenticator"))?,
+        ),
+        None => Arc::new(HeaderAuthenticator::new(
+            config.admin_token.as_deref(),
+            config.allow_header_identity,
+        )),
+    };
     let media = Arc::new(MediaService::new(
         store.clone(),
         platforms.clone(),
@@ -189,7 +207,7 @@ pub async fn start_with_clock(
             media,
             schedules,
             housekeeping,
-            authenticator: Arc::new(authenticator),
+            authenticator,
             readiness: store.clone(),
         },
         wake,

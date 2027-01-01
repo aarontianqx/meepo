@@ -50,9 +50,21 @@ async fn fixture() -> Fixture {
                 name: "P".to_owned(),
                 kind: ModelKind::Openai,
                 base_url: "https://example.invalid".to_owned(),
-                api_key: Some("sk-test".to_owned()),
             },
             0,
+        )
+        .await
+        .unwrap();
+    store
+        .set_provider_key(
+            &space.id,
+            "p",
+            "owner",
+            Some(meepo_server_domain::ProviderKeyInput {
+                kind: ModelKind::Openai,
+                base_url: "https://example.invalid".to_owned(),
+                api_key: "sk-test".to_owned(),
+            }),
         )
         .await
         .unwrap();
@@ -472,7 +484,7 @@ mod webhooks {
         assert!(matches!(changed, Err(DomainError::Conflict(_))));
         assert_eq!(
             f.store
-                .list_tickets(std::slice::from_ref(&f.space.id))
+                .list_tickets(std::slice::from_ref(&f.space.id), "owner")
                 .await
                 .unwrap()
                 .len(),
@@ -569,7 +581,7 @@ mod schedules {
             assert_eq!(rule.fire_count, 2);
             assert_eq!(
                 f.store
-                    .list_tickets(std::slice::from_ref(&f.space.id))
+                    .list_tickets(std::slice::from_ref(&f.space.id), "owner")
                     .await
                     .unwrap()
                     .len(),
@@ -609,7 +621,7 @@ mod schedules {
         assert_eq!(after.status, ScheduleStatus::Done);
         assert_eq!(
             f.store
-                .list_tickets(std::slice::from_ref(&f.space.id))
+                .list_tickets(std::slice::from_ref(&f.space.id), "owner")
                 .await
                 .unwrap()
                 .len(),
@@ -823,7 +835,7 @@ mod retrieval_authority {
                     created_by_user_id: "ops".into(),
                 },
                 2,
-                Initiator::Console("ops".into()),
+                Initiator::Console("ops".into(), None),
             )
             .await
             .unwrap();
@@ -847,7 +859,16 @@ mod retrieval_authority {
         let run = claim(&f, 1001).await;
         start(&f, &created.id, &run, 1002).await;
         assert!(lookup(&f, &run).await);
-        f.store.remove_member(&f.space.id, "ops").await.unwrap();
+        f.store
+            .change_membership(
+                &f.space.id,
+                "owner",
+                "ops",
+                meepo_server_domain::MembershipAction::Remove,
+                99,
+            )
+            .await
+            .unwrap();
         f.store.add_member(&f.space.id, "ops", 1003).await.unwrap();
         assert!(!lookup(&f, &run).await);
     }

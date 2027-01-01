@@ -57,6 +57,29 @@ function IdentityGate({ onSwitchUser }: { onSwitchUser: () => void }): React.JSX
   }, []);
 
   useEffect(load, [load]);
+  useEffect(() => {
+    if (state.kind !== 'ready') return;
+    let live = true;
+    const reset = () => {
+      if (live) {
+        live = false;
+        clearQueries();
+        onSwitchUser();
+      }
+    };
+    const check = () => {
+      void api.me().then((me) => {
+        if (me.userId !== state.me.userId || me.isAdmin !== state.me.isAdmin) reset();
+      }, reset);
+    };
+    const timer = window.setInterval(check, 30000);
+    window.addEventListener('focus', check);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', check);
+    };
+  }, [state, onSwitchUser]);
 
   if (state.kind === 'ready')
     return (

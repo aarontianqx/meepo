@@ -81,6 +81,7 @@ pub struct ChatMessage {
 /// A run the card streamer should follow, with the session it belongs to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveRun {
+    pub final_only: bool,
     pub mail: bool,
     pub manual_compact: bool,
     pub card_model: Option<String>,
@@ -140,6 +141,7 @@ pub enum ShareConfirmation {
 
 #[async_trait]
 pub trait ImStore: Send + Sync {
+    async fn sender_blocked(&self, channel: &str, sender: &str) -> Result<bool, DomainError>;
     /// Read group admission from the registry even before the connection's next rescan.
     async fn group_route(&self, channel: &str) -> Result<crate::Channel, DomainError>;
 
@@ -277,6 +279,12 @@ pub trait ImStore: Send + Sync {
     /// The runs of the channel's sessions a card may still have to show: unfinished ones and
     /// finished ones whose delivery has yet to settle.
     async fn live_runs(&self, channel_id: &str) -> Result<Vec<LiveRun>, DomainError>;
+
+    /// A local or final-answer-only turn cannot post intermediate questions.
+    async fn allows_question(&self, run: &str) -> Result<bool, DomainError>;
+
+    /// Resolve the original turn's destination even after newer inputs arrive.
+    async fn run_target(&self, run: &str) -> Result<crate::PostTarget, DomainError>;
 
     /// A run's events with `seq > after_seq`, oldest first.
     async fn run_events_after(

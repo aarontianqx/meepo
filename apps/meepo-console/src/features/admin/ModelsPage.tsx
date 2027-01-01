@@ -1,5 +1,5 @@
 import { QueryNotice } from '../../ui/QueryNotice';
-// Platform admin: providers (endpoint + key, stored once) and the models they host.
+// Platform admin: providers (shared endpoints) and the models they host.
 
 import {
   type ModelOption,
@@ -58,7 +58,7 @@ export function ModelsPage(): React.JSX.Element {
     <div className='view'>
       <PageHeader
         title='Models'
-        subtitle='Providers hold an endpoint and API key once; each hosts the models spaces can choose. Keys are stored encrypted and never shown again.'
+        subtitle='Register endpoints and models here. Each space owner adds API keys in Agent settings.'
         actions={
           <Button
             variant='primary'
@@ -145,7 +145,7 @@ function ProviderCard({
   const removeProvider = async (): Promise<void> => {
     const ok = await confirm({
       title: `Delete ${provider.name}?`,
-      message: 'Its stored API key is removed. This cannot be undone.',
+      message: 'This also removes the keys for this provider in all spaces.',
       confirmLabel: 'Delete provider',
       tone: 'danger',
     });
@@ -198,11 +198,6 @@ function ProviderCard({
         <div className='admin-main'>
           <div className='admin-title'>
             <h3 className='truncate'>{provider.name}</h3>
-            {provider.hasApiKey ? (
-              <Badge size='sm' icon='key'>
-                Key stored
-              </Badge>
-            ) : null}
           </div>
           <div className='admin-sub'>
             <span className='truncate' title={provider.baseUrl}>
@@ -310,13 +305,13 @@ function ProviderModal({
   const { run, pending } = useAction();
   const [name, setName] = useState(provider?.name ?? '');
   const [baseUrl, setBaseUrl] = useState(provider?.baseUrl ?? '');
-  const [apiKey, setApiKey] = useState('');
+
   const [kind, setKind] = useState(provider?.kind ?? DEFAULT_PROVIDER_KIND);
   const [error, setError] = useState<string>();
 
   const submit = async (): Promise<void> => {
     if (!name.trim() || !baseUrl.trim()) return setError('Name and base URL are required.');
-    if (!provider && !apiKey.trim()) return setError('An API key is required for a new provider.');
+
     setError(undefined);
     const saved = await run(
       () =>
@@ -325,7 +320,6 @@ function ProviderModal({
           name: name.trim(),
           kind,
           baseUrl: baseUrl.trim(),
-          ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
         }),
       { success: provider ? 'Provider updated' : 'Provider added' }
     );
@@ -338,7 +332,7 @@ function ProviderModal({
   return (
     <Modal
       title={provider ? `Edit ${provider.name}` : 'Add a provider'}
-      description='An endpoint and the key its models share.'
+      description='To change the endpoint or protocol while keys are in use, add a new provider.'
       onClose={onClose}
       locked={pending}
       onSubmit={(event) => {
@@ -365,22 +359,6 @@ function ProviderModal({
           onChange={(e) => setBaseUrl(e.target.value)}
           placeholder='https://api.example.com/v1'
           type='url'
-        />
-      </Field>
-      <Field
-        label='API key'
-        hint={
-          provider
-            ? 'Leave blank to keep the stored key. A new key applies to every model of this provider.'
-            : 'Stored encrypted and never shown again.'
-        }
-      >
-        <Input
-          type='password'
-          value={apiKey}
-          onChange={(e) => setApiKey(e.target.value)}
-          autoComplete='new-password'
-          placeholder={provider ? '••••••••' : 'sk-…'}
         />
       </Field>
       <Field label='Protocol' hint={PROVIDER_KINDS.find((entry) => entry.value === kind)?.hint}>
@@ -472,7 +450,7 @@ function ModelModal({
   return (
     <Modal
       title={model ? `Edit ${model.id}` : `Add a model to ${provider.name}`}
-      description='Uses the endpoint and API key of its provider.'
+      description='Uses the endpoint of its provider and the key of the calling space.'
       onClose={onClose}
       locked={pending}
       onSubmit={(event) => {

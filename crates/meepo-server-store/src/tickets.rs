@@ -149,18 +149,29 @@ impl TicketStore for PgStore {
             .await
     }
 
-    async fn list_tickets(&self, space_ids: &[String]) -> Result<Vec<Ticket>, DomainError> {
+    async fn list_tickets(
+        &self,
+        space_ids: &[String],
+        viewer: &str,
+    ) -> Result<Vec<Ticket>, DomainError> {
         if space_ids.is_empty() {
             return Ok(vec![]);
         }
         let space_ids = space_ids.to_vec();
+        let viewer = viewer.to_owned();
         self.read(move |conn| {
             Box::pin(async move {
                 let statement = conn.statement(&format!(
-                    "SELECT {TICKET_COLUMNS} FROM tickets WHERE space_id = ANY($1) \
+                    "SELECT {TICKET_COLUMNS} FROM tickets WHERE space_id = ANY($1)
+                    AND EXISTS (SELECT FROM space_members m WHERE m.space_id=tickets.space_id
+                        AND m.user_id=$2 AND m.role IN ('operator','owner'))
+                    AND (origin_session_id IS NULL OR EXISTS(SELECT FROM sessions s
+                        WHERE s.id=tickets.origin_session_id AND window_visible(s.window_id,$2)))
                  ORDER BY created_at DESC, ordinal DESC"
                 ));
-                let rows = statement.map(params![space_ids], ticket_from_row).await?;
+                let rows = statement
+                    .map(params![space_ids, viewer], ticket_from_row)
+                    .await?;
                 Ok(rows.collect::<crate::db::Result<Vec<_>>>()?)
             })
         })

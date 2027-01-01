@@ -66,8 +66,7 @@ pub struct Session {
     /// The IM chat, empty for an internal window.
     pub chat_id: String,
     pub thread_id: String,
-    /// The message replies attach to: the thread's root message, or the message that opened the
-    /// window. Absent for console sessions.
+    /// Stable window reference. Only a thread uses its root as a delivery target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor_message_id: Option<String>,
     /// The "processing" card that spawned a thread, until the first run streams into it.

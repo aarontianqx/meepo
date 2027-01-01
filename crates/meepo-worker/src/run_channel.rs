@@ -112,7 +112,7 @@ impl RunChannel {
             .map_err(|e| e.message)
     }
 
-    pub async fn recorded_history(
+    pub async fn cli_read(
         &self,
         name: &str,
         args: serde_json::Value,

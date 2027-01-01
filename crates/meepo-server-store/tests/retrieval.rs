@@ -300,7 +300,7 @@ async fn membership_is_not_management_and_share_consent_is_one_shot() {
             .unwrap()
             .is_empty()
     );
-    assert!(f.store.list_spaces(&member).await.unwrap().is_empty());
+    assert_eq!(f.store.list_spaces(&member).await.unwrap().len(), 1);
     assert!(
         f.store
             .transfer_owner(&f.space, "owner", &member)
@@ -338,7 +338,16 @@ async fn membership_is_not_management_and_share_consent_is_one_shot() {
     assert!(f.call(&stale, "session_list", json!({})).await.is_err());
     let fresh = f.send("a", "4", "alice", "ask").await;
     assert!(f.search(&fresh, "hello").await.is_empty());
-    f.store.remove_member(&f.space, &member).await.unwrap();
+    f.store
+        .change_membership(
+            &f.space,
+            "owner",
+            &member,
+            meepo_server_domain::MembershipAction::Remove,
+            99,
+        )
+        .await
+        .unwrap();
     assert!(f.call(&fresh, "session_list", json!({})).await.is_err());
 }
 

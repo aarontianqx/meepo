@@ -153,7 +153,7 @@ function SetupChecklist({
     ...(workers && !ticket ? ['No online worker matches the space tags for tickets.'] : []),
     ...(state.channels > state.connected
       ? [
-          `${state.channels - state.connected} chat connection(s) offline. Ask a platform administrator to check the channel.`,
+          `${state.channels - state.connected} chat connection(s) offline. Ask the space owner to check the channel.`,
         ]
       : []),
     ...(state.pendingInbox || state.failedInbox
@@ -174,8 +174,8 @@ function SetupChecklist({
         </div>
       ))}
       {workers && !main ? <a href={workerAction.href}>Manage workers</a> : null}
-      {me.isAdmin && state.channels > state.connected ? (
-        <a href='#/channels'>Manage channels</a>
+      {state.channels > state.connected ? (
+        <a href={spaceHref(space.id, 'settings', 'chats')}>Manage channels</a>
       ) : null}
     </section>
   ) : null;

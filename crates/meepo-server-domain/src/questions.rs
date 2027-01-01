@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use meepo_core::{
-    Clock, DomainError, Question, QuestionAnswer, QuestionOption, QuestionStatus, SessionKind,
-    SessionStatus, new_id,
+    Clock, DomainError, Question, QuestionAnswer, QuestionOption, QuestionStatus, SessionStatus,
+    new_id,
 };
 use meepo_protocol::tool::{ServerToolSpec, ToolAvailability, ToolEffect};
 use serde::Deserialize;
@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
 use crate::limits::SlidingLimit;
-use crate::platform::{CardTarget, Platforms};
+use crate::platform::Platforms;
 use crate::ports::{ChatMessage, Effect, QuestionEffects, Resolution, RunContext, Store};
 use crate::server_tools::ServerTool;
 
@@ -154,9 +154,12 @@ impl QuestionService {
         let channel_id = session.channel_id.clone().ok_or_else(|| {
             DomainError::Validation("The session does not belong to an IM channel".to_owned())
         })?;
-        let anchor = session.anchor_message_id.clone().ok_or_else(|| {
-            DomainError::Validation("The session has no message to reply under".to_owned())
-        })?;
+        if !self.store.allows_question(&ctx.run_id).await? {
+            return Err(DomainError::Validation(
+                "Ask in the Console reply instead".into(),
+            ));
+        }
+        let target = self.store.run_target(&ctx.run_id).await?;
         let now = self.clock.now_ms();
         if !self.limit.try_hit(&session.id, now) {
             return Err(DomainError::Validation(format!(
@@ -187,14 +190,7 @@ impl QuestionService {
         let platform = self.platforms.get(&channel_id)?;
         self.posting_set().insert(question.id.clone());
         let posted = platform
-            .post_question(
-                &CardTarget {
-                    anchor_message_id: anchor,
-                    in_thread: session.kind == SessionKind::Thread,
-                },
-                &question,
-                &card_uuid(&question.idempotency_key),
-            )
+            .post_question(&target, &question, &card_uuid(&question.idempotency_key))
             .await;
         let superseded = match posted {
             Ok(posted) => {

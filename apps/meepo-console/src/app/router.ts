@@ -35,7 +35,7 @@ export type Route =
   | { page: 'home' }
   | { page: 'spaces' }
   | { page: 'space'; spaceId: string; section: SpaceSection; item?: string; query: URLSearchParams }
-  | { page: 'workers' | 'models' | 'channels' | 'instructions' }
+  | { page: 'workers' | 'models' | 'instructions' }
   | { page: 'not-found' };
 
 export function parseRoute(hash: string): Route {
@@ -48,7 +48,6 @@ export function parseRoute(hash: string): Route {
       return { page: 'spaces' };
     case 'workers':
     case 'models':
-    case 'channels':
     case 'instructions':
       return { page: head };
     case 's': {

@@ -20,7 +20,10 @@ mod console {
     async fn entries_are_written_read_searched_and_deleted_by_members_only() {
         let stack = Stack::start().await;
         let alice = stack.console.as_user("alice");
-        let space = alice.post("/api/spaces", json!({"name": "team"})).await;
+        let space = stack
+            .console
+            .post("/api/spaces", json!({"ownerId":"alice","name": "team"}))
+            .await;
         let id = space["id"].as_str().unwrap();
         let url = |tail: &str| format!("/api/memory{tail}spaceId={id}");
 

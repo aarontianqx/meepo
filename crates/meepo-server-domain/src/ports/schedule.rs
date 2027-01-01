@@ -62,7 +62,11 @@ pub trait ScheduleStore: Send + Sync {
     async fn get_schedule(&self, schedule_id: &str) -> Result<Schedule, DomainError>;
 
     /// The schedules of the space in every status, oldest first.
-    async fn list_schedules(&self, space_id: &str) -> Result<Vec<Schedule>, DomainError>;
+    async fn list_schedules(
+        &self,
+        space_id: &str,
+        viewer: &str,
+    ) -> Result<Vec<Schedule>, DomainError>;
 
     /// Changes only editable fields under a revision fence.
     async fn revise_schedule(

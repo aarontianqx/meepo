@@ -14,7 +14,7 @@ async fn provider(stack: &Stack, id: &str) -> Value {
         .put(
             "/api/providers",
             json!({"id": id, "name": id, "kind": "anthropic",
-                "baseUrl": "https://api.example.com", "apiKey": "sk-very-secret"}),
+                "baseUrl": "https://api.example.com"}),
         )
         .await
 }
@@ -23,7 +23,20 @@ async fn provider(stack: &Stack, id: &str) -> Value {
 async fn no_listing_ever_shows_a_key_or_an_endpoint_of_a_model() {
     let stack = Stack::start().await;
     let created = provider(&stack, "prov").await;
-    assert_eq!(created["hasApiKey"], true);
+    assert!(created.get("hasApiKey").is_none());
+    let space = stack
+        .console
+        .post("/api/spaces", json!({"name":"one"}))
+        .await;
+    let path = format!("/api/spaces/{}/providers", space["id"].as_str().unwrap());
+    let key = format!("{path}/prov/key");
+    let body =
+        json!({"kind":"anthropic","baseUrl":"https://api.example.com","apiKey":"sk-very-secret"});
+    assert_eq!(stack.console.get(&path).await[0]["hasApiKey"], false);
+    stack.console.put(&key, body).await;
+    let scoped = stack.console.get(&path).await;
+    assert_eq!(scoped[0]["hasApiKey"], true);
+    assert!(!scoped.to_string().contains("sk-very-secret"));
     stack
         .console
         .put(
@@ -54,10 +67,9 @@ async fn bad_registry_requests_are_refused_with_the_documented_status() {
         async move { console.attempt(method, path, body).await.0 }
     };
 
-    let no_key = json!({"id": "x", "name": "x", "kind": "openai", "baseUrl": "https://a.example"});
-    assert_eq!(status(Method::PUT, "/api/providers", no_key).await, 400);
-    let bad_url =
-        json!({"id": "x", "name": "x", "kind": "openai", "baseUrl": "ftp://a", "apiKey": "k"});
+    let global_key = json!({"id": "x", "name": "x", "kind": "openai", "baseUrl": "https://a.example","apiKey":"k"});
+    assert_eq!(status(Method::PUT, "/api/providers", global_key).await, 400);
+    let bad_url = json!({"id": "x", "name": "x", "kind": "openai", "baseUrl": "ftp://a"});
     assert_eq!(status(Method::PUT, "/api/providers", bad_url).await, 400);
     let orphan = json!({"id": "m", "providerId": "nope", "model": "m"});
     assert_eq!(status(Method::PUT, "/api/models", orphan).await, 400);

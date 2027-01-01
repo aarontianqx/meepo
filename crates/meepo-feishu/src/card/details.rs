@@ -17,6 +17,8 @@ pub struct Details {
     pub plan: Option<String>,
     pub pages: Vec<String>,
     pub minimal: bool,
+    #[serde(skip)]
+    pub final_only: bool,
     pub stopped: bool,
     context: Option<String>,
     compactions: Vec<String>,

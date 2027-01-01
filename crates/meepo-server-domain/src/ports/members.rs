@@ -1,4 +1,4 @@
-//! Space membership: the only authorization data Meepo owns.
+//! Space membership and access management.
 
 use async_trait::async_trait;
 use meepo_core::{DomainError, SpaceMember, SpaceRole};
@@ -6,6 +6,7 @@ use meepo_core::{DomainError, SpaceMember, SpaceRole};
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImPerson {
+    pub principal: Option<String>,
     pub id: String,
     pub channel: String,
     pub name: String,
@@ -15,6 +16,7 @@ pub struct ImPerson {
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RetrievalSettings {
+    pub suspended: Vec<String>,
     pub people: Vec<ImPerson>,
     pub webhook_enabled: Option<bool>,
 }
@@ -34,8 +36,24 @@ pub enum RetrievalChange {
     },
 }
 
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MembershipAction {
+    Member,
+    Operator,
+    Remove,
+    Suspend,
+    Restore,
+}
 #[async_trait]
 pub trait MemberStore: Send + Sync {
+    async fn membership_generation(
+        &self,
+        space: &str,
+        user: &str,
+    ) -> Result<Option<String>, DomainError>;
+    async fn verified_principal(&self, principal: &str, console: bool)
+    -> Result<bool, DomainError>;
     async fn retrieval_settings(&self, space: &str) -> Result<RetrievalSettings, DomainError>;
     async fn change_retrieval(
         &self,
@@ -60,7 +78,14 @@ pub trait MemberStore: Send + Sync {
         now: i64,
     ) -> Result<SpaceMember, DomainError>;
     /// Fails with `Conflict` for the sole owner and `NotFound` for a non-member.
-    async fn remove_member(&self, space_id: &str, user_id: &str) -> Result<(), DomainError>;
+    async fn change_membership(
+        &self,
+        space: &str,
+        owner: &str,
+        person: &str,
+        action: MembershipAction,
+        now: i64,
+    ) -> Result<super::Fallout, DomainError>;
     /// Makes the existing member `to` the owner and `from` an operator, atomically.
     async fn transfer_owner(&self, space_id: &str, from: &str, to: &str)
     -> Result<(), DomainError>;

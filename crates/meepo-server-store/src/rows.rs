@@ -265,12 +265,51 @@ async fn enqueue(
         )
         .await?;
     }
-    if let Turn::User { author_id, .. } | Turn::ConsoleNote { author_id, .. } = turn {
+    if let Turn::User {
+        author_id,
+        generation,
+        ..
+    }
+    | Turn::ConsoleNote {
+        author_id,
+        generation,
+        ..
+    } = turn
+    {
+        if !conn
+            .one(
+                "SELECT window_visible(window_id,$2) FROM sessions WHERE id=$1",
+                params![session.id, author_id],
+                |r| r.get::<_, bool>(0),
+            )
+            .await?
+        {
+            return Err(DomainError::Unauthorized("conversation unavailable".into()).into());
+        }
+        if matches!(
+            turn,
+            Turn::ConsoleNote {
+                sync_reply: true,
+                ..
+            }
+        ) {
+            if session.channel_id.is_none() {
+                return Err(DomainError::Validation("No IM destination".into()).into());
+            }
+            conn.execute(
+                "UPDATE runs SET final_only=TRUE WHERE id=$1",
+                params![run_id],
+            )
+            .await?;
+        } else if session.channel_id.is_some() {
+            conn.execute("UPDATE runs SET delivery=NULL WHERE id=$1", params![run_id])
+                .await?;
+        }
         crate::retrieval::delegate(
             conn,
             &session.space_id,
             &run_id,
-            meepo_server_domain::Initiator::Console(author_id.clone()),
+            meepo_server_domain::Initiator::Console(author_id.clone(), generation.clone()),
         )
         .await?;
     }

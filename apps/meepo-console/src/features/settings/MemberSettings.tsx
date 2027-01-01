@@ -20,6 +20,7 @@ export function MemberSettings(): React.JSX.Element {
   const { run, pending, pendingKey } = useAction();
   const members = useQuery(keys.members(space.id), () => api.listMembers(space.id));
   const [userId, setUserId] = useState('');
+  const [operator, setOperator] = useState(false);
 
   const settings = useQuery(keys.retrieval(space.id), () => api.retrieval(space.id));
   const [person, setPerson] = useState('');
@@ -36,8 +37,10 @@ export function MemberSettings(): React.JSX.Element {
     invalidate(keys.retrieval(space.id));
   };
   const { people, webhookEnabled } = settings.data;
-  const available = people.filter((p) => !p.member);
+  const suspended = new Set(settings.data.suspended);
+  const available = people.filter((p) => !p.member && !(p.principal && suspended.has(p.principal)));
   const selected = available.find((p) => p.id === person);
+  const selectedId = selected?.principal;
   const display = (id: string): string => people.find((p) => p.member === id)?.name ?? id;
   const change = async (body: RetrievalChange): Promise<void> => {
     const result = await run(() => api.changeRetrieval(space.id, body), {
@@ -51,10 +54,31 @@ export function MemberSettings(): React.JSX.Element {
     }
   };
 
+  const membership = async (id: string, action: 'member' | 'operator' | 'suspend' | 'restore') => {
+    const label = {
+      member: 'Make member',
+      operator: 'Make operator',
+      suspend: 'Suspend access',
+      restore: 'Restore access',
+    }[action];
+    const message = {
+      member: 'Remove management rights and keep workspace access.',
+      operator: 'Allow management of conversations, memory and team automation.',
+      suspend:
+        'Block all linked identities in this space, stop personal work and revoke tool permissions.',
+      restore: 'Allow chat access again. Membership, tasks and grants stay inactive.',
+    }[action];
+    if (!(await confirm({ title: label + ' · ' + display(id), message, confirmLabel: label })))
+      return;
+    if (await run(() => api.membership(space.id, id, action), { success: 'Access updated' }))
+      refresh();
+  };
   const add = async (): Promise<void> => {
     const id = userId.trim();
     if (!id) return;
-    const added = await run(() => api.addMember(space.id, id), { success: `${id} added` });
+    const added = await run(() => api.membership(space.id, id, operator ? 'operator' : 'member'), {
+      success: `${id} added`,
+    });
     if (added) {
       setUserId('');
       refresh();
@@ -64,7 +88,8 @@ export function MemberSettings(): React.JSX.Element {
   const remove = async (id: string): Promise<void> => {
     const ok = await confirm({
       title: `Remove ${id}?`,
-      message: 'They lose access to this space immediately.',
+      message:
+        'They lose workspace access. Chat admission and personal grants remain. To revoke both, suspend access instead.',
       confirmLabel: 'Remove',
       tone: 'danger',
     });
@@ -103,8 +128,8 @@ export function MemberSettings(): React.JSX.Element {
             <p className='muted'>
               Members can search recorded messages across all current and future groups in this
               space, even groups they have not joined. Removing access cannot recall shared answers.
-              A new member has no console access. Linking an owner or operator also allows that
-              identity to activate groups with this bot.
+              Verified members can also use the workspace. Linking an owner or operator also allows
+              that identity to activate groups with this bot.
             </p>
           </div>
           {available.length ? (
@@ -142,6 +167,11 @@ export function MemberSettings(): React.JSX.Element {
                 >
                   {target ? 'Link identity' : 'Add member'}
                 </Button>
+                {selectedId && selectedId !== me.userId && (
+                  <Button disabled={pending} onClick={() => void membership(selectedId, 'suspend')}>
+                    Suspend access
+                  </Button>
+                )}
               </div>
             </>
           ) : (
@@ -156,42 +186,45 @@ export function MemberSettings(): React.JSX.Element {
           </div>
         </section>
       ) : null}
-      <form
-        className='card card-pad stack'
-        onSubmit={(event) => {
-          event.preventDefault();
-          void add();
-        }}
-      >
-        <div>
-          <h3 className='card-title'>Add a console operator</h3>
-          <p className='muted'>
-            Operators can manage space settings, workers and conversations. Link their chat
-            identities separately for cross-group search.
-          </p>
-        </div>
-        <div className='row-end'>
-          <div style={{ flex: 1 }}>
-            <Field label='User id'>
-              <Input
-                value={userId}
-                onChange={(e) => setUserId(e.target.value)}
-                placeholder='User ID'
-                autoComplete='off'
-              />
-            </Field>
+      {isOwner && (
+        <form
+          className='card card-pad stack'
+          onSubmit={(event) => {
+            event.preventDefault();
+            void add();
+          }}
+        >
+          <div>
+            <h3 className='card-title'>Add a workspace member</h3>
+            <p className='muted'>
+              Members can use conversations and read shared memory. Operators can also manage
+              settings and team tasks.
+            </p>
           </div>
-          <Button
-            type='submit'
-            variant='primary'
-            icon='plus'
-            loading={pending && pendingKey === undefined}
-            disabled={!userId.trim()}
-          >
-            Add operator
-          </Button>
-        </div>
-      </form>
+          <Switch checked={operator} onChange={setOperator} label='Operator access' />
+          <div className='row-end'>
+            <div style={{ flex: 1 }}>
+              <Field label='User id'>
+                <Input
+                  value={userId}
+                  onChange={(e) => setUserId(e.target.value)}
+                  placeholder='User ID'
+                  autoComplete='off'
+                />
+              </Field>
+            </div>
+            <Button
+              type='submit'
+              variant='primary'
+              icon='plus'
+              loading={pending && pendingKey === undefined}
+              disabled={!userId.trim()}
+            >
+              {operator ? 'Add operator' : 'Add member'}
+            </Button>
+          </div>
+        </form>
+      )}
 
       <section className='card'>
         <div className='card-head'>
@@ -235,6 +268,21 @@ export function MemberSettings(): React.JSX.Element {
               </Badge>
               {isOwner && m.role !== 'owner' ? (
                 <div className='row'>
+                  <Button
+                    size='sm'
+                    onClick={() =>
+                      void membership(m.userId, m.role === 'member' ? 'operator' : 'member')
+                    }
+                  >
+                    {m.role === 'member' ? 'Promote' : 'Demote'}
+                  </Button>
+                  <Button
+                    size='sm'
+                    variant='ghost'
+                    onClick={() => void membership(m.userId, 'suspend')}
+                  >
+                    Suspend
+                  </Button>
                   {m.role === 'operator' ? (
                     <Button
                       size='sm'
@@ -259,6 +307,17 @@ export function MemberSettings(): React.JSX.Element {
           ))}
         </ul>
       </section>
+      {isOwner && settings.data.suspended.length > 0 && (
+        <section className='card card-pad stack'>
+          <h3>Suspended</h3>
+          {settings.data.suspended.map((id) => (
+            <div key={id} className='row'>
+              <code>{id}</code>
+              <Button onClick={() => void membership(id, 'restore')}>Restore access</Button>
+            </div>
+          ))}
+        </section>
+      )}
       {webhookEnabled !== null ? (
         <section className='card card-pad stack'>
           <h3 className='card-title'>Webhook tickets</h3>

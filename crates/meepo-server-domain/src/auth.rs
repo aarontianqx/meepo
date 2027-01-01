@@ -10,11 +10,14 @@ use uuid::Uuid;
 pub struct Identity {
     pub user_id: String,
     pub display_name: String,
+    pub generation: Option<String>,
+    pub expires: Option<i64>,
 }
 
 /// What a request carries to say who it is from.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Credentials {
+    pub proof: Option<String>,
     /// The token of an `Authorization: Bearer` header.
     pub bearer: Option<String>,
     /// The user a trusted proxy (or a developer) names in `x-meepo-user-id`.
@@ -26,6 +29,12 @@ pub struct Credentials {
 /// Resolves credentials to an identity. Meepo owns no account table.
 #[async_trait]
 pub trait Authenticator: Send + Sync {
+    fn proof_header(&self) -> Option<&str> {
+        None
+    }
+    async fn current(&self, _who: &Identity) -> bool {
+        true
+    }
     async fn authenticate(&self, credentials: &Credentials) -> Result<Identity, DomainError>;
 }
 

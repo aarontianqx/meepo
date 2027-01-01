@@ -24,6 +24,7 @@ pub(crate) struct Authority {
     service: Option<String>,
     mode: String,
     request: Option<String>,
+    stale_origin: bool,
 }
 
 impl Authority {
@@ -60,7 +61,10 @@ impl Authority {
     async fn load(db: &Connection, id: &str) -> Result<Option<Self>> {
         let row = db
             .one(
-                "SELECT space_id,source_id,person_id,link,member,generation,service,mode,request
+                "SELECT space_id,source_id,person_id,link,member,generation,service,mode,request,
+                EXISTS(SELECT FROM access_origins o WHERE o.subject_id=$1 AND NOT EXISTS(
+                    SELECT FROM external_identities i WHERE i.generation=o.identity_generation
+                      AND i.principal=o.principal AND NOT i.disabled AND NOT EXISTS(SELECT FROM space_suspensions b WHERE b.space_id=search_authority.space_id AND b.principal=o.principal)))
              FROM search_authority WHERE subject_id=$1",
                 params![id],
                 |r| {
@@ -74,6 +78,7 @@ impl Authority {
                         service: r.get(6)?,
                         mode: r.get(7)?,
                         request: r.get(8)?,
+                        stale_origin: r.get(9)?,
                     })
                 },
             )
@@ -83,6 +88,9 @@ impl Authority {
     }
 
     async fn valid(&self, db: &Connection) -> Result<bool> {
+        if self.stale_origin {
+            return Ok(false);
+        }
         let sql="SELECT
           ($2 IS NULL OR EXISTS(SELECT 1 FROM search_sources s JOIN channels c ON c.id=s.channel_id
                                  WHERE s.id=$2 AND c.space_id=$1))
@@ -90,7 +98,7 @@ impl Authority {
                                  AND ($4 IS NULL OR (link=$4 AND member=$5))))
           AND ($5 IS NULL OR EXISTS(SELECT 1 FROM space_members WHERE space_id=$1
                                  AND user_id=$5 AND generation=$6
-                                 AND ($3 IS NOT NULL OR role IN ('owner','operator'))))
+                                 ))
           AND ($7 IS NULL OR EXISTS(SELECT 1 FROM webhook_tokens WHERE space_id=$1 AND search_grant=$7))";
         Ok(db
             .one(
@@ -141,12 +149,15 @@ pub(crate) async fn delegate(
     match actor {
         Initiator::System => return Ok(()),
         Initiator::Run(parent) => return inherit(db, space, &parent, id).await,
-        Initiator::Console(user) => {
+        Initiator::Console(user, generation) => {
+            if let Some(g) = generation && db.execute("INSERT INTO access_origins(subject_id,principal,identity_generation)
+                   SELECT $1,principal,generation FROM external_identities WHERE principal=$2 AND generation=$3 AND NOT disabled
+                   AND EXISTS(SELECT FROM space_members WHERE space_id=$4 AND user_id=$2)",params![id,user,g,space]).await?!=1{return Err(DomainError::Unauthorized("login expired".into()).into())}
             a.mode = "console".into();
             a.generation = db
                 .one(
                     "SELECT generation FROM space_members
-                  WHERE space_id=$1 AND user_id=$2 AND role IN ('owner','operator')",
+                  WHERE space_id=$1 AND user_id=$2",
                     params![space, user],
                     |r| r.get(0),
                 )
@@ -176,7 +187,13 @@ pub(crate) async fn delegate(
 }
 
 pub(crate) async fn inherit(db: &Connection, space: &str, parent: &str, id: &str) -> Result<()> {
-    db.execute("INSERT INTO access_origins(subject_id,principal,channel_id,sender) SELECT $1,principal,channel_id,sender FROM access_origins WHERE subject_id=$2 ON CONFLICT DO NOTHING",params![id,parent]).await?;
+    db.execute(
+        "INSERT INTO access_origins(subject_id,principal,channel_id,sender,identity_generation)
+         SELECT $1,principal,channel_id,sender,identity_generation
+         FROM access_origins WHERE subject_id=$2 ON CONFLICT DO NOTHING",
+        params![id, parent],
+    )
+    .await?;
     if let Some(mut a) = Authority::load(db, parent).await?
         && a.space == space
         && !matches!(a.mode.as_str(), "share" | "offer" | "unknown")
@@ -211,7 +228,25 @@ pub(crate) async fn mergeable(db: &Connection, first: &str, next: &str) -> Resul
     let Some(a) = Authority::load(db, first).await? else {
         return Ok(false);
     };
-    Ok(a.request.is_none()
+    if !db.one("SELECT (SELECT identity_generation FROM access_origins WHERE subject_id=$1)
+                 IS NOT DISTINCT FROM (SELECT identity_generation FROM access_origins WHERE subject_id=$2)",
+        params![first,next],|r|r.get::<_,bool>(0)).await? {
+        return Ok(false);
+    }
+    // An explicit publication is a separate operation even when the author is the same.
+    if a.mode == "console"
+        && db
+            .one(
+                "SELECT EXISTS(SELECT FROM runs WHERE id IN ($1,$2) AND delivery IS NOT NULL)",
+                params![first, next],
+                |r| r.get::<_, bool>(0),
+            )
+            .await?
+    {
+        return Ok(false);
+    }
+    Ok(!a.stale_origin
+        && a.request.is_none()
         && a.mode != "background"
         && Authority::load(db, next).await?.as_ref() == Some(&a))
 }
@@ -321,8 +356,10 @@ pub(crate) async fn inbound(
     .await?;
     let mut a = db
         .one(
-            "SELECT p.id,p.link,p.member,m.generation FROM im_people p
-         LEFT JOIN space_members m ON m.space_id=$1 AND m.user_id=p.member
+            "SELECT p.id,CASE WHEN p.member=m.user_id THEN p.link END,m.user_id,m.generation FROM im_people p
+         JOIN channels c ON c.id=p.channel_id
+         LEFT JOIN external_identities i ON i.issuer='im/'||c.kind||'/'||c.app_id AND i.subject=p.sender AND NOT i.disabled
+         LEFT JOIN space_members m ON m.space_id=$1 AND m.user_id=coalesce(p.member,i.principal)
          WHERE p.channel_id=$2 AND p.sender=$3",
             params![session.space_id, channel, m.author_id],
             |r| {
@@ -448,7 +485,17 @@ pub(crate) async fn confirm(
     if now.saturating_sub(completed) >= SHARE_WINDOW_MS {
         return Ok(Expired);
     }
-    if !a.valid(db).await? {
+    if !a.valid(db).await?
+        || !db
+            .one(
+                "SELECT EXISTS(SELECT FROM access_origins o
+        JOIN external_identities i ON i.generation=o.identity_generation AND NOT i.disabled
+        WHERE o.subject_id=$1)",
+                params![id],
+                |r| r.get::<_, bool>(0),
+            )
+            .await?
+    {
         return Ok(AccessChanged);
     }
     let session = load_session(db, &sid).await?;

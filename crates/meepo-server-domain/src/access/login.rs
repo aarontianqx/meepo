@@ -18,31 +18,24 @@ pub struct Window {
     pub thread: bool,
     pub direct: bool,
 }
-impl Window {
-    pub fn actor(&self) -> Actor {
-        Actor {
-            space: self.space.clone(),
-            owner: principal(&self.app, &self.sender),
-            admin: false,
-        }
-    }
-}
-
 #[derive(Default)]
 struct Sessions {
     links: BTreeMap<String, Invite>,
     challenges: BTreeMap<String, Challenge>,
-    cookies: BTreeMap<String, (i64, Window)>,
+    cookies: BTreeMap<String, (i64, Window, VerifiedIdentity)>,
     oauth: BTreeMap<String, Flow>,
 }
 // Dropping an unused sender on expiry settles the card. A late or failed
 // platform update cannot affect the authoritative login state.
 struct Invite {
+    identity: VerifiedIdentity,
     until: i64,
     window: Window,
     outcome: oneshot::Sender<LoginOutcome>,
 }
 struct Challenge {
+    association: Option<(VerifiedIdentity, bool)>,
+    identity: VerifiedIdentity,
     outcome: Option<oneshot::Sender<LoginOutcome>>,
     window: Window,
     until: i64,
@@ -74,6 +67,7 @@ impl Sessions {
     }
 }
 struct Flow {
+    replace: Option<String>,
     application: Option<Application>,
     owner: String,
     space: String,
@@ -111,15 +105,17 @@ impl Access {
         }
     }
     pub async fn invite(&self, window: Window, provider: Option<String>) -> Result<()> {
-        if self.providers.base().is_empty() || !self.db.current(window.clone()).await? {
+        if self.providers.base().is_empty() {
             return Err(denied());
         }
+        let identity = self.db.verified_identity(window.clone()).await?;
         let id = random();
         let url = format!("{}/personal#{}", self.providers.base(), id);
         let (outcome, receipt) = oneshot::channel();
         self.sessions.lock().await.links.insert(
             id,
             Invite {
+                identity,
                 until: self.clock.now_ms() + 600_000,
                 window: window.clone(),
                 outcome,
@@ -133,6 +129,7 @@ impl Access {
     pub async fn challenge(&self, link: &str) -> Result<(String, String, String)> {
         let now = self.clock.now_ms();
         let Invite {
+            identity,
             until,
             window,
             outcome,
@@ -143,7 +140,7 @@ impl Access {
             .links
             .remove(link)
             .ok_or_else(denied)?;
-        if until <= now || !self.db.current(window.clone()).await? {
+        if until <= now || self.db.verified_identity(window.clone()).await? != identity {
             return Err(denied());
         }
         let id = random();
@@ -154,6 +151,8 @@ impl Access {
         self.sessions.lock().await.challenges.insert(
             id.clone(),
             Challenge {
+                association: None,
+                identity,
                 outcome: Some(outcome),
                 until: now + 300000,
                 proof: hash_token(&proof),
@@ -165,6 +164,7 @@ impl Access {
             .identity_card(
                 &window,
                 Notice::Confirm {
+                    association: None,
                     id: id.clone(),
                     code: code.clone(),
                 },
@@ -199,18 +199,132 @@ impl Access {
     pub async fn poll(&self, id: &str, proof: &str) -> Result<Option<String>> {
         let mut s = self.sessions.lock().await;
         let c = s.challenges.get(id).ok_or_else(denied)?;
-        if c.until <= self.clock.now_ms() || hash_token(proof) != c.proof {
+        if c.association.is_some() || c.until <= self.clock.now_ms() || hash_token(proof) != c.proof
+        {
             return Err(denied());
         }
         if c.outcome.is_some() {
             return Ok(None);
         }
-        let w = s.challenges.remove(id).ok_or_else(denied)?.window;
+        let challenge = s.challenges.remove(id).ok_or_else(denied)?;
         let bearer = random();
-        s.cookies
-            .insert(hash_token(&bearer), (self.clock.now_ms() + 3600000, w));
+        s.cookies.insert(
+            hash_token(&bearer),
+            (
+                self.clock.now_ms() + 3600000,
+                challenge.window,
+                challenge.identity,
+            ),
+        );
         Ok(Some(bearer))
     }
+    pub async fn associate_start(
+        &self,
+        browser: &str,
+        login: VerifiedIdentity,
+        unlink: bool,
+    ) -> Result<(String, String, String)> {
+        let actor = self.user(browser).await?;
+        if (actor.owner == login.principal) != unlink {
+            return Err(denied());
+        }
+        let (expires, window, identity) = self
+            .sessions
+            .lock()
+            .await
+            .cookies
+            .get(&hash_token(browser))
+            .cloned()
+            .ok_or_else(denied)?;
+        if !window.direct {
+            return Err(DomainError::Validation(
+                "Start /auth in a direct chat".into(),
+            ));
+        }
+        let id = random();
+        let code = id[..8].to_uppercase();
+        let proof = random();
+        let (outcome, receipt) = oneshot::channel();
+        self.sessions.lock().await.challenges.insert(
+            id.clone(),
+            Challenge {
+                association: Some((login, unlink)),
+                identity,
+                outcome: Some(outcome),
+                window: window.clone(),
+                until: expires.min(self.clock.now_ms() + 300000),
+                proof: hash_token(&format!("{browser}:{proof}")),
+            },
+        );
+        self.platforms
+            .get(&window.channel)?
+            .identity_card(
+                &window,
+                Notice::Confirm {
+                    association: Some(unlink),
+                    id: id.clone(),
+                    code: code.clone(),
+                },
+                receipt,
+            )
+            .await?;
+        Ok((id, code, proof))
+    }
+    pub async fn associate_finish(
+        &self,
+        browser: &str,
+        login: VerifiedIdentity,
+        id: &str,
+        proof: &str,
+    ) -> Result<bool> {
+        let actor = self.user(browser).await?;
+        let unlink = {
+            let mut sessions = self.sessions.lock().await;
+            let challenge = sessions.challenges.get(id).ok_or_else(denied)?;
+            let (expected, unlink) = challenge.association.as_ref().ok_or_else(denied)?;
+            if expected != &login
+                || challenge.identity.principal != actor.owner
+                || challenge.until <= self.clock.now_ms()
+                || hash_token(&format!("{browser}:{proof}")) != challenge.proof
+            {
+                return Err(denied());
+            }
+            if challenge.outcome.is_some() {
+                return Ok(false);
+            }
+            let unlink = *unlink;
+            sessions.challenges.remove(id);
+            unlink
+        };
+        self.db.associate(actor, login, unlink).await?;
+        self.logout(browser).await;
+        Ok(true)
+    }
+    /// Restoring Space access must not reactivate a suspended browser or a pending approval.
+    pub async fn invalidate(&self, space: &str, principal: &str) {
+        let mut sessions = self.sessions.lock().await;
+        let keep = |window: &Window, identity: &VerifiedIdentity| {
+            window.space != space || identity.principal != principal
+        };
+        sessions
+            .links
+            .retain(|_, link| keep(&link.window, &link.identity));
+        sessions.challenges.retain(|_, challenge| {
+            keep(&challenge.window, &challenge.identity)
+                && (challenge.window.space != space
+                    || challenge
+                        .association
+                        .as_ref()
+                        .is_none_or(|(target, _)| target.principal != principal))
+        });
+        sessions
+            .cookies
+            .retain(|_, (_, window, identity)| keep(window, identity));
+        sessions
+            .oauth
+            .retain(|_, flow| flow.space != space || flow.owner != principal);
+    }
+
     pub async fn logout(&self, bearer: &str) {
         self.sessions
             .lock()
@@ -219,7 +333,7 @@ impl Access {
             .remove(&hash_token(bearer));
     }
     pub async fn user(&self, bearer: &str) -> Result<Actor> {
-        let (expires, w) = self
+        let (expires, w, identity) = self
             .sessions
             .lock()
             .await
@@ -227,15 +341,20 @@ impl Access {
             .get(&hash_token(bearer))
             .cloned()
             .ok_or_else(denied)?;
-        if expires <= self.clock.now_ms() || !self.db.current(w.clone()).await? {
+        if expires <= self.clock.now_ms() || self.db.verified_identity(w.clone()).await? != identity
+        {
             return Err(denied());
         }
-        Ok(w.actor())
+        Ok(Actor {
+            space: w.space,
+            owner: identity.principal,
+            proof: AccountProof::ExternalGeneration(identity.generation),
+        })
     }
     pub async fn dashboard(&self, a: Actor) -> Result<Dashboard> {
         let mut d = self.db.dashboard(a.clone(), self.clock.now_ms()).await?;
         d.providers = self.providers.list(&a.space);
-        if !a.admin {
+        if !a.shared() {
             d.providers.retain(|p| {
                 d.bindings
                     .iter()
@@ -255,7 +374,7 @@ impl Access {
         let d = self.dashboard(a.clone()).await?;
         let check = |id: &str| d.providers.iter().find(|p| p.id == id).ok_or_else(invalid);
         let (p, m) = match c {
-            Change::Configure { provider, policy } if a.admin => {
+            Change::Configure { provider, policy } if a.shared() => {
                 let installation = check(&provider)?;
                 if (policy.allow_exec && !installation.allow_exec)
                     || (policy.allow_shared && installation.oauth)
@@ -264,14 +383,18 @@ impl Access {
                 }
                 (provider, Mutation::Configure(policy))
             }
-            Change::Connect { provider, token } => {
+            Change::Connect {
+                provider,
+                token,
+                replace,
+            } => {
                 if check(&provider)?.oauth || token.is_empty() || token.len() > 8192 {
                     return Err(invalid());
                 }
                 let account = self.providers.verify(&provider, &token).await?;
-                (provider, Mutation::Save(account))
+                (provider, Mutation::Save(account, replace))
             }
-            Change::OAuth { provider } => {
+            Change::OAuth { provider, replace } => {
                 if !check(&provider)?.oauth {
                     return Err(invalid());
                 }
@@ -284,6 +407,7 @@ impl Access {
                 self.sessions.lock().await.oauth.insert(
                     state,
                     Flow {
+                        replace,
                         application: client.map(|c| c.application),
                         owner: a.owner,
                         space: a.space,
@@ -340,7 +464,7 @@ impl Access {
             .exchange(&flow.provider, code, &flow.verifier, now, client.as_ref())
             .await?;
         self.db
-            .change(a, flow.provider, Mutation::Save(account), now)
+            .change(a, flow.provider, Mutation::Save(account, flow.replace), now)
             .await
     }
     pub async fn check(&self, worker: String, report: AccessCheck) -> Result<Vec<String>> {
@@ -512,7 +636,7 @@ impl Access {
             let mut s = self.sessions.lock().await;
             s.links.retain(|_, entry| entry.until > now);
             s.challenges.retain(|_, c| c.until > now);
-            s.cookies.retain(|_, (e, _)| *e > now);
+            s.cookies.retain(|_, (e, _, _)| *e > now);
             s.oauth.retain(|_, f| f.until > now);
         }
         if !self.providers.base().is_empty() {
@@ -542,6 +666,11 @@ mod tests {
             state.challenges.insert(
                 "one".into(),
                 Challenge {
+                    association: None,
+                    identity: VerifiedIdentity {
+                        principal: "example".into(),
+                        generation: "one".into(),
+                    },
                     window: Window {
                         space: "s".into(),
                         app: "app".into(),

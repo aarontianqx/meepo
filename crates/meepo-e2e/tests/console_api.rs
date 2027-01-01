@@ -16,6 +16,71 @@ async fn status(console: &support::Console, method: Method, path: &str, body: Va
     console.attempt(method, path, body).await.0
 }
 
+#[tokio::test]
+async fn private_work_stays_with_its_member_across_removal_and_reentry() {
+    let stack = Stack::start().await;
+    let space = stack.space().await;
+    let admin = &stack.console;
+    let bob = admin.as_user("bob");
+    let member = format!("/api/spaces/{}/members/bob", space.id);
+    admin.post(&member, json!({"action":"member"})).await;
+    let private = bob
+        .post("/api/sessions", json!({"spaceId":space.id,"private":true}))
+        .await;
+    let id = private["id"].as_str().unwrap();
+    let path = format!("/api/sessions/{id}");
+    let note = bob
+        .post(
+            &format!("{path}/mailbox"),
+            json!({"content":"private item"}),
+        )
+        .await;
+    let run = format!("/api/runs/{}", note["run"]["id"].as_str().unwrap());
+    let list = format!("/api/sessions?spaceId={}&source=mine", space.id);
+    assert_eq!(bob.get(&list).await["items"][0]["id"], id);
+    assert_eq!(admin.get(&list).await["items"], json!([]));
+    for uri in [
+        path.clone(),
+        format!("{path}/events"),
+        format!("{path}/runs"),
+        run.clone(),
+        format!("{run}/events"),
+        format!("{run}/activity"),
+    ] {
+        assert_eq!(
+            status(admin, Method::GET, &uri, Value::Null).await,
+            401,
+            "{uri}"
+        );
+    }
+    assert_eq!(
+        status(
+            admin,
+            Method::POST,
+            &format!("{path}/stream-token"),
+            json!({})
+        )
+        .await,
+        401
+    );
+    let old = bob.post(&format!("{path}/stream-token"), json!({})).await;
+    for action in ["remove", "suspend", "restore"] {
+        admin.post(&member, json!({"action":action})).await;
+        assert_eq!(status(&bob, Method::GET, &path, Value::Null).await, 401);
+    }
+    admin.post(&member, json!({"action":"member"})).await;
+    assert_eq!(bob.get(&path).await["id"], id);
+    let url = format!(
+        "ws://{}/ws/console/{}",
+        stack.addr(),
+        old["token"].as_str().unwrap()
+    );
+    let (mut socket, _) = connect_async(url).await.unwrap();
+    assert!(
+        matches!(socket.next().await,Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code)==1008)
+    );
+}
+
 mod membership {
     use super::*;
 
@@ -24,7 +89,20 @@ mod membership {
         let stack = Stack::start().await;
         let alice = stack.console.as_user("alice");
         let bob = stack.console.as_user("bob");
-        let space = alice.post("/api/spaces", json!({"name": "team"})).await;
+        assert_eq!(
+            status(
+                &alice,
+                Method::POST,
+                "/api/spaces",
+                json!({"name":"denied"})
+            )
+            .await,
+            401
+        );
+        let space = stack
+            .console
+            .post("/api/spaces", json!({"ownerId":"alice","name": "team"}))
+            .await;
         let path = format!("/api/spaces/{}", space["id"].as_str().unwrap());
 
         assert_eq!(status(&bob, Method::GET, &path, json!(null)).await, 401);
@@ -72,9 +150,16 @@ mod membership {
         let members = bob.get(&format!("{path}/members")).await;
         assert_eq!(members[0]["userId"], "bob");
         assert_eq!(members[0]["role"], "owner");
-        alice
-            .post(&format!("{path}/members"), json!({"userId": "alice"}))
-            .await;
+        assert_eq!(
+            status(
+                &alice,
+                Method::POST,
+                &format!("{path}/members"),
+                json!({"userId":"mallory"})
+            )
+            .await,
+            401
+        );
         assert_eq!(
             status(
                 &alice,
@@ -99,7 +184,6 @@ mod membership {
         let stack = Stack::start().await;
         let alice = stack.console.as_user("alice");
         for path in [
-            "/api/channels",
             "/api/providers",
             "/api/models",
             "/api/settings/instructions",
@@ -117,20 +201,42 @@ mod membership {
         assert_eq!(alice.get("/api/me").await["isAdmin"], false);
         assert_eq!(stack.console.get("/api/me").await["isAdmin"], true);
 
-        let space = alice.post("/api/spaces", json!({"name": "s"})).await;
+        let space = stack
+            .console
+            .post("/api/spaces", json!({"ownerId":"alice","name": "s"}))
+            .await;
         let input = json!({"type": "feishu", "name": "bot", "appId": "cli_a", "appSecret": "shh",
             "spaceId": space["id"], "allowedOpenIds": [], "boundChatIds": []});
-        let channel = stack.console.post("/api/channels", input.clone()).await;
+        assert_eq!(
+            status(&stack.console, Method::POST, "/api/channels", input.clone()).await,
+            401
+        );
+        let channel = alice.post("/api/channels", input.clone()).await;
+        assert_eq!(stack.console.get("/api/channels").await, json!([]));
         assert!(!channel.to_string().contains("shh"));
         assert_eq!(
-            status(&stack.console, Method::POST, "/api/channels", input).await,
+            status(&alice, Method::POST, "/api/channels", input).await,
             409
         );
 
         // A patch without a secret keeps the stored one; chats show up on the space.
         let id = channel["id"].as_str().unwrap();
-        stack
-            .console
+        let channel_path = format!("/api/channels/{id}");
+        assert_eq!(
+            status(&stack.console, Method::DELETE, &channel_path, json!({})).await,
+            401
+        );
+        assert_eq!(
+            status(
+                &alice,
+                Method::PATCH,
+                &channel_path,
+                json!({"spaceId":"another"})
+            )
+            .await,
+            400
+        );
+        alice
             .patch(
                 &format!("/api/channels/{id}"),
                 json!({"boundChatIds": ["oc_1"]}),
@@ -169,11 +275,17 @@ mod workers {
     async fn an_enrollment_covers_several_spaces_and_the_first_worker_becomes_their_worker() {
         let stack = Stack::start().await;
         let alice = stack.console.as_user("alice");
-        let a = alice.post("/api/spaces", json!({"name": "a"})).await["id"]
+        let a = stack
+            .console
+            .post("/api/spaces", json!({"ownerId":"alice","name": "a"}))
+            .await["id"]
             .as_str()
             .unwrap()
             .to_owned();
-        let b = alice.post("/api/spaces", json!({"name": "b"})).await["id"]
+        let b = stack
+            .console
+            .post("/api/spaces", json!({"ownerId":"alice","name": "b"}))
+            .await["id"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -410,7 +522,10 @@ mod sessions {
     async fn a_session_belongs_to_its_space_members_only() {
         let stack = Stack::start().await;
         let alice = stack.console.as_user("alice");
-        let space = alice.post("/api/spaces", json!({"name": "s"})).await;
+        let space = stack
+            .console
+            .post("/api/spaces", json!({"ownerId":"alice","name": "s"}))
+            .await;
         let session = alice.open_session(space["id"].as_str().unwrap()).await;
         let path = format!("/api/sessions/{}", session["id"].as_str().unwrap());
         let bob = stack.console.as_user("bob");
@@ -538,11 +653,17 @@ async fn maintenance_is_scoped_and_never_includes_task_content() {
     let stack = Stack::start().await;
     let alice = stack.console.as_user("alice");
     let bob = stack.console.as_user("bob");
-    let a = alice.post("/api/spaces", json!({"name":"one"})).await["id"]
+    let a = stack
+        .console
+        .post("/api/spaces", json!({"ownerId":"alice","name":"one"}))
+        .await["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    let b = alice.post("/api/spaces", json!({"name":"two"})).await["id"]
+    let b = stack
+        .console
+        .post("/api/spaces", json!({"ownerId":"alice","name":"two"}))
+        .await["id"]
         .as_str()
         .unwrap()
         .to_owned();

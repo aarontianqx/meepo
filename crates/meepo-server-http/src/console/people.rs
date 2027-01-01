@@ -24,7 +24,10 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/spaces/{id}/members",
             get(list_members).post(add_member),
         )
-        .route("/api/spaces/{id}/members/{user_id}", delete(remove_member))
+        .route(
+            "/api/spaces/{id}/members/{user_id}",
+            delete(remove_member).post(membership),
+        )
         .route("/api/spaces/{id}/owner", post(transfer_owner))
         .route("/api/workers", get(list_workers))
         .route("/api/workers/{id}", get(get_worker))
@@ -87,12 +90,42 @@ async fn remove_member(
     Extension(who): Extension<Identity>,
     Path((id, user_id)): Path<(String, String)>,
 ) -> Result<Json<super::response::RemoveMemberResponse>, ApiError> {
-    state.console.remove_member(&id, &who, &user_id).await?;
+    let fallout = state
+        .console
+        .change_membership(
+            &id,
+            &who,
+            &user_id,
+            meepo_server_domain::MembershipAction::Remove,
+        )
+        .await?;
+    crate::fallout::tell_workers(&state, &fallout, "membership_changed");
     Ok(Json(super::response::RemoveMemberResponse {
         removed: true,
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeMembership {
+    action: meepo_server_domain::MembershipAction,
+}
+async fn membership(
+    State(state): Shared,
+    Extension(who): Extension<Identity>,
+    Path((id, user)): Path<(String, String)>,
+    Body(body): Body<ChangeMembership>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let fallout = state
+        .console
+        .change_membership(&id, &who, &user, body.action)
+        .await?;
+    if matches!(body.action, meepo_server_domain::MembershipAction::Suspend) {
+        state.access.invalidate(&id, &user).await;
+    }
+    crate::fallout::tell_workers(&state, &fallout, "membership_changed");
+    Ok(Json(serde_json::json!({"updated":true})))
+}
 async fn transfer_owner(
     State(state): Shared,
     Extension(who): Extension<Identity>,

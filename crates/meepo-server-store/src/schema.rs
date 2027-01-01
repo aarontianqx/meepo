@@ -14,7 +14,9 @@ pub const DDL: &str = concat!(
     "\n",
     include_str!("../../../db/schema/06_search.sql"),
     "\n",
-    include_str!("../../../db/schema/07_events.sql")
+    include_str!("../../../db/schema/07_events.sql"),
+    "\n",
+    include_str!("../../../db/schema/08_audience.sql")
 );
 pub async fn init(url: &str) -> Result<(), OpenError> {
     let mut conn = PgConnection::connect(url).await?;
@@ -64,6 +66,10 @@ pub(crate) async fn check(pool: &PgPool) -> Result<(), OpenError> {
            AND has_sequence_privilege('session_revision','USAGE')
            AND has_table_privilege('dispatch_spaces','SELECT')
            AND has_table_privilege('readable_attachments','SELECT')
+           AND has_function_privilege('window_audience(windows)','EXECUTE')
+           AND has_function_privilege('window_visible(text,text)','EXECUTE')
+           AND has_function_privilege('sender_blocked(text,text)','EXECUTE')
+           AND has_function_privilege('schedule_visible(schedules,text)','EXECUTE')
            AND has_function_privilege('event_fields(json)','EXECUTE')
            AND has_function_privilege('search_pairs(text)','EXECUTE')
            AND has_function_privilege('memory_terms(text,text,jsonb,text)','EXECUTE')",

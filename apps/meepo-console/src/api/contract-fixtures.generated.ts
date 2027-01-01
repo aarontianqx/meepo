@@ -9,11 +9,13 @@ export const fixtures = {
     "timestamp": 0
   } satisfies Contract.HealthStatus,
   meAdmin: {
+    "federated": false,
     "userId": "admin",
     "displayName": "Administrator",
     "isAdmin": true
   } satisfies Contract.Me,
   meUser: {
+    "federated": false,
     "userId": "alice",
     "displayName": "alice",
     "isAdmin": false
@@ -23,7 +25,6 @@ export const fixtures = {
     "name": "Provider",
     "kind": "openai",
     "baseUrl": "http://model.example",
-    "hasApiKey": true,
     "modelCount": 0
   } satisfies Contract.ProviderView,
   providers: [
@@ -32,7 +33,6 @@ export const fixtures = {
       "name": "Provider",
       "kind": "openai",
       "baseUrl": "http://model.example",
-      "hasApiKey": true,
       "modelCount": 0
     }
   ] satisfies Contract.ProviderView[],
@@ -88,7 +88,18 @@ export const fixtures = {
   instructions: {
     "instructions": "be kind"
   } satisfies Contract.Instructions,
+  spaceProviders: [
+    {
+      "id": "prov",
+      "name": "Provider",
+      "kind": "openai",
+      "baseUrl": "http://model.example",
+      "hasApiKey": true,
+      "modelCount": 1
+    }
+  ] satisfies Contract.ProviderView[],
   createdSpace: {
+    "role": null,
     "id": "sp_1",
     "name": "team",
     "description": "d",
@@ -100,6 +111,7 @@ export const fixtures = {
     "boundChatIds": []
   } satisfies Contract.SpaceView,
   updatedSpace: {
+    "role": "owner",
     "id": "sp_1",
     "name": "team",
     "model": {
@@ -115,6 +127,7 @@ export const fixtures = {
     "boundChatIds": []
   } satisfies Contract.SpaceView,
   patchedSpace: {
+    "role": "owner",
     "id": "sp_1",
     "name": "team",
     "model": {
@@ -131,6 +144,7 @@ export const fixtures = {
   } satisfies Contract.SpaceView,
   spaces: [
     {
+      "role": "owner",
       "id": "sp_1",
       "name": "team",
       "model": {
@@ -240,6 +254,7 @@ export const fixtures = {
     "active": 0,
     "recent": [
       {
+        "audience": "shared",
         "windowId": "win_5",
         "revision": 9,
         "queued": 0,
@@ -273,6 +288,7 @@ export const fixtures = {
     "mainQueued": 0
   } satisfies Contract.SpaceOverview,
   session: {
+    "audience": "shared",
     "windowId": "win_5",
     "revision": 9,
     "queued": 0,
@@ -293,6 +309,7 @@ export const fixtures = {
   sessions: {
     "items": [
       {
+        "audience": "shared",
         "windowId": "win_5",
         "revision": 9,
         "queued": 0,

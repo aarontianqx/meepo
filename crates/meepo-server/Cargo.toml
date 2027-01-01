@@ -16,6 +16,7 @@ name = "meepo-server"
 path = "src/main.rs"
 
 [dependencies]
+wasmtime = { version = "=51.0.2", default-features = false, features = ["runtime", "component-model", "cranelift", "async", "std", "anyhow"] }
 serde.workspace=true
 toml.workspace=true
 base64.workspace=true

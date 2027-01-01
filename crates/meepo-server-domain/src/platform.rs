@@ -9,19 +9,12 @@ use meepo_core::{DomainError, Question};
 use meepo_protocol::dispatch::Attachment;
 pub use meepo_protocol::limits::MEDIA_MAX_BYTES;
 
-/// Where a plain message is posted: under `anchor_message_id` (in its thread when `in_thread`),
+/// Where a message is posted: under `anchor_message_id` (in its thread when `in_thread`),
 /// or into the chat's main stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostTarget {
     pub chat_id: String,
     pub anchor_message_id: Option<String>,
-    pub in_thread: bool,
-}
-
-/// Where a question card is posted: as a reply under the window's anchor message.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CardTarget {
-    pub anchor_message_id: String,
     pub in_thread: bool,
 }
 
@@ -81,7 +74,7 @@ pub trait ChatPlatform: Send + Sync {
     /// Posts the card of an open question; a repeated `uuid` returns the first message.
     async fn post_question(
         &self,
-        target: &CardTarget,
+        target: &PostTarget,
         question: &Question,
         uuid: &str,
     ) -> Result<PostedCard, DomainError>;

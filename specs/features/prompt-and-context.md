@@ -48,6 +48,8 @@ Run `pnpm prompt:preview` to inspect the assembled system, message history and t
 
 ### Session Turn Envelopes
 
+Attribute a delegated human turn with a dynamic `[Requester <principal> · <role> · <source>]` line. The role is local to the Space and the source is chat or Console. Keep changing roles out of the static prefix. `meepo identity` reads the current requester and available display name under the live Run lease. System work has no inferred human sender. Neither text nor attribution grants authority.
+
 Separate the session address from the current message. A live Feishu message supplies the reply ID. A scheduled check or Ticket receipt has no live sender and uses the session anchor for extra thread posts. Follow the [outbound messaging rules](interactive-session.md#agent-outbound-messaging-im_send). Only a conditional check includes its reporting instruction and the `finish_silently` tool.
 
 [Private sharing](session-retrieval.md) bypasses regular prompt assembly. Confirmation offers require no model input. A confirmed or explicitly requested publication carries only the original direct request as task text, excluding folded quotes, attachments and pending history.

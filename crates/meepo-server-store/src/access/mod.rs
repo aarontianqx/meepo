@@ -1,4 +1,5 @@
 //! Serializable transitions bind authorization receipts to the grants pinned by a Run.
+mod link;
 mod mutations;
 mod resolve;
 use crate::db::{Connection as Db, OptionalExtension, params};
@@ -10,19 +11,52 @@ use meepo_server_domain::access::*;
 
 type Tx<T> = std::result::Result<T, StoreError>;
 
+/// Only authenticated channel intake or an admitted login may establish an alias.
+/// Directory-verified aliases can be provisioned ahead of the first interaction.
+async fn verified(db: &Db, issuer: &str, sender: &str) -> Tx<VerifiedIdentity> {
+    let lookup = async || -> Tx<Option<VerifiedIdentity>> {
+        Ok(db
+            .one(
+                "SELECT principal,generation FROM external_identities
+                     WHERE issuer=$1 AND subject=$2 AND NOT disabled",
+                params![issuer, sender],
+                |r| {
+                    Ok(VerifiedIdentity {
+                        principal: r.get(0)?,
+                        generation: r.get(1)?,
+                    })
+                },
+            )
+            .await
+            .optional()?)
+    };
+    if let Some(current) = lookup().await? {
+        return Ok(current);
+    }
+    // A disabled row still occupies the unique key. Never recreate it automatically.
+    db.execute(
+        "INSERT INTO external_identities(issuer,subject,principal,proof)
+                VALUES($1,$2,$3,CASE WHEN $1 LIKE 'console/%' THEN 'component' ELSE 'channel' END) ON CONFLICT(issuer,subject) DO NOTHING",
+        params![issuer, sender, new_id("human")],
+    )
+    .await?;
+    lookup().await?.ok_or_else(|| denied().into())
+}
+
 pub(crate) async fn origin(db: &Db, id: &str, person: &str) -> Tx<()> {
-    let (app, channel, sender): (String, String, String) = db
+    let (kind, app, channel, sender): (String, String, String, String) = db
         .one(
-            "SELECT c.app_id, c.id, p.sender FROM im_people p
+            "SELECT c.kind,c.app_id, c.id, p.sender FROM im_people p
          JOIN channels c ON c.id=p.channel_id WHERE p.id=$1",
             params![person],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .await?;
+    let identity = verified(db, &format!("im/{kind}/{app}"), &sender).await?;
     db.execute(
-        "INSERT INTO access_origins(subject_id,principal,channel_id,sender)
-         VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
-        params![id, principal(&app, &sender), channel, sender],
+        "INSERT INTO access_origins(subject_id,principal,channel_id,sender,identity_generation)
+         VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+        params![id, identity.principal, channel, sender, identity.generation],
     )
     .await?;
     Ok(())
@@ -37,7 +71,31 @@ fn policy(row: &crate::db::Row) -> crate::db::Result<Policy> {
     })
 }
 
+// Upstream verification can take seconds. Recheck the actor in the same snapshot
+// as the read or mutation, including after a provider round trip.
+async fn require_actor(db: &Db, a: &Actor) -> Tx<()> {
+    let valid=match &a.proof {
+        AccountProof::SpaceOwner(user) => {
+            a.owner==format!("space:{}",a.space) && db.one(
+                "SELECT EXISTS(SELECT FROM space_members WHERE space_id=$1 AND user_id=$2 AND role='owner')",
+                params![a.space,user],|r| r.get::<_,bool>(0)
+            ).await?
+        }
+        AccountProof::ExternalGeneration(generation) => db.one(
+            "SELECT EXISTS(SELECT FROM external_identities i JOIN channels c
+               ON i.issuer='im/'||c.kind||'/'||c.app_id
+               WHERE i.generation=$1 AND i.principal=$2 AND c.space_id=$3 AND NOT i.disabled AND NOT EXISTS(SELECT FROM space_suspensions WHERE space_id=$3 AND principal=$2))",
+            params![generation,a.owner,a.space],|r|r.get(0)
+        ).await?,
+    };
+    if !valid {
+        return Err(denied().into());
+    }
+    Ok(())
+}
+
 async fn dashboard(db: &Db, a: Actor, now: i64) -> Tx<Dashboard> {
+    require_actor(db, &a).await?;
     let args = params![a.space, a.owner];
     let space = db
         .one(
@@ -82,7 +140,7 @@ async fn dashboard(db: &Db, a: Actor, now: i64) -> Tx<Dashboard> {
              WHERE space_id=$1 AND (owner=$2 OR $3)
              ORDER BY id DESC LIMIT 60",
         )
-        .map(params![a.space, a.owner, a.admin], |r| {
+        .map(params![a.space, a.owner, a.shared()], |r| {
             Ok(Entry {
                 provider: r.get(0)?,
                 command: r.get(1)?,
@@ -236,9 +294,30 @@ impl Accounts for PgStore {
         })
         .await
     }
-    async fn current(&self, w: Window) -> Result<bool> {
-        self.read(move |db| Box::pin(async move { resolve::current(db, &w).await }))
+    async fn associate(&self, actor: Actor, login: VerifiedIdentity, unlink: bool) -> Result<()> {
+        self.write(move |db| Box::pin(link::apply(db, actor, login, unlink)))
             .await
+    }
+    async fn verified_identity(&self, w: Window) -> Result<VerifiedIdentity> {
+        self.write(move |db| {
+            Box::pin(async move {
+                let Some(issuer) = resolve::current(db, &w).await? else {
+                    return Err(denied().into());
+                };
+                if db
+                    .one(
+                        "SELECT sender_blocked($1,$2)",
+                        params![w.channel, w.sender],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .await?
+                {
+                    return Err(denied().into());
+                }
+                verified(db, &issuer, &w.sender).await
+            })
+        })
+        .await
     }
 }
 
@@ -263,7 +342,9 @@ async fn report_grants(db: &Db, w: String, report: AccessCheck) -> Tx<Vec<LiveGr
          JOIN enrollments e ON e.id=s.enrollment_id
          JOIN runs r ON r.id=$1 AND r.space_id=g.space_id
          LEFT JOIN access_origins o ON o.subject_id=r.id
-         WHERE g.id=$2 AND p.enabled AND g.connection_id IS NOT NULL
+         WHERE (o.subject_id IS NULL OR EXISTS (SELECT FROM external_identities i
+           WHERE i.generation=o.identity_generation AND i.principal=o.principal AND NOT i.disabled AND NOT EXISTS(SELECT FROM space_suspensions b WHERE b.space_id=r.space_id AND b.principal=o.principal)))
+         AND g.id=$2 AND p.enabled AND g.connection_id IS NOT NULL
          AND e.worker_id=$3 AND e.revoked_at IS NULL
          AND (g.owner=o.principal OR (g.owner='space:'||g.space_id AND p.allow_shared AND NOT EXISTS(
          SELECT 1 FROM access_grants other WHERE other.space_id=g.space_id
@@ -274,7 +355,10 @@ async fn report_grants(db: &Db, w: String, report: AccessCheck) -> Tx<Vec<LiveGr
          JOIN runs r ON r.id=$1 AND r.space_id=c.space_id AND r.worker_id=$2
          JOIN access_policy p ON p.space_id=c.space_id AND p.provider_key=$3 AND p.enabled
          JOIN enrollment_spaces es ON es.space_id=c.space_id
-         JOIN enrollments e ON e.id=es.enrollment_id AND e.revoked_at IS NULL AND e.worker_id=r.worker_id",
+         JOIN enrollments e ON e.id=es.enrollment_id AND e.revoked_at IS NULL AND e.worker_id=r.worker_id
+         WHERE NOT EXISTS(SELECT FROM access_origins o WHERE o.subject_id=r.id AND NOT EXISTS(
+             SELECT FROM external_identities i WHERE i.generation=o.identity_generation
+             AND i.principal=o.principal AND NOT i.disabled AND NOT EXISTS(SELECT FROM space_suspensions b WHERE b.space_id=r.space_id AND b.principal=o.principal)))",
     );
     for handle in report.grants {
         let Some((grant, run)) = handle.split_once('/') else {
@@ -316,4 +400,18 @@ async fn report_grants(db: &Db, w: String, report: AccessCheck) -> Tx<Vec<LiveGr
         }
     }
     Ok(live)
+}
+
+impl PgStore {
+    pub async fn console_identity(&self, issuer: &str, subject: &str) -> Result<VerifiedIdentity> {
+        let issuer = format!("console/{issuer}");
+        let subject = subject.to_owned();
+        self.write(move |db| Box::pin(async move { verified(db, &issuer, &subject).await }))
+            .await
+    }
+
+    pub async fn active_login(&self, principal: &str, generation: &str) -> Result<bool> {
+        let (p, g) = (principal.to_owned(), generation.to_owned());
+        self.read(move|db| Box::pin(async move{Ok(db.one("SELECT EXISTS(SELECT FROM external_identities WHERE principal=$1 AND generation=$2 AND NOT disabled)",params![p,g],|r|r.get(0)).await?)})).await
+    }
 }

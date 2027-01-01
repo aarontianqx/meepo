@@ -64,7 +64,11 @@ pub trait TicketStore: Send + Sync {
     async fn get_ticket(&self, ticket_id: &str) -> Result<Ticket, DomainError>;
 
     /// The tickets of the given spaces, newest first.
-    async fn list_tickets(&self, space_ids: &[String]) -> Result<Vec<Ticket>, DomainError>;
+    async fn list_tickets(
+        &self,
+        space_ids: &[String],
+        viewer: &str,
+    ) -> Result<Vec<Ticket>, DomainError>;
 
     /// The ticket's attempts in order, each with its events.
     async fn ticket_attempts(&self, ticket_id: &str) -> Result<Vec<TicketAttempt>, DomainError>;

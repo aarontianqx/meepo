@@ -9,7 +9,7 @@ use axum::routing::{delete, get, patch};
 use axum::{Extension, Json, Router};
 use meepo_server_domain::{
     Channel, ChannelInput, ChannelPatch, Identity, ModelInput, ModelOption, ProviderInput,
-    ProviderView,
+    ProviderKeyInput, ProviderView,
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,11 @@ type Shared = State<Arc<AppState>>;
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/providers", get(list_providers).put(save_provider))
+        .route("/api/spaces/{space}/providers", get(space_providers))
+        .route(
+            "/api/spaces/{space}/providers/{id}/key",
+            axum::routing::put(save_key).delete(remove_key),
+        )
         .route("/api/providers/{id}", delete(delete_provider))
         .route("/api/models", get(list_models).put(save_model))
         .route("/api/models/{id}", delete(delete_model))
@@ -41,6 +46,39 @@ async fn list_providers(
     Extension(who): Extension<Identity>,
 ) -> Result<Json<Vec<ProviderView>>, ApiError> {
     Ok(Json(state.console.list_providers(&who).await?))
+}
+
+async fn space_providers(
+    State(state): Shared,
+    Extension(who): Extension<Identity>,
+    Path(space): Path<String>,
+) -> Result<Json<Vec<ProviderView>>, ApiError> {
+    Ok(Json(state.console.space_providers(&who, &space).await?))
+}
+
+async fn save_key(
+    State(state): Shared,
+    Extension(who): Extension<Identity>,
+    Path((space, id)): Path<(String, String)>,
+    Body(input): Body<ProviderKeyInput>,
+) -> Result<Json<bool>, ApiError> {
+    state
+        .console
+        .set_provider_key(&who, &space, &id, Some(input))
+        .await?;
+    Ok(Json(true))
+}
+
+async fn remove_key(
+    State(state): Shared,
+    Extension(who): Extension<Identity>,
+    Path((space, id)): Path<(String, String)>,
+) -> Result<Json<bool>, ApiError> {
+    state
+        .console
+        .set_provider_key(&who, &space, &id, None)
+        .await?;
+    Ok(Json(true))
 }
 
 async fn save_provider(

@@ -28,6 +28,7 @@ export const keys = {
   modelOptions: 'model-options',
   models: 'models',
   providers: 'providers',
-  channels: 'channels',
+  spaceProviders: (id: string) => `space-providers:${id}`,
+
   globalInstructions: 'global-instructions',
 } as const;

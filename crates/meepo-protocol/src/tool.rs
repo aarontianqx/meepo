@@ -72,6 +72,7 @@ pub const LOCAL: [&str; 15] = [
     "process_stop",
     "fetch_url",
 ];
+pub const REQUESTER: &str = "meepo_requester";
 pub const RETRIEVAL: [&str; 3] = ["session_list", "session_search", "session_read"];
 pub const COOPERATION: [&str; 5] = [
     "spawn_agent",
@@ -81,7 +82,8 @@ pub const COOPERATION: [&str; 5] = [
     "close_agent",
 ];
 pub fn reserved(name: &str) -> bool {
-    RETRIEVAL.contains(&name)
+    name == REQUESTER
+        || RETRIEVAL.contains(&name)
         || COOPERATION.contains(&name)
         || LOCAL.contains(&name)
         || matches!(

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 #[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct NewSpace {
+    pub owner_id: Option<String>,
     pub name: String,
     pub description: Option<String>,
     pub instructions: Option<String>,

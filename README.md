@@ -47,30 +47,35 @@ MEEPO_CONSOLE_DIST=apps/meepo-console/dist cargo run --release -p meepo-server
 | `MEEPO_TICKET_TIMEOUT_SECONDS`       | Positive seconds per running ticket attempt, default `7200`.                                                                                                 |
 | `MEEPO_RECOVERY_SECONDS`             | Positive seconds to reserve a started task after lease expiry while its original worker reconnects, default `600`. Existing execution deadlines still apply. |
 | `MEEPO_LISTEN`                       | `host:port` to listen on (default `127.0.0.1:8080`); expose it only behind a trusted network or an authenticating reverse proxy                              |
+| `MEEPO_AUTHENTICATOR`                | Path to a pinned Console authentication component manifest. Mutually exclusive with admin-token and development-header login.                                |
 | `MEEPO_ADMIN_TOKEN`                  | Bearer token that identifies the platform admin                                                                                                              |
 | `MEEPO_ALLOW_INSECURE_HEADER_AUTH=1` | Trust `x-meepo-user-id` / `x-meepo-user-name` as the caller's identity (default user `dev-user`); trusted networks and local development only                |
 | `MEEPO_ADMIN_USER_IDS`               | Comma-separated user ids that are global admins (they manage global registries and worker maintenance without access to private Space content)               |
 | `MEEPO_CONSOLE_DIST`                 | Built console directory, served at `/`                                                                                                                       |
 | `MEEPO_FEISHU_BASE_URL`              | Another Feishu/Lark OpenAPI host (a Lark tenant, or a fake for tests)                                                                                        |
 
-Losing or changing `MEEPO_SECRET_KEY` makes the stored keys unreadable: affected runs fail with `credentials_unreadable`. Replace header authentication with verified edge SSO before exposing the server to untrusted networks.
+Losing or changing `MEEPO_SECRET_KEY` makes the stored keys unreadable: affected runs fail with `credentials_unreadable`. Use verified login before exposing the Console to untrusted networks.
+
+For federated login, prepare a TOML manifest with a stable deployment `issuer`, one `header`, the `component` filename relative to the manifest, its lowercase hex `sha256` and provider-specific `[settings]`. Only install components from a trusted build. Restrict direct access to the Server, replace incoming proof headers at the gateway and redact proofs from logs. See the [authentication contract](specs/architecture/control-plane-api.md#federated-login).
+
+Set `MEEPO_AUTHENTICATOR` and unset both alternate login options. Sign in and use the ID from `GET /api/me` to set `MEEPO_ADMIN_USER_IDS` on the next start. Use the preverified principal ID for an existing installation. Gateway roles do not grant Space access. Test a second account without membership before enabling general access.
 
 Everything else is configured through the console, or its REST API with `Authorization: Bearer <admin-token>`. Keys are sent once and are never returned or logged:
 
 ```bash
-# A provider holds the endpoint and the key; `kind` is openai, openai_resp, anthropic or gemini.
+# A provider describes the endpoint; `kind` is openai, openai_resp, anthropic or gemini.
 curl -X PUT $SERVER/api/providers -H "Authorization: Bearer $ADMIN" -H 'content-type: application/json' \
-  -d '{"id":"anthropic","name":"Anthropic","kind":"anthropic","baseUrl":"https://api.anthropic.com","apiKey":"..."}'
+  -d '{"id":"anthropic","name":"Anthropic","kind":"anthropic","baseUrl":"https://api.anthropic.com"}'
 # A model entry holds the capabilities; omitted ones are suggested from the model name.
 curl -X PUT $SERVER/api/models -H "Authorization: Bearer $ADMIN" -H 'content-type: application/json' \
   -d '{"id":"sonnet","providerId":"anthropic","model":"claude-sonnet-4-5","imageInput":true}'
 ```
 
-The first model registered is the default for spaces that choose none (`PUT /api/spaces/{id}/model` picks one, optionally with a `thinkingLevel`). A space without a model fails its runs with `no_model_configured`.
+The first model registered is the default for spaces that choose none (`PUT /api/spaces/{id}/model` picks one, optionally with a `thinkingLevel`). A space without a model or its own provider key fails its runs with `no_model_configured`.
 
 ### 2. Create a space and enroll a worker
 
-Open the console (`http://127.0.0.1:8080`), create a space (the creator becomes its `owner`), and issue an enrollment token from the space detail page. Token plaintext is displayed once.
+Open the console (`http://127.0.0.1:8080`), create a space as a platform administrator and select an owner. The owner defaults to the creator. As that owner, open **Settings → Agent**, check the provider endpoint and save a model API key for this space. Issue an enrollment token from **Workers**. Token plaintext is displayed once.
 
 ```bash
 MEEPO_SERVER_URL=ws://127.0.0.1:8080 MEEPO_WORKER_TOKEN=<issued-token> cargo run --release -p meepo-worker
@@ -80,7 +85,7 @@ The first enrolled worker to register for an unbound space becomes its default `
 
 ### 3. Connect Feishu
 
-As a global admin, register a Feishu channel in **Channels** with its `appId`, `appSecret`, and target `spaceId`; the server picks it up within 10 seconds. Bind trusted groups through **Settings → Chats** or the channel editor. Alternatively, after the Space owner links a verified Feishu sender to an owner or operator in **Settings → Members**, that person can mention the bot and send `/activate` in the target group. This enables all participants to use the assistant and its tools. An empty private-chat `allowedOpenIds` list admits any user able to message the bot. The server dials out to Feishu, so it needs no public URL.
+As a space owner, register a Feishu channel in **Settings → Chats** with its `appId` and `appSecret`; the server picks it up within 10 seconds. Bind trusted groups through **Settings → Chats** or the channel editor. Alternatively, after the Space owner links a verified Feishu sender to an owner or operator in **Settings → Members**, that person can mention the bot and send `/activate` in the target group. This enables all participants to use the assistant and its tools. An empty private-chat `allowedOpenIds` list admits any user able to message the bot. The server dials out to Feishu, so it needs no public URL.
 
 When using a reverse proxy, route both `/worker/media` and `/worker/media/send` to the server and allow request bodies up to 10 MiB. Build the server and workers together from the same checkout or the same source archive. Development builds compare their revision and protocol fingerprint during connection setup. A mismatch appears in **All workers** and in the worker log.
 
@@ -245,17 +250,17 @@ For production, keep the Server and Workers under separate operating system iden
 
 ## Console and HTTP APIs
 
-The console is organised around the current space: **Overview**, **Conversations**, **Tickets**, **Schedules**, **Memory**, **Workers**, and **Settings**, plus platform-level **All spaces** and **All workers**, and **Models** and **Channels** for global admins. Overview checks the model, Worker readiness and the first successful task. Chat is optional. See [`specs/features/console.md`](specs/features/console.md). The examples below use header authentication (`MEEPO_ALLOW_INSECURE_HEADER_AUTH=1`); in the console user menu, set **User** to a name listed in `MEEPO_ADMIN_USER_IDS` to act as an admin.
+The console is organised around the current space: **Overview**, **Conversations**, **Tickets**, **Schedules**, **Memory**, **Workers**, and **Settings**, plus platform-level **All spaces** and **All workers**, and **Models** and **Instructions** for global admins. Ordinary members use Conversations and read shared Memory. Owners configure Channels and provider keys in Settings. Overview checks the model, Worker readiness and the first successful task. Chat is optional. See [`specs/features/console.md`](specs/features/console.md). The examples below use header authentication (`MEEPO_ALLOW_INSECURE_HEADER_AUTH=1`); in the console user menu, set **User** to a name listed in `MEEPO_ADMIN_USER_IDS` to act as an admin.
 
 ```bash
 # Open a console/API main session
 curl -X POST http://127.0.0.1:8080/api/sessions \
-  -H 'content-type: application/json' -H 'x-meepo-user-id: aaron' \
+  -H 'content-type: application/json' -H 'x-meepo-user-id: test-user' \
   -d '{"spaceId":"<space-id>"}'
 
 # Enqueue a session turn
 curl -X POST http://127.0.0.1:8080/api/sessions/<session-id>/turns \
-  -H 'content-type: application/json' -H 'x-meepo-user-id: aaron' \
+  -H 'content-type: application/json' -H 'x-meepo-user-id: test-user' \
   -d '{"prompt":"Summarize open work"}'
 
 # Trigger an asynchronous ticket via space webhook

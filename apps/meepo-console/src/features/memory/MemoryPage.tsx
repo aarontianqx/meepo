@@ -134,13 +134,15 @@ export function MemoryPage({ item, query }: SectionProps): React.JSX.Element {
                 {entries.length} / {MEMORY_ENTRY_CAP} entries
               </span>
             ) : null}
-            <Button
-              variant='primary'
-              icon='plus'
-              onClick={() => navigate(spaceHref(space.id, 'memory', NEW_ENTRY))}
-            >
-              New entry
-            </Button>
+            {space.role !== 'member' && (
+              <Button
+                variant='primary'
+                icon='plus'
+                onClick={() => navigate(spaceHref(space.id, 'memory', NEW_ENTRY))}
+              >
+                New entry
+              </Button>
+            )}
           </>
         }
       />

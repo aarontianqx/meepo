@@ -181,11 +181,8 @@ impl ChannelStore for PgStore {
                 }
                 channel.app_id = app_id;
             }
-            if let Some(space_id) = patch.space_id {
-                load_space(tx, &space_id).await
-                    .map_err(|_| DomainError::Validation(format!("unknown space {space_id}")))?;
-                ensure_platform_free(tx, &space_id, channel.kind, &channel_id).await?;
-                channel.space_id = space_id;
+            if patch.space_id.as_ref().is_some_and(|id| *id != channel.space_id) {
+                return Err(DomainError::Validation("a channel belongs to one space".into()).into());
             }
             if let Some(open_ids) = patch.allowed_open_ids {
                 channel.allowed_open_ids = open_ids;

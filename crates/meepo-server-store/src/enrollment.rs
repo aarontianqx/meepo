@@ -59,7 +59,20 @@ pub(crate) async fn is_manager(
             "SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2 AND role IN ('owner','operator')",
             params![space_id, user_id],
             |_| Ok(()),
-        ).await
+        )
+        .await
+        .optional()?
+        .is_some())
+}
+
+async fn is_owner(conn: &Connection, space_id: &str, user_id: &str) -> Result<bool, StoreError> {
+    Ok(conn
+        .one(
+            "SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2 AND role='owner'",
+            params![space_id, user_id],
+            |_| Ok(()),
+        )
+        .await
         .optional()?
         .is_some())
 }
@@ -103,9 +116,9 @@ impl EnrollmentStore for PgStore {
             Box::pin(async move {
                 for space_id in &input.space_ids {
                     load_space(tx, space_id).await?;
-                    if !is_manager(tx, space_id, &input.issued_by).await? {
+                    if !is_owner(tx, space_id, &input.issued_by).await? {
                         return Err(DomainError::Unauthorized(format!(
-                            "management access required for space {space_id}"
+                            "ownership required for space {space_id}"
                         ))
                         .into());
                     }
@@ -171,7 +184,7 @@ impl EnrollmentStore for PgStore {
                 &format!(
                     "SELECT {ENROLLMENT_COLUMNS} FROM enrollments e WHERE issued_by_user_id = $1 \
                      AND NOT EXISTS (SELECT 1 FROM enrollment_spaces s WHERE s.enrollment_id = e.id \
-                       AND s.space_id NOT IN (SELECT space_id FROM space_members WHERE user_id = $1 AND role IN ('owner','operator'))) \
+                       AND s.space_id NOT IN (SELECT space_id FROM space_members WHERE user_id = $1 AND role='owner')) \
                      ORDER BY created_at, id"
                 ),
                 &user_id,
@@ -205,9 +218,9 @@ impl EnrollmentStore for PgStore {
                     .into());
                 }
                 load_space(tx, &space_id).await?;
-                if !is_manager(tx, &space_id, &user_id).await? {
+                if !is_owner(tx, &space_id, &user_id).await? {
                     return Err(DomainError::Unauthorized(format!(
-                        "management access required for space {space_id}"
+                        "ownership required for space {space_id}"
                     ))
                     .into());
                 }
@@ -246,11 +259,11 @@ impl EnrollmentStore for PgStore {
                 let record = load_enrollment(tx, &enrollment_id).await?;
                 let mut belongs = false;
                 for space_id in &record.space_ids {
-                    belongs |= is_manager(tx, space_id, &user_id).await?;
+                    belongs |= is_owner(tx, space_id, &user_id).await?;
                 }
                 if !belongs {
                     return Err(DomainError::Unauthorized(
-                        "management access required for a covered space".to_owned(),
+                        "ownership required for a covered space".to_owned(),
                     )
                     .into());
                 }

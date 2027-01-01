@@ -1,3 +1,4 @@
+import { useSpaceOwner } from '../../app/useSpaceOwner';
 import { QueryNotice } from '../../ui/QueryNotice';
 // Space workers: who runs the agent, which one hosts conversations, and how workers join.
 
@@ -27,6 +28,7 @@ import { WorkerRow } from './WorkerRow';
 
 export function SpaceWorkersPage(): React.JSX.Element {
   const space = useSpace();
+  const owner = useSpaceOwner();
   const confirm = useConfirm();
   const { run, pendingKey } = useAction();
   const workers = useQuery(keys.workers(space.id), () => api.listWorkers(space.id), {
@@ -34,6 +36,7 @@ export function SpaceWorkersPage(): React.JSX.Element {
   });
   const spaces = useQuery(keys.spaces, api.listSpaces);
   const enrollments = useQuery(keys.enrollments(space.id), () => api.listEnrollments(space.id), {
+    enabled: owner,
     interval: 10_000,
   });
   const [adding, setAdding] = useState(false);
@@ -82,9 +85,11 @@ export function SpaceWorkersPage(): React.JSX.Element {
         title='Workers'
         subtitle='Machines that run the agent for this space.'
         actions={
-          <Button variant='primary' icon='plus' onClick={() => setAdding(true)}>
-            Add worker
-          </Button>
+          owner && (
+            <Button variant='primary' icon='plus' onClick={() => setAdding(true)}>
+              Add worker
+            </Button>
+          )
         }
       />
       <Page>
@@ -98,9 +103,11 @@ export function SpaceWorkersPage(): React.JSX.Element {
             icon='server'
             title='No worker connected'
             action={
-              <Button variant='primary' icon='plus' onClick={() => setAdding(true)}>
-                Add your first worker
-              </Button>
+              owner && (
+                <Button variant='primary' icon='plus' onClick={() => setAdding(true)}>
+                  Add your first worker
+                </Button>
+              )
             }
           >
             The agent needs a machine to run on. Create a token, start a worker with it, and it
@@ -135,6 +142,7 @@ export function SpaceWorkersPage(): React.JSX.Element {
                       ) : undefined
                     }
                     actions={
+                      owner &&
                       worker.id !== space.boundWorkerId &&
                       worker.version === worker.serverVersion ? (
                         <Button
@@ -156,78 +164,80 @@ export function SpaceWorkersPage(): React.JSX.Element {
           </section>
         )}
 
-        <section>
-          <SectionTitle>Join tokens</SectionTitle>
-          <QueryNotice query={enrollments} label='Join tokens' />
-          {!enrollments.data && enrollments.error ? null : !enrollments.data ? (
-            <ListSkeleton rows={2} />
-          ) : enrollments.data.length === 0 ? (
-            <div className='card card-pad muted'>No tokens issued yet.</div>
-          ) : (
-            <div className='card table-wrap'>
-              <table className='table'>
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>State</th>
-                    <th>Created</th>
-                    <th>Last used</th>
-                    <th aria-label='Actions' />
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...enrollments.data]
-                    .sort((a, b) => b.createdAt - a.createdAt)
-                    .map((record) => {
-                      const state = tokenState(record);
-                      return (
-                        <tr key={record.id}>
-                          <td>
-                            <div>{record.label || <span className='faint'>Unnamed</span>}</div>
-                            <div className='faint' style={{ fontSize: 12 }}>
-                              by {record.issuedByUserId}
-                              {record.spaceIds.length > 1
-                                ? ` · ${record.spaceIds.length} spaces`
-                                : ''}
-                            </div>
-                          </td>
-                          <td>
-                            <Badge tone={state.tone} size='sm'>
-                              {state.label}
-                            </Badge>
-                          </td>
-                          <td title={absoluteTime(record.createdAt)}>
-                            <Time at={record.createdAt} />
-                          </td>
-                          <td>
-                            {record.lastUsedAt ? (
-                              <Time at={record.lastUsedAt} />
-                            ) : (
-                              <span className='faint'>Never</span>
-                            )}
-                          </td>
-                          <td className='num'>
-                            {!record.revokedAt ? (
-                              <Button
-                                size='sm'
-                                variant='ghost'
-                                loading={pendingKey === record.id}
-                                onClick={() => void revoke(record)}
-                              >
-                                Revoke
-                              </Button>
-                            ) : null}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
+        {owner && (
+          <section>
+            <SectionTitle>Join tokens</SectionTitle>
+            <QueryNotice query={enrollments} label='Join tokens' />
+            {!enrollments.data && enrollments.error ? null : !enrollments.data ? (
+              <ListSkeleton rows={2} />
+            ) : enrollments.data.length === 0 ? (
+              <div className='card card-pad muted'>No tokens issued yet.</div>
+            ) : (
+              <div className='card table-wrap'>
+                <table className='table'>
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>State</th>
+                      <th>Created</th>
+                      <th>Last used</th>
+                      <th aria-label='Actions' />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...enrollments.data]
+                      .sort((a, b) => b.createdAt - a.createdAt)
+                      .map((record) => {
+                        const state = tokenState(record);
+                        return (
+                          <tr key={record.id}>
+                            <td>
+                              <div>{record.label || <span className='faint'>Unnamed</span>}</div>
+                              <div className='faint' style={{ fontSize: 12 }}>
+                                by {record.issuedByUserId}
+                                {record.spaceIds.length > 1
+                                  ? ` · ${record.spaceIds.length} spaces`
+                                  : ''}
+                              </div>
+                            </td>
+                            <td>
+                              <Badge tone={state.tone} size='sm'>
+                                {state.label}
+                              </Badge>
+                            </td>
+                            <td title={absoluteTime(record.createdAt)}>
+                              <Time at={record.createdAt} />
+                            </td>
+                            <td>
+                              {record.lastUsedAt ? (
+                                <Time at={record.lastUsedAt} />
+                              ) : (
+                                <span className='faint'>Never</span>
+                              )}
+                            </td>
+                            <td className='num'>
+                              {!record.revokedAt ? (
+                                <Button
+                                  size='sm'
+                                  variant='ghost'
+                                  loading={pendingKey === record.id}
+                                  onClick={() => void revoke(record)}
+                                >
+                                  Revoke
+                                </Button>
+                              ) : null}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
       </Page>
-      {adding ? <AddWorkerModal onClose={() => setAdding(false)} /> : null}
+      {owner && adding ? <AddWorkerModal onClose={() => setAdding(false)} /> : null}
     </div>
   );
 }

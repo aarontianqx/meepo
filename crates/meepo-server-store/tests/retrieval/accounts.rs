@@ -21,17 +21,31 @@ impl Fixture {
             .unwrap();
     }
 
-    fn actor(&self, sender: &str) -> Actor {
+    async fn actor(&self, sender: &str) -> Actor {
+        let identity = self
+            .store
+            .verified_identity(Window {
+                channel: self.channel.clone(),
+                app: "app".into(),
+                space: self.space.clone(),
+                chat: "a".into(),
+                thread: true,
+                direct: false,
+                sender: sender.into(),
+                anchor: "message".into(),
+            })
+            .await
+            .unwrap();
         Actor {
-            owner: principal("app", sender),
+            owner: identity.principal,
             space: self.space.clone(),
-            admin: false,
+            proof: AccountProof::ExternalGeneration(identity.generation),
         }
     }
     async fn policy(&self) {
         self.store
             .change(
-                Actor::manager(self.space.clone()),
+                Actor::manager(self.space.clone(), "owner".into()),
                 "demo".into(),
                 Mutation::Configure(Policy {
                     enabled: true,
@@ -59,7 +73,7 @@ impl Fixture {
             expires: None,
         };
         self.store
-            .change(a.clone(), "demo".into(), Mutation::Save(account), 13)
+            .change(a.clone(), "demo".into(), Mutation::Save(account, None), 13)
             .await
             .unwrap();
         let d = self.store.dashboard(a.clone(), 14).await.unwrap();
@@ -102,8 +116,9 @@ fn request(id: &str) -> AccessRequest {
 async fn owner_pins_fences_and_no_fallback_after_revoke() {
     let f = Fixture::new().await;
     f.policy().await;
-    f.grant(Actor::manager(f.space.clone()), "shared").await;
-    let a = f.actor("alice");
+    f.grant(Actor::manager(f.space.clone(), "owner".into()), "shared")
+        .await;
+    let a = f.actor("alice").await;
     let c = f.grant(a.clone(), "first").await;
     let run = f.send("a", "thread", "alice", "first turn").await;
     assert!(matches!(f.resolve(&run).await,Decision::Allow(p) if p.account.id=="first"));
@@ -134,7 +149,7 @@ async fn owner_pins_fences_and_no_fallback_after_revoke() {
     ));
     assert!(
         db.change(
-            f.actor("bob"),
+            f.actor("bob").await,
             "demo".into(),
             Mutation::Grant(c, false),
             100
@@ -182,13 +197,16 @@ async fn only_an_explicit_block_resumes_once_for_the_same_person() {
     let due = db.advance(110).await.unwrap();
     assert_eq!(due.len(), 1);
     db.notified(due[0].run.clone()).await.unwrap();
-    f.grant(f.actor("bob"), "another").await;
+    f.grant(f.actor("bob").await, "another").await;
     assert!(db.advance(120).await.unwrap().is_empty());
     assert_eq!(
-        db.dashboard(f.actor("alice"), 130).await.unwrap().pending,
+        db.dashboard(f.actor("alice").await, 130)
+            .await
+            .unwrap()
+            .pending,
         ["demo"]
     );
-    f.grant(f.actor("alice"), "first").await;
+    f.grant(f.actor("alice").await, "first").await;
     for _ in 0..2 {
         assert!(db.advance(140).await.unwrap().is_empty())
     }
@@ -213,7 +231,8 @@ async fn switching_away_from_shared_stops_only_the_switching_senders_processes()
     let f = Fixture::new().await;
     f.enroll_worker().await;
     f.policy().await;
-    f.grant(Actor::manager(f.space.clone()), "shared").await;
+    f.grant(Actor::manager(f.space.clone(), "owner".into()), "shared")
+        .await;
     let mut report = AccessCheck {
         grants: vec![],
         adapters: Default::default(),
@@ -234,7 +253,7 @@ async fn switching_away_from_shared_stops_only_the_switching_senders_processes()
             .len(),
         2
     );
-    f.grant(f.actor("alice"), "personal").await;
+    f.grant(f.actor("alice").await, "personal").await;
     let live = f.store.check("w".into(), report.clone()).await.unwrap();
     assert_eq!(live.len(), 1);
     assert_eq!(live[0].handle, report.grants[1]);
@@ -281,7 +300,7 @@ async fn binding_probes_never_arm_waits_or_record_usage_and_require_the_lease() 
 async fn shared_identity_requires_the_space_switch_and_exec_is_separately_granted() {
     let f = Fixture::new().await;
     f.policy().await;
-    let admin = Actor::manager(f.space.clone());
+    let admin = Actor::manager(f.space.clone(), "owner".into());
     let id = f.grant(admin.clone(), "shared").await;
     let run = f.send("a", "thread", "alice", "one").await;
     let mut probe = request(&run);
@@ -438,11 +457,15 @@ async fn application_identity_tracks_channel_between_runs_only() {
 async fn channel_oauth_requires_the_matching_personal_grant_even_when_sharing_is_enabled() {
     let f = Fixture::new().await;
     f.policy().await;
-    f.grant_for_client(Actor::manager(f.space.clone()), "shared", Some("app"))
+    f.grant_for_client(
+        Actor::manager(f.space.clone(), "owner".into()),
+        "shared",
+        Some("app"),
+    )
+    .await;
+    f.grant_for_client(f.actor("alice").await, "old", Some("another"))
         .await;
-    f.grant_for_client(f.actor("alice"), "old", Some("another"))
-        .await;
-    f.grant_for_client(f.actor("bob"), "personal", Some("app"))
+    f.grant_for_client(f.actor("bob").await, "personal", Some("app"))
         .await;
     for sender in ["guest", "alice", "bob"] {
         let run = f.send("a", "thread", sender, "personal action").await;
@@ -469,7 +492,7 @@ async fn channel_oauth_requires_the_matching_personal_grant_even_when_sharing_is
 #[tokio::test]
 async fn unattended_account_and_exec_require_separate_grants() {
     let f = Fixture::new().await;
-    let a = Actor::manager(f.space.clone());
+    let a = Actor::manager(f.space.clone(), "owner".into());
     f.store
         .change(
             a.clone(),
@@ -528,7 +551,8 @@ async fn a_relay_keeps_the_personal_principal_without_falling_back_to_shared() {
     };
     let f = Fixture::new().await;
     f.policy().await;
-    f.grant(Actor::manager(f.space.clone()), "shared").await;
+    f.grant(Actor::manager(f.space.clone(), "owner".into()), "shared")
+        .await;
     let work = f.store.create_session(&f.space, "owner", 10).await.unwrap();
     let run = f
         .send("a", "main", "alice", "ask another conversation")
@@ -556,5 +580,272 @@ async fn a_relay_keeps_the_personal_principal_without_falling_back_to_shared() {
             .fetch_one(&f.db)
             .await
             .unwrap();
-    assert_eq!(original, f.actor("alice").owner);
+    assert_eq!(original, f.actor("alice").await.owner);
+}
+
+#[tokio::test]
+async fn matching_upstream_accounts_do_not_rotate_each_others_credentials() {
+    let f = Fixture::new().await;
+    f.policy().await;
+    let a = f.actor("alice").await;
+    let first = f.grant(a.clone(), "account").await;
+    let save = |who, account: &str, replacement| {
+        f.store.change(
+            who,
+            "demo".into(),
+            Mutation::Save(
+                Account {
+                    id: account.into(),
+                    label: "another".into(),
+                    fields: Default::default(),
+                    refresh: None,
+                    expires: None,
+                },
+                replacement,
+            ),
+            100,
+        )
+    };
+    save(a.clone(), "account", None).await.unwrap();
+    let d = f.store.dashboard(a.clone(), 101).await.unwrap();
+    assert_eq!(d.connections.len(), 2);
+    assert_eq!(d.bindings[0].connection.as_ref(), Some(&first));
+    let other = d
+        .connections
+        .iter()
+        .find(|c| c.id != first)
+        .unwrap()
+        .id
+        .clone();
+    assert!(
+        save(f.actor("bob").await, "account", Some(first.clone()))
+            .await
+            .is_err()
+    );
+    assert!(
+        save(a.clone(), "different", Some(first.clone()))
+            .await
+            .is_err()
+    );
+    let run = f.send("a", "thread", "alice", "test").await;
+    assert!(matches!(f.resolve(&run).await,Decision::Allow(p) if p.connection==first));
+    save(a.clone(), "account", Some(other)).await.unwrap();
+    assert!(matches!(f.resolve(&run).await,Decision::Allow(p) if p.connection==first));
+    save(a, "account", Some(first)).await.unwrap();
+    assert!(matches!(f.resolve(&run).await, Decision::Block(_)));
+}
+
+#[tokio::test]
+async fn verified_origin_rotation_fences_old_runs_including_after_reactivation() {
+    let f = Fixture::new().await;
+    f.policy().await;
+    let (alice, again) = tokio::join!(f.actor("alice"), f.actor("alice"));
+    assert_eq!(alice.owner, again.owner);
+    f.grant(alice.clone(), "personal").await;
+    let run = f.send("a", "thread", "alice", "work").await;
+    assert!(matches!(f.resolve(&run).await, Decision::Allow(_)));
+    for disabled in [true, false] {
+        sqlx::query("UPDATE external_identities SET disabled=$1 WHERE principal=$2")
+            .bind(disabled)
+            .bind(&alice.owner)
+            .execute(&f.db)
+            .await
+            .unwrap();
+        assert!(f.store.dashboard(alice.clone(), 100).await.is_err());
+        assert!(
+            f.store
+                .change(alice.clone(), "demo".into(), Mutation::Revoke, 100)
+                .await
+                .is_err()
+        );
+        assert!(
+            f.store
+                .authorize("w".into(), request(&run), vec![], None, 100)
+                .await
+                .is_err()
+        );
+    }
+    f.finish(&run).await;
+    let next = f.send("a", "thread", "alice", "work again").await;
+    assert!(matches!(f.resolve(&next).await, Decision::Allow(_)));
+}
+
+#[tokio::test]
+async fn dual_proof_preserves_grants_fences_old_sessions_and_blocks_replay() {
+    use meepo_server_domain::{MemberStore, MembershipAction, SessionStore, Turn};
+    let f = Fixture::new().await;
+    let (a, b) = tokio::join!(
+        f.store.console_identity("directory", "subject"),
+        f.store.console_identity("directory", "subject")
+    );
+    let login = a.unwrap();
+    assert!(login == b.unwrap());
+    assert!(login != f.store.console_identity("second", "subject").await.unwrap());
+    f.policy().await;
+    let old = f.actor("alice").await;
+    let grant = f.grant(old.clone(), "first").await;
+    f.store
+        .associate(old.clone(), login.clone(), false)
+        .await
+        .unwrap();
+    assert!(
+        f.store
+            .associate(old.clone(), login.clone(), false)
+            .await
+            .is_err()
+    );
+    assert!(f.store.dashboard(old, 100).await.is_err());
+    let linked = f.actor("alice").await;
+    assert_eq!(linked.owner, login.principal);
+    let dashboard = f.store.dashboard(linked.clone(), 100).await.unwrap();
+    assert_eq!(dashboard.connections[0].id, grant);
+    f.store
+        .change_membership(
+            &f.space,
+            "owner",
+            &login.principal,
+            MembershipAction::Member,
+            101,
+        )
+        .await
+        .unwrap();
+    let private = f
+        .store
+        .create_private(&f.space, &login.principal, 102)
+        .await
+        .unwrap();
+    let (_, run) = f
+        .store
+        .post_turn(
+            &private.id,
+            Turn::User {
+                generation: Some(login.generation.clone()),
+                author_id: login.principal.clone(),
+                author_name: "Test".into(),
+                text: "check".into(),
+            },
+            103,
+        )
+        .await
+        .unwrap();
+    f.start(&run.id).await;
+    let requester = f
+        .call(
+            &run.id,
+            meepo_protocol::tool::REQUESTER,
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(requester["principal"], login.principal);
+    assert_eq!(requester["source"], "console");
+    assert_eq!(requester["role"], "member");
+    assert!(matches!(f.resolve(&run.id).await,Decision::Allow(p) if p.account.id=="first"));
+    f.finish(&run.id).await;
+    assert!(
+        f.call(
+            &run.id,
+            meepo_protocol::tool::REQUESTER,
+            serde_json::json!({})
+        )
+        .await
+        .is_err()
+    );
+    f.store
+        .associate(linked, login.clone(), true)
+        .await
+        .unwrap();
+    assert!(
+        f.store
+            .active_login(&login.principal, &login.generation)
+            .await
+            .unwrap()
+    );
+    assert!(
+        meepo_server_domain::ImStore::sender_blocked(&f.store, &f.channel, "alice")
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn removing_membership_freezes_private_work_but_suspension_revokes_personal_grants() {
+    use meepo_server_domain::{
+        ImStore, MemberStore, MembershipAction, SessionFilter, SessionStore,
+    };
+    let f = Fixture::new().await;
+    f.policy().await;
+    let actor = f.actor("alice").await;
+    f.grant(actor.clone(), "personal").await;
+    let change = async |action| {
+        f.store
+            .change_membership(&f.space, "owner", &actor.owner, action, 100)
+            .await
+            .unwrap()
+    };
+    change(MembershipAction::Member).await;
+    let private = f
+        .store
+        .create_private(&f.space, &actor.owner, 3)
+        .await
+        .unwrap();
+    let second = f
+        .store
+        .create_private(&f.space, &actor.owner, 4)
+        .await
+        .unwrap();
+    assert_ne!(private.id, second.id);
+    let run = f.send("dm", "alice", "alice", "hello").await;
+    let page = async |viewer: String| {
+        f.store
+            .list_sessions(viewer, &f.space, SessionFilter::default())
+            .await
+            .unwrap()
+    };
+    assert_eq!(page(actor.owner.clone()).await.open, 3);
+    assert_eq!(page("owner".into()).await.open, 0);
+    assert!(
+        f.store
+            .session_changes("owner".into(), &f.space, 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        f.store
+            .overview("owner".into(), &f.space)
+            .await
+            .unwrap()
+            .recent
+            .is_empty()
+    );
+    change(MembershipAction::Remove).await;
+    assert_eq!(page(actor.owner.clone()).await.open, 0);
+    assert!(matches!(f.resolve(&run).await, Decision::Allow(_)));
+    change(MembershipAction::Member).await;
+    assert_eq!(page(actor.owner.clone()).await.open, 3);
+    let stopped = change(MembershipAction::Suspend).await;
+    assert_eq!(stopped.interrupted.len(), 1);
+    assert!(f.store.sender_blocked(&f.channel, "alice").await.unwrap());
+    assert!(f.store.dashboard(actor.clone(), 101).await.is_err());
+    assert!(
+        f.store
+            .authorize("w".into(), request(&run), vec![], None, 101)
+            .await
+            .is_err()
+    );
+    change(MembershipAction::Restore).await;
+    assert!(!f.store.sender_blocked(&f.channel, "alice").await.unwrap());
+    assert_eq!(page(actor.owner.clone()).await.open, 0);
+    assert_eq!(
+        f.store
+            .dashboard(actor.clone(), 102)
+            .await
+            .unwrap()
+            .connections
+            .len(),
+        1
+    );
+    let next = f.send("dm", "alice", "alice", "hello again").await;
+    assert!(!matches!(f.resolve(&next).await, Decision::Allow(_)));
 }

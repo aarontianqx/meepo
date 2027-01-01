@@ -1,6 +1,7 @@
 import type { SpaceView } from '../api/contract.generated';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
+import { useMe } from './context';
 import { api } from '../api/endpoints';
 import { keys } from '../api/keys';
 import { useQuery } from '../api/query';
@@ -21,6 +22,7 @@ export function SpaceSwitcher({
   section: SpaceSection;
   onNavigate: () => void;
 }): React.JSX.Element {
+  const me = useMe();
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState('');
@@ -112,10 +114,12 @@ export function SpaceSwitcher({
               <Icon name='layers' size={15} />
               All spaces
             </button>
-            <button type='button' className='menu-item' onClick={() => go('#/spaces?new=1')}>
-              <Icon name='plus' size={15} />
-              New space
-            </button>
+            {me.isAdmin && (
+              <button type='button' className='menu-item' onClick={() => go('#/spaces?new=1')}>
+                <Icon name='plus' size={15} />
+                New space
+              </button>
+            )}
           </div>
         </Popover>
       ) : null}

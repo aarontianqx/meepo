@@ -68,10 +68,14 @@ impl ScheduleService {
     }
 
     /// The space's schedules with the instant each fires next.
-    pub async fn list(&self, space_id: &str) -> Result<Vec<ScheduleItem>, DomainError> {
+    pub async fn list(
+        &self,
+        space_id: &str,
+        viewer: &str,
+    ) -> Result<Vec<ScheduleItem>, DomainError> {
         Ok(self
             .store
-            .list_schedules(space_id)
+            .list_schedules(space_id, viewer)
             .await?
             .into_iter()
             .map(item)

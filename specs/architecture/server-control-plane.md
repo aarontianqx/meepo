@@ -69,7 +69,7 @@ For [managed commands](worker-data-plane.md#managed-commands), validate the snap
 ### 1.7 Authentication, Authorization & Secret Protection
 
 - **Authenticator port**: Extracts `UserIdentity` from request headers/tokens into request context; business logic never reads identity from payloads.
-- **Role separation**: Space `owner` and `operator` roles govern space resources (`owner` exclusively controls space deletion, member removal, identity links, retrieval grants and ownership transfer). Global `admin` (bootstrapped via `MEEPO_ADMIN_USER_IDS`) manages only the global `Models` and `Channels` registries and the global instructions.
+- **Role separation**: Space `owner` and `operator` roles govern space resources (`owner` exclusively controls space deletion, member removal, identity links, retrieval grants and ownership transfer). Global `admin` (bootstrapped via `MEEPO_ADMIN_USER_IDS`) manages only Space creation, global models and instructions, and machine maintenance.
 - **Cryptographic storage boundaries**:
   - [Tool account](../features/tool-identity.md) credential bundles, channel `appSecret`s and model `apiKey`s are encrypted at rest with AES-256-GCM using `MEEPO_SECRET_KEY` (32 bytes as 64 hex characters; the server refuses to start without it). A key that cannot decrypt a stored credential fails the affected runs with `credentials_unreadable` and leaves every other space dispatching.
   - Worker enrollment tokens and space webhook tokens are stored exclusively as SHA-256 hashes; plaintext values are returned once at issuance.

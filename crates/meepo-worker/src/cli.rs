@@ -45,7 +45,14 @@ pub fn client(args: Vec<String>) -> Result<(), String> {
         return adapters::invoke("meepo", &args[1..]);
     }
     if args.is_empty() || args.iter().any(|s| s == "--help" || s == "-h") {
-        println!("{}\nManaged accounts: meepo auth --help", query::HELP);
+        println!(
+            "{}\nmeepo identity    Current requester and Space role\nManaged accounts: meepo auth --help",
+            query::HELP
+        );
+        return Ok(());
+    }
+    if args.len() == 1 && args[0] == "identity" {
+        println!("{}", exchange(&args)?);
         return Ok(());
     }
     if args[0] != "history" {
@@ -259,6 +266,15 @@ pub(crate) struct Context {
 }
 impl Context {
     async fn query(&self, words: &[String]) -> Reply {
+        if words == ["identity"] {
+            if !self.channel.wait().await {
+                return Err("Execution expired".into());
+            }
+            return self
+                .channel
+                .cli_read(meepo_protocol::tool::REQUESTER, serde_json::json!({}))
+                .await;
+        }
         let request = query::parse(words)?;
         if !self.channel.wait().await {
             return Err("Execution expired".into());
@@ -268,7 +284,7 @@ impl Context {
                 if self.conversation_root.is_none() || self.child {
                     return Err("No conversation grant. Use --here for this execution.".into());
                 }
-                return self.channel.recorded_history(name, args).await;
+                return self.channel.cli_read(name, args).await;
             }
             Request::Local(query) => query,
         };

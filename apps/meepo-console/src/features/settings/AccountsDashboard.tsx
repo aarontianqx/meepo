@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { Change, Dashboard, Provider } from '../../api/contract.generated';
 import { Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
-import { Checkbox, Input, Field } from '../../ui/Form';
+import { Checkbox, Input, Field, Select } from '../../ui/Form';
 import { Callout, Time } from '../../ui/Misc';
 import { useConfirm } from '../../ui/Modal';
 
@@ -151,6 +151,7 @@ function AccountCard({
     automationOnly: true,
     allowExec: false,
   };
+  const [replace, setReplace] = useState('');
   const [token, setToken] = useState('');
   const [exec, setExec] = useState(b?.exec ?? false);
   const confirm = useConfirm();
@@ -195,6 +196,7 @@ function AccountCard({
             aria-expanded={expanded}
             onClick={() => {
               setToken('');
+              setReplace('');
               setExec(b?.exec ?? false);
               setExpanded(!expanded);
             }}
@@ -276,13 +278,45 @@ function AccountCard({
                   }}
                 />
               ))}
+          {canGrant && accounts.length > 0 && !(admin && p.oauth) && (
+            <Field
+              label='Save credentials to'
+              hint={
+                replace
+                  ? 'Replacing updates all spaces using this connection.'
+                  : 'A new connection needs a separate grant. Existing access stays unchanged.'
+              }
+            >
+              <Select
+                value={replace}
+                disabled={busy}
+                onChange={(e) => {
+                  setReplace(e.target.value);
+                  setToken('');
+                }}
+              >
+                <option value=''>New connection</option>
+                {accounts.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label} · {c.id.slice(-8)}
+                    {current?.id === c.id ? ' (this space)' : ''}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
           {canGrant &&
             (p.oauth ? (
               admin ? (
                 <p>OAuth connections are personal.</p>
               ) : (
-                <Button disabled={busy} onClick={() => void change({ action: 'oauth', provider })}>
-                  {accounts.length ? 'Reconnect or add another account' : 'Continue with ' + p.name}
+                <Button
+                  disabled={busy}
+                  onClick={() =>
+                    void change({ action: 'oauth', provider, replace: replace || undefined })
+                  }
+                >
+                  {replace ? 'Reconnect selected account' : 'Continue with ' + p.name}
                 </Button>
               )
             ) : (
@@ -291,10 +325,16 @@ function AccountCard({
                 onSubmit={(e) => {
                   e.preventDefault();
                   setToken('');
-                  void change({ action: 'connect', provider, token });
+                  void change({
+                    action: 'connect',
+                    provider,
+                    token,
+                    replace: replace || undefined,
+                  });
+                  setReplace('');
                 }}
               >
-                <Field label={accounts.length ? 'New or replacement access token' : 'Access token'}>
+                <Field label='Access token'>
                   <Input
                     type='password'
                     autoComplete='off'
@@ -305,11 +345,8 @@ function AccountCard({
                 </Field>
                 <div className='row'>
                   <Button type='submit' disabled={busy || !token}>
-                    Verify and save
+                    {replace ? 'Verify and replace' : 'Verify and save'}
                   </Button>
-                  <span className='muted'>
-                    Saving replaces credentials for the same account across spaces.
-                  </span>
                 </div>
               </form>
             ))}
@@ -323,6 +360,7 @@ function AccountCard({
           {accounts.map((c) => (
             <div className='row-wrap' key={c.id}>
               <strong>{c.label}</strong>
+              {accounts.length > 1 && <span className='muted mono'>{c.id.slice(-8)}</span>}
               {c.id === b?.connection && (
                 <>
                   <span>

@@ -611,6 +611,26 @@ impl WorkerStore for PgStore {
         clock: std::sync::Arc<dyn meepo_core::Clock>,
     ) -> Result<Value, DomainError> {
         let worker = worker.to_owned();
+        if params.name == meepo_protocol::tool::REQUESTER {
+            return self
+                .read(move |db| {
+                    Box::pin(async move {
+                        let run = load_run(db, &params.run_id).await?;
+                        check_owner(&run, &worker, params.dispatch_epoch, clock.now_ms())?;
+                        if run.status != RunStatus::Running
+                            || crate::retrieval::isolated(db, &run.id).await?
+                        {
+                            return Err(
+                                DomainError::Unauthorized("Requester unavailable".into()).into()
+                            );
+                        }
+                        inputs::requester(db, &run).await?.ok_or_else(|| {
+                            DomainError::Unauthorized("Identity changed".into()).into()
+                        })
+                    })
+                })
+                .await;
+        }
         let (who, call, timer) = (worker.clone(), params.clone(), clock.clone());
         let page = self
             .read(move |db| {

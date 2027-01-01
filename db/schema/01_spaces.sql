@@ -3,7 +3,6 @@ CREATE TABLE providers (
     name TEXT NOT NULL UNIQUE,
     kind TEXT NOT NULL,
     base_url TEXT NOT NULL,
-    api_key BYTEA NOT NULL,
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL
 );
@@ -39,6 +38,13 @@ CREATE TABLE spaces (
     bound_worker_id TEXT,
     updated_at BIGINT NOT NULL DEFAULT 0,
     first_success BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+CREATE TABLE space_provider_keys (
+    space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+    provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+    api_key BYTEA NOT NULL,
+    PRIMARY KEY (space_id, provider_id)
 );
 
 CREATE TABLE space_members (

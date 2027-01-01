@@ -87,7 +87,7 @@ export function Sidebar({
   onSwitchUser: () => void;
 }): React.JSX.Element {
   const me = useMe();
-  const badges = useSpaceBadges(space?.id);
+  const badges = useSpaceBadges(space?.role === 'member' ? undefined : space?.id);
   const section = route.page === 'space' ? route.section : 'overview';
 
   return (
@@ -111,7 +111,10 @@ export function Sidebar({
 
         {space ? (
           <nav className='nav' aria-label='Space'>
-            {SPACE_NAV.map((item) => {
+            {SPACE_NAV.filter(
+              (item) =>
+                space.role !== 'member' || ['conversations', 'memory'].includes(item.section)
+            ).map((item) => {
               let badge: ReactNode;
               if (item.section === 'tickets') {
                 if (badges.review > 0)
@@ -159,13 +162,15 @@ export function Sidebar({
             current={route.page === 'spaces'}
             onNavigate={onNavigate}
           />
-          <NavLink
-            href='#/workers'
-            icon='cpu'
-            label='All workers'
-            current={route.page === 'workers'}
-            onNavigate={onNavigate}
-          />
+          {me.isAdmin && (
+            <NavLink
+              href='#/workers'
+              icon='cpu'
+              label='All workers'
+              current={route.page === 'workers'}
+              onNavigate={onNavigate}
+            />
+          )}
           {me.isAdmin ? (
             <>
               <NavLink
@@ -173,13 +178,6 @@ export function Sidebar({
                 icon='sparkles'
                 label='Models'
                 current={route.page === 'models'}
-                onNavigate={onNavigate}
-              />
-              <NavLink
-                href='#/channels'
-                icon='plug'
-                label='Channels'
-                current={route.page === 'channels'}
                 onNavigate={onNavigate}
               />
               <NavLink

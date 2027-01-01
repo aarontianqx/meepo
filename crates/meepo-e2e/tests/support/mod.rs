@@ -193,7 +193,13 @@ impl Stack {
             .put(
                 "/api/providers",
                 json!({"id": provider_id, "name": provider_id, "kind": "openai",
-                    "baseUrl": model_url, "apiKey": "k"}),
+                    "baseUrl": model_url}),
+            )
+            .await;
+        self.console
+            .put(
+                &format!("/api/spaces/{space_id}/providers/{provider_id}/key"),
+                json!({"kind":"openai","baseUrl":model_url,"apiKey":"k"}),
             )
             .await;
         let model_id = format!("model-{space_id}");

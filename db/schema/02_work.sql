@@ -1,6 +1,9 @@
 CREATE SEQUENCE session_revision;
 
 CREATE TABLE windows (
+    private_owner TEXT,
+    automation BOOLEAN NOT NULL DEFAULT FALSE,
+    CHECK (private_owner IS NULL OR (channel_id IS NULL AND NOT automation)),
     id TEXT PRIMARY KEY DEFAULT ('win_' || replace(gen_random_uuid()::text,'-','')),
     space_id TEXT NOT NULL REFERENCES spaces(id),
     channel_id TEXT,
@@ -130,6 +133,7 @@ CREATE TABLE runs (
     deadline_at BIGINT,
     input_batch TEXT,
     delivery TEXT,
+    final_only BOOLEAN NOT NULL DEFAULT FALSE,
     delivery_error TEXT,
     recover_until BIGINT,
     lease_span_ms BIGINT NOT NULL DEFAULT 45000,

@@ -20,6 +20,30 @@ use crate::rows::{
 use crate::session::close_session_tx;
 use crate::store::PgStore;
 
+pub(crate) async fn turn_target(
+    db: &Connection,
+    run: &str,
+) -> Result<meepo_server_domain::PostTarget, StoreError> {
+    // A thread needs its root even for autonomous turns. A main chat only quotes
+    // the original external input of this run, never the opener of the session.
+    let (chat_id, in_thread, anchor): (String, bool, Option<String>) = db.one(
+        "SELECT s.chat_id, s.kind='thread', CASE WHEN s.kind='thread' THEN s.anchor_message_id
+           ELSE (SELECT e.payload->>'externalMessageId' FROM session_events e
+                WHERE e.session_id=s.id AND e.run_id=r.id AND e.type='user_message'
+                AND NOT e.history_only ORDER BY e.seq LIMIT 1) END
+         FROM runs r JOIN sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.channel_id IS NOT NULL",
+        params![run], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))
+    ).await?;
+    if in_thread && anchor.is_none() {
+        return Err(DomainError::Conflict("Missing thread root".into()).into());
+    }
+    Ok(meepo_server_domain::PostTarget {
+        chat_id,
+        in_thread,
+        anchor_message_id: anchor.filter(|id| in_thread || meepo_core::platform_message_id(id)),
+    })
+}
+
 // A share and its quoted parent have independent previews. The full catalog
 // stays in the same transaction as the turn, outside the dispatch frame.
 fn attachment_preview(
@@ -57,6 +81,21 @@ fn attachment_preview(
 
 #[async_trait]
 impl ImStore for PgStore {
+    async fn sender_blocked(&self, channel: &str, sender: &str) -> Result<bool, DomainError> {
+        let (channel, sender) = (channel.to_owned(), sender.to_owned());
+        self.read(move |db| {
+            Box::pin(async move {
+                Ok(db
+                    .one(
+                        "SELECT sender_blocked($1,$2)",
+                        params![channel, sender],
+                        |r| r.get(0),
+                    )
+                    .await?)
+            })
+        })
+        .await
+    }
     async fn group_route(
         &self,
         channel: &str,
@@ -106,7 +145,10 @@ impl ImStore for PgStore {
                         "SELECT EXISTS(SELECT 1 FROM im_people p JOIN space_members m
                   ON m.space_id=$1 AND m.user_id=p.member
                   WHERE p.channel_id=$2 AND p.sender=$3 AND p.link IS NOT NULL
-                    AND m.role IN ('owner','operator'))",
+                    AND m.role IN ('owner','operator')
+                    UNION ALL SELECT 1 FROM channels c JOIN external_identities i ON i.issuer='im/'||c.kind||'/'||c.app_id
+                    JOIN space_members m ON m.space_id=c.space_id AND m.user_id=i.principal
+                    WHERE c.space_id=$1 AND c.id=$2 AND i.subject=$3 AND NOT i.disabled AND m.role IN ('owner','operator'))",
                         params![space, channel, sender],
                         |row| row.get(0),
                     )
@@ -402,7 +444,14 @@ impl ImStore for PgStore {
         let (channel_id, session_id) = (channel_id.to_owned(), session_id.to_owned());
         self.write(move |tx| {
             Box::pin(async move {
-                if !inbox::admissible(tx, &channel_id, &message.message_id, now).await?
+                if tx
+                    .one(
+                        "SELECT sender_blocked($1,$2)",
+                        params![channel_id, message.author_id],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .await?
+                    || !inbox::admissible(tx, &channel_id, &message.message_id, now).await?
                     || !record_processed(tx, &channel_id, &message.message_id, now).await?
                 {
                     return Ok(None);
@@ -673,10 +722,12 @@ impl ImStore for PgStore {
         let channel_id = channel_id.to_owned();
         self.read(move |conn| Box::pin(async move {
             let statement = conn.statement(&format!(
-                "SELECT {RUN_COLUMNS},manual_compact,card_model,manual_compact OR EXISTS(SELECT 1 FROM session_events e
+                "SELECT {RUN_COLUMNS},manual_compact,card_model,
+                   final_only,
+                   manual_compact OR EXISTS(SELECT 1 FROM session_events e
                    WHERE e.run_id=runs.id AND e.type='user_message') AS user_initiated, EXISTS(SELECT FROM session_mail WHERE recipient_run=runs.id) AS mail
                  FROM runs WHERE session_id IN (SELECT id FROM sessions WHERE channel_id = $1) \
-                   AND delivery='pending' AND (status NOT IN ('queued','dispatched','running') OR NOT EXISTS (SELECT 1 FROM schedule_fires f WHERE f.work_id=runs.id AND f.conditional = TRUE UNION ALL SELECT 1 FROM process_receipts WHERE wake_id=runs.id)) \
+                   AND delivery='pending' AND (status NOT IN ('queued','dispatched','running') OR (NOT final_only AND NOT EXISTS (SELECT 1 FROM schedule_fires f WHERE f.work_id=runs.id AND f.conditional = TRUE UNION ALL SELECT 1 FROM process_receipts WHERE wake_id=runs.id ))) \
                  ORDER BY manual_compact DESC,ordinal"
             ));
             let runs = statement
@@ -684,16 +735,18 @@ impl ImStore for PgStore {
                     Ok((
                         run_from_row(row)?,
                         row.get("mail")?,
+                        row.get("final_only")?,
                         row.get("user_initiated")?,
                         row.get("manual_compact")?,
                         row.get("card_model")?,
                     ))
                 }).await?
-                .collect::<crate::db::Result<Vec<(Run, bool,bool, bool, Option<String>)>>>()?;
+                .collect::<crate::db::Result<Vec<(Run,bool,bool,bool,bool,Option<String>)>>>()?;
             let mut live = Vec::with_capacity(runs.len());
-            for (run,mail, user_initiated, manual_compact, card_model) in runs {
+            for (run,mail,final_only, user_initiated, manual_compact, card_model) in runs {
                 let session_id = run.session_id.clone().unwrap_or_default();
                 live.push(LiveRun {
+                    final_only,
                     manual_compact,
                     card_model,
                     mail,user_initiated:user_initiated||mail,
@@ -705,6 +758,29 @@ impl ImStore for PgStore {
             Ok(live)
         }))
         .await
+    }
+
+    async fn allows_question(&self, run: &str) -> Result<bool, DomainError> {
+        let run = run.to_owned();
+        self.read(move |db| {
+            Box::pin(async move {
+                Ok(db
+                    .one(
+                        "SELECT delivery='pending' AND NOT final_only FROM runs WHERE id=$1",
+                        params![run],
+                        |r| r.get::<_, Option<bool>>(0),
+                    )
+                    .await?
+                    .unwrap_or(false))
+            })
+        })
+        .await
+    }
+
+    async fn run_target(&self, run: &str) -> Result<meepo_server_domain::PostTarget, DomainError> {
+        let run = run.to_owned();
+        self.read(move |db| Box::pin(async move { turn_target(db, &run).await }))
+            .await
     }
 
     async fn run_events_after(

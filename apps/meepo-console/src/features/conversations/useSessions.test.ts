@@ -12,6 +12,7 @@ function item(id: string, revision: number): SessionItem {
     id,
     revision,
     kind: 'main',
+    audience: 'shared',
     status: 'idle',
     windowId: `win_${id}`,
     chatId: '',

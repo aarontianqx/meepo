@@ -34,7 +34,33 @@ CREATE TABLE extension_calls (
 );
 CREATE INDEX extension_calls_alias ON extension_calls(alias,started_at);
 
+-- Verified aliases only. Neither a display name nor a Space membership is proof.
+CREATE TABLE external_identities (
+    issuer TEXT NOT NULL CHECK (issuer <> ''),
+    subject TEXT NOT NULL CHECK (subject <> ''),
+    principal TEXT NOT NULL CHECK (principal <> '' AND principal NOT LIKE 'space:%'),
+    proof TEXT NOT NULL CHECK (proof <> ''),
+    verified_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    generation TEXT NOT NULL UNIQUE DEFAULT gen_random_uuid()::text,
+    disabled BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (issuer, subject)
+);
+CREATE INDEX external_principal ON external_identities(principal);
+
+CREATE FUNCTION rotate_identity_generation() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF (NEW.issuer, NEW.subject, NEW.principal, NEW.disabled)
+       IS DISTINCT FROM (OLD.issuer, OLD.subject, OLD.principal, OLD.disabled) THEN
+        NEW.generation := gen_random_uuid()::text;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER rotate_identity BEFORE UPDATE ON external_identities
+    FOR EACH ROW EXECUTE FUNCTION rotate_identity_generation();
+
 CREATE TABLE access_origins (
+    identity_generation TEXT NOT NULL,
     subject_id TEXT PRIMARY KEY,
     principal TEXT NOT NULL,
     channel_id TEXT,
@@ -59,9 +85,9 @@ CREATE TABLE access_connections (
     account TEXT NOT NULL,
     label TEXT NOT NULL,
     sealed BYTEA NOT NULL,
-    revision BIGINT NOT NULL,
-    UNIQUE(owner,provider_key,account)
+    revision BIGINT NOT NULL
 );
+CREATE INDEX access_connections_owner ON access_connections(owner,provider_key);
 
 CREATE TABLE access_grants (
     id TEXT PRIMARY KEY,

@@ -6,15 +6,16 @@ use crate::{
 use meepo_protocol::tool::Operation;
 use meepo_server_domain::Turn;
 
-pub(super) async fn current(db: &Db, w: &Window) -> Tx<bool> {
+pub(super) async fn current(db: &Db, w: &Window) -> Tx<Option<String>> {
     let channel = crate::channel::load_channel(db, &w.channel).await?;
-    Ok(channel.space_id == w.space
+    let admitted = channel.space_id == w.space
         && channel.app_id == w.app
         && if w.direct {
             channel.allowed_open_ids.is_empty() || channel.allowed_open_ids.contains(&w.sender)
         } else {
             channel.bound_chat_ids.contains(&w.chat)
-        })
+        };
+    Ok(admitted.then(|| format!("im/{}/{}", channel.kind.as_str(), w.app)))
 }
 
 pub(super) async fn authorize(
@@ -36,7 +37,9 @@ pub(super) async fn authorize(
              WHERE n.session_id=r.session_id AND n.ordinal>r.ordinal) FROM runs r
              LEFT JOIN access_origins o ON o.subject_id=r.id
              LEFT JOIN search_authority a ON a.subject_id=r.id
-             WHERE r.id=$1 AND r.worker_id=$2 AND r.dispatch_epoch=$3 AND r.status='running' AND
+             WHERE (o.subject_id IS NULL OR EXISTS(SELECT FROM external_identities i
+               WHERE i.generation=o.identity_generation AND i.principal=o.principal AND NOT i.disabled AND NOT EXISTS(SELECT FROM space_suspensions b WHERE b.space_id=r.space_id AND b.principal=o.principal)))
+             AND r.id=$1 AND r.worker_id=$2 AND r.dispatch_epoch=$3 AND r.status='running' AND
              r.lease_expires_at>$4 AND (r.deadline_at IS NULL OR r.deadline_at>$5)",
             params![r.run_id, worker, r.dispatch_epoch, now, now],
             |row| {
@@ -305,6 +308,8 @@ pub(super) async fn advance(db: &Db, now: i64) -> Tx<Vec<Pending>> {
          JOIN runs r ON a.run_id=r.id
          JOIN access_origins o ON o.subject_id=r.id
          JOIN channels c ON o.channel_id=c.id
+         JOIN external_identities i ON i.generation=o.identity_generation AND i.principal=o.principal
+           AND i.issuer='im/'||c.kind||'/'||c.app_id AND i.subject=o.sender AND NOT i.disabled
          WHERE r.status='completed' AND a.armed ORDER BY r.completed_at",
     );
     let mut rows = stmt.rows(&[]).await?;
@@ -314,7 +319,7 @@ pub(super) async fn advance(db: &Db, now: i64) -> Tx<Vec<Pending>> {
         let provider: String = r.get(1)?;
         let sid: String = r.get(2)?;
         let s = load_session(db, &sid).await?;
-        let Some(anchor) = s.anchor_message_id.clone() else {
+        let Some(anchor) = crate::im::turn_target(db, &run).await?.anchor_message_id else {
             continue;
         };
         let sender: String = r.get(4)?;
@@ -328,7 +333,7 @@ pub(super) async fn advance(db: &Db, now: i64) -> Tx<Vec<Pending>> {
             thread: s.kind == meepo_core::SessionKind::Thread,
             anchor,
         };
-        if w.actor().owner != r.get::<_, String>(7)? || !current(db, &w).await? {
+        if current(db, &w).await?.is_none() {
             continue;
         }
         if r.get::<_, bool>(9)? {

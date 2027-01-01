@@ -14,11 +14,13 @@ export type Change =
   | {
       action: 'connect';
       provider: string;
+      replace?: string | null;
       token: string;
     }
   | {
       action: 'oauth';
       provider: string;
+      replace?: string | null;
     }
   | {
       action: 'grant';
@@ -422,6 +424,7 @@ export interface ImPerson {
   id: string;
   member: string | null;
   name: string;
+  principal: string | null;
   sender: string;
 }
 export interface Instructions {
@@ -490,6 +493,7 @@ export interface MaintenanceChange {
  */
 export interface Me {
   displayName: string;
+  federated: boolean;
   isAdmin: boolean;
   userId: string;
 }
@@ -608,6 +612,7 @@ export interface NewSpace {
   description?: string | null;
   instructions?: string | null;
   name: string;
+  ownerId?: string | null;
   requiredTags?: string[] | null;
   timezone?: string | null;
 }
@@ -695,14 +700,18 @@ export interface TurnRef {
  * An upsert of a provider.
  */
 export interface ProviderInput {
-  /**
-   * Required on create; blank or absent on update keeps the stored key.
-   */
-  apiKey?: string | null;
   baseUrl: string;
   id: string;
   kind: ModelKind;
   name: string;
+}
+/**
+ * Bind the secret to the exact endpoint the owner reviewed.
+ */
+export interface ProviderKeyInput {
+  apiKey: string;
+  baseUrl: string;
+  kind: ModelKind;
 }
 /**
  * A provider as the console sees it: the key is never part of it.
@@ -710,9 +719,9 @@ export interface ProviderInput {
 export interface ProviderView {
   baseUrl: string;
   /**
-   * Always true: a provider cannot exist without a key.
+   * Only included in the owning space's settings.
    */
-  hasApiKey: boolean;
+  hasApiKey?: boolean | null;
   id: string;
   kind: ModelKind;
   modelCount: number;
@@ -730,6 +739,7 @@ export interface RemoveMemberResponse {
 }
 export interface RetrievalSettings {
   people: ImPerson[];
+  suspended: string[];
   webhookEnabled: boolean | null;
 }
 export interface RevokeResponse {
@@ -811,8 +821,7 @@ export interface ScheduleItem {
  */
 export interface Session {
   /**
-   * The message replies attach to: the thread's root message, or the message that opened the
-   * window. Absent for console sessions.
+   * Stable window reference. Only a thread uses its root as a delivery target.
    */
   anchorMessageId?: string | null;
   /**
@@ -844,10 +853,10 @@ export interface Session {
  */
 export interface SessionItem {
   /**
-   * The message replies attach to: the thread's root message, or the message that opened the
-   * window. Absent for console sessions.
+   * Stable window reference. Only a thread uses its root as a delivery target.
    */
   anchorMessageId?: string | null;
+  audience: string;
   author?: string | null;
   /**
    * Set when the first run is dispatched; every later run goes to the same worker.
@@ -984,6 +993,7 @@ export interface SpaceView {
    * Capability tags a worker must carry to take this space's work.
    */
   requiredTags: string[];
+  role: SpaceRole | null;
   /**
    * IANA timezone new sessions show times in; each session copies it at creation.
    */

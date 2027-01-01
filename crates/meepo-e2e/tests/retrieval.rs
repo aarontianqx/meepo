@@ -14,7 +14,7 @@ use support::{
 use tokio::sync::Notify;
 
 #[tokio::test]
-async fn a_bound_identity_can_query_groups_without_console_access() {
+async fn a_member_can_search_and_read_conversations_but_cannot_manage_the_space() {
     let c = chat(&["oc_one", "oc_two"]).await;
     let models = ScriptedModels::new(vec![
         reply(vec![text("Final date Friday")]),
@@ -56,12 +56,14 @@ async fn a_bound_identity_can_query_groups_without_console_access() {
         .stack
         .console
         .as_user(result["people"][0]["member"].as_str().unwrap());
-    assert_eq!(reader.get("/api/spaces").await, json!([]));
-    for route in [
-        path.clone(),
-        format!("/api/spaces/{}", c.space.id),
-        format!("/api/sessions/{}", c.space.session_id),
-    ] {
+    assert_eq!(reader.get("/api/spaces").await[0]["id"], c.space.id);
+    assert_eq!(
+        reader
+            .get(&format!("/api/sessions/{}", c.space.session_id))
+            .await["spaceId"],
+        c.space.id
+    );
+    for route in [path, format!("/api/spaces/{}/overview", c.space.id)] {
         assert_eq!(
             reader
                 .attempt(reqwest::Method::GET, &route, Value::Null)

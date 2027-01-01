@@ -298,7 +298,9 @@ impl WorkerApi {
                 result: host.invoke(worker_id, &params).await?,
             });
         }
-        if meepo_protocol::tool::RETRIEVAL.contains(&params.name.as_str()) {
+        if params.name == meepo_protocol::tool::REQUESTER
+            || meepo_protocol::tool::RETRIEVAL.contains(&params.name.as_str())
+        {
             return Ok(ToolCallResult {
                 result: self
                     .store

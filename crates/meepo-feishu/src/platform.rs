@@ -6,9 +6,7 @@ use async_trait::async_trait;
 use meepo_core::{DomainError, Question};
 use meepo_protocol::dispatch::Attachment;
 use meepo_server_domain::access::LoginOutcome;
-use meepo_server_domain::{
-    CardTarget, ChatPlatform, MEDIA_MAX_BYTES, Media, PostTarget, PostedCard,
-};
+use meepo_server_domain::{ChatPlatform, MEDIA_MAX_BYTES, Media, PostTarget, PostedCard};
 use sha2::{Digest, Sha256};
 
 use crate::api::{ApiError, FeishuApi, ReplyOptions};
@@ -55,7 +53,11 @@ impl ChatPlatform for FeishuPlatform {
                      "behaviors":[{"type":"open_url","default_url":url}]}
                 ])
             }
-            Notice::Confirm { id, code } => {
+            Notice::Confirm {
+                id,
+                code,
+                association,
+            } => {
                 let button = |approve: bool, label: &str| {
                     json!({
                         "tag":"button","type":if approve{"primary"}else{"default"},
@@ -65,12 +67,17 @@ impl ChatPlatform for FeishuPlatform {
                         }}]
                     })
                 };
+                let action = match association {
+                    None => "个人中心登录",
+                    Some(false) => "合并本人与工作台身份及工具授权",
+                    Some(true) => "停用此聊天身份，保留工作台登录",
+                };
                 let text = format!(
-                    "**个人中心登录确认 · {code}**\n仅当你本人打开的网页显示相同验证码时确认。5 分钟内有效。"
+                    "**{action}确认 · {code}**\n仅当你本人打开的网页显示相同验证码时确认。5 分钟内有效。"
                 );
                 json!([
                     {"tag":"markdown","content":text},
-                    button(true,"确认登录"),button(false,"拒绝")
+                    button(true,if association.is_some(){"确认身份变更"}else{"确认登录"}),button(false,"拒绝")
                 ])
             }
         };
@@ -147,7 +154,7 @@ impl ChatPlatform for FeishuPlatform {
     }
     async fn post_question(
         &self,
-        target: &CardTarget,
+        target: &PostTarget,
         question: &Question,
         uuid: &str,
     ) -> Result<PostedCard, DomainError> {
@@ -156,13 +163,9 @@ impl ChatPlatform for FeishuPlatform {
             .create_card(&open_card(question))
             .await
             .map_err(unavailable)?;
-        let options = ReplyOptions {
-            in_thread: target.in_thread,
-            uuid: Some(uuid.to_owned()),
-        };
         let sent = self
             .api
-            .reply_card(&target.anchor_message_id, &card_id, &options)
+            .post_card(target, &card_id, uuid)
             .await
             .map_err(unavailable)?;
         // A repeated post (same uuid) returns the first message, which shows the first card.
@@ -218,7 +221,7 @@ fn unavailable(error: ApiError) -> DomainError {
 fn login_receipt(outcome: LoginOutcome) -> String {
     let text = match outcome {
         LoginOutcome::Opened => "已使用此入口。请在原浏览器继续，重新登录可发送 /auth。",
-        LoginOutcome::Approved => "已确认登录，请返回原浏览器。",
+        LoginOutcome::Approved => "已确认，请返回原浏览器查看结果。",
         LoginOutcome::Rejected => "已拒绝登录。",
         LoginOutcome::Expired => "登录请求已过期。请发送 /auth 重新登录。",
     };
