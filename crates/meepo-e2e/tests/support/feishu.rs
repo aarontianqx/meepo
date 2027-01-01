@@ -48,34 +48,56 @@ pub struct CardLog {
 }
 
 impl CardLog {
-    /// The markdown of the latest content.
-    pub fn text(&self) -> String {
-        let json = self
+    fn latest(&self) -> Value {
+        let data = self
             .updates
             .last()
-            .map(|update| update["card"]["data"].clone())
-            .unwrap_or_else(|| self.created["data"].clone());
-        let card: Value = serde_json::from_str(json.as_str().unwrap_or("{}")).unwrap_or_default();
-        card["body"]["elements"]
-            .as_array()
-            .map(|elements| {
-                elements
-                    .iter()
-                    .filter_map(|element| element["content"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default()
+            .map(|update| &update["card"]["data"])
+            .unwrap_or(&self.created["data"]);
+        serde_json::from_str(data.as_str().expect("card data")).expect("card JSON")
     }
 
-    /// Whether the latest content still has the stop button.
+    /// Visible answer and status text, excluding actions and collapsed details.
+    pub fn text(&self) -> String {
+        let card = self.latest();
+        fn collect<'a>(items: &'a Value, text: &mut Vec<&'a str>) {
+            for item in items.as_array().into_iter().flatten() {
+                match item["tag"].as_str() {
+                    Some("column_set") => collect(&item["columns"], text),
+                    Some("column") => collect(&item["elements"], text),
+                    Some("div") => text.extend(item["text"]["content"].as_str()),
+                    Some("markdown") => text.extend(item["content"].as_str()),
+                    _ => {}
+                }
+            }
+        }
+        let mut text = Vec::new();
+        collect(&card["body"]["elements"], &mut text);
+        text.join("\n")
+    }
+
+    /// Callbacks of the requested kind in the current layout, including nested controls.
+    pub fn callbacks(&self, action: &str) -> Vec<Value> {
+        fn walk(node: &Value, out: &mut Vec<Value>) {
+            match node {
+                Value::Object(map) => {
+                    if let Some(behaviors) = map.get("behaviors").and_then(Value::as_array) {
+                        out.extend(behaviors.iter().filter_map(|b| b.get("value").cloned()));
+                    }
+                    map.values().for_each(|child| walk(child, out));
+                }
+                Value::Array(items) => items.iter().for_each(|child| walk(child, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.latest(), &mut out);
+        out.retain(|v| v["action"] == action);
+        out
+    }
+
     pub fn has_stop_button(&self) -> bool {
-        let json = self
-            .updates
-            .last()
-            .map(|update| update["card"]["data"].clone())
-            .unwrap_or_else(|| self.created["data"].clone());
-        json.as_str().is_some_and(|text| text.contains("abort_run"))
+        !self.callbacks("abort_run").is_empty()
     }
 }
 
@@ -199,18 +221,21 @@ impl FakeFeishu {
         *self.0.socket.lock().unwrap() = None;
     }
 
-    /// A press of the stop button.
-    pub async fn press_stop(&self, run_id: &str, operator: &str) {
-        self.press_stop_in(run_id, operator, "oc_dm").await;
+    pub fn stop_button(&self, run_id: &str) -> Value {
+        self.cards()
+            .values()
+            .flat_map(|c| c.callbacks("abort_run"))
+            .find(|value| value["runId"] == run_id)
+            .expect("Stop for the active run")
     }
 
-    pub async fn press_stop_in(&self, run_id: &str, operator: &str, chat: &str) {
+    pub async fn press_stop_in(&self, value: &Value, operator: &str, chat: &str) {
         self.push(
             "card.action.trigger",
             json!({
                 "operator": { "open_id": operator },
                 "context": {"open_chat_id": chat},
-                "action": { "value": { "action": "abort_run", "runId": run_id } },
+                "action": { "value": value },
             }),
         )
         .await;
@@ -287,27 +312,6 @@ impl FakeFeishu {
             json!({ "operator": { "open_id": operator }, "action": action }),
         )
         .await
-    }
-
-    /// The callback values of every button on a card, in card order.
-    pub fn callback_values(card: &CardLog) -> Vec<Value> {
-        fn walk(node: &Value, out: &mut Vec<Value>) {
-            match node {
-                Value::Object(map) => {
-                    if let Some(behaviors) = map.get("behaviors").and_then(Value::as_array) {
-                        out.extend(behaviors.iter().filter_map(|b| b.get("value").cloned()));
-                    }
-                    map.values().for_each(|child| walk(child, out));
-                }
-                Value::Array(items) => items.iter().for_each(|child| walk(child, out)),
-                _ => {}
-            }
-        }
-        let data: Value =
-            serde_json::from_str(card.created["data"].as_str().unwrap_or("{}")).unwrap_or_default();
-        let mut out = Vec::new();
-        walk(&data, &mut out);
-        out
     }
 
     /// The text messages the app sent into chats (not replies), as `(chat id, text)`.

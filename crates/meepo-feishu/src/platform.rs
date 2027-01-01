@@ -10,6 +10,7 @@ use meepo_server_domain::{ChatPlatform, MEDIA_MAX_BYTES, Media, PostTarget, Post
 use sha2::{Digest, Sha256};
 
 use crate::api::{ApiError, FeishuApi, ReplyOptions};
+use crate::components::{Button, actions};
 use crate::question_card::{open_card, settled_card};
 
 /// One connected channel's calls out.
@@ -36,52 +37,7 @@ impl ChatPlatform for FeishuPlatform {
         n: meepo_server_domain::access::Notice,
         outcome: tokio::sync::oneshot::Receiver<LoginOutcome>,
     ) -> Result<(), DomainError> {
-        use meepo_server_domain::access::Notice;
-        use serde_json::json;
-        let elements = match n {
-            Notice::Invite { url, provider } => {
-                let text = match provider {
-                    Some(p) => format!(
-                        "任务等待 {p} 授权。30 分钟内完成后自动接续，无需再次回复。入口 10 分钟内有效，过期可发送 /auth。"
-                    ),
-                    None => "管理个人账号与空间授权。入口 10 分钟内有效。".into(),
-                };
-                json!([
-                    {"tag":"markdown","content":text},
-                    {"tag":"button","type":"primary",
-                     "text":{"tag":"plain_text","content":"前往个人中心"},
-                     "behaviors":[{"type":"open_url","default_url":url}]}
-                ])
-            }
-            Notice::Confirm {
-                id,
-                code,
-                association,
-            } => {
-                let button = |approve: bool, label: &str| {
-                    json!({
-                        "tag":"button","type":if approve{"primary"}else{"default"},
-                        "text":{"tag":"plain_text","content":label},
-                        "behaviors":[{"type":"callback","value":{
-                            "action":"personal_login","challenge":id,"approve":approve
-                        }}]
-                    })
-                };
-                let action = match association {
-                    None => "个人中心登录",
-                    Some(false) => "合并本人与工作台身份及工具授权",
-                    Some(true) => "停用此聊天身份，保留工作台登录",
-                };
-                let text = format!(
-                    "**{action}确认 · {code}**\n仅当你本人打开的网页显示相同验证码时确认。5 分钟内有效。"
-                );
-                json!([
-                    {"tag":"markdown","content":text},
-                    button(true,if association.is_some(){"确认身份变更"}else{"确认登录"}),button(false,"拒绝")
-                ])
-            }
-        };
-        let card = json!({"schema":"2.0","body":{"elements":elements}}).to_string();
+        let card = login_card(n);
         let id = self.api.create_card(&card).await.map_err(unavailable)?;
         let sent = self
             .api
@@ -216,6 +172,77 @@ impl ChatPlatform for FeishuPlatform {
 
 fn unavailable(error: ApiError) -> DomainError {
     DomainError::Unavailable(error.to_string())
+}
+
+fn login_card(n: meepo_server_domain::access::Notice) -> String {
+    use meepo_server_domain::access::Notice;
+    use serde_json::json;
+    let elements = match n {
+        Notice::Invite { url, provider } => {
+            let text = match provider {
+                Some(p) => format!(
+                    "任务等待 {p} 授权。30 分钟内完成后自动接续，无需再次回复。入口 10 分钟内有效，过期可发送 /auth。"
+                ),
+                None => "管理个人账号与空间授权。入口 10 分钟内有效。".into(),
+            };
+            json!([
+                {"tag":"markdown","content":text},
+                Button::Primary.render("前往个人中心", json!({"type":"open_url","default_url":url}))
+            ])
+        }
+        Notice::Confirm {
+            id,
+            code,
+            association,
+        } => {
+            let button = |approve: bool, label: &str| {
+                let style = if approve {
+                    Button::Primary
+                } else {
+                    Button::Default
+                };
+                style.callback(
+                    label,
+                    json!({
+                        "action":"personal_login","challenge":id,"approve":approve
+                    }),
+                )
+            };
+            let action = match association {
+                None => "个人中心登录",
+                Some(false) => "合并本人与工作台身份及工具授权",
+                Some(true) => "停用此聊天身份，保留工作台登录",
+            };
+            let text = format!(
+                "**{action}确认 · {code}**\n仅当你本人打开的网页显示相同验证码时确认。5 分钟内有效。"
+            );
+            json!([
+                {"tag":"markdown","content":text},
+                actions([button(true,if association.is_some(){"确认身份变更"}else{"确认登录"}),button(false,"拒绝")])
+            ])
+        }
+    };
+    json!({"schema":"2.0","body":{"elements":elements}}).to_string()
+}
+
+#[test]
+fn login_actions_wrap_and_keep_the_challenge() {
+    let data = login_card(meepo_server_domain::access::Notice::Confirm {
+        id: "challenge".into(),
+        code: "example".into(),
+        association: Some(true),
+    });
+    let card: serde_json::Value = serde_json::from_str(&data).unwrap();
+    let row = &card["body"]["elements"][1];
+    assert_eq!(row["flex_mode"], "flow");
+    for (index, approve) in [true, false].into_iter().enumerate() {
+        let button = &row["columns"][index]["elements"][0];
+        assert_eq!(button["size"], "small");
+        assert_eq!(
+            button["behaviors"][0]["value"],
+            serde_json::json!({"action":"personal_login","challenge":"challenge","approve":approve})
+        );
+    }
 }
 
 fn login_receipt(outcome: LoginOutcome) -> String {

@@ -192,17 +192,10 @@ async fn confirmation_is_author_only_and_group_journal_never_sees_private_eviden
 
 fn share_button(feishu: &FakeFeishu) -> Option<(String, Value)> {
     feishu.cards().into_iter().find_map(|(id, card)| {
-        let data = card
-            .updates
-            .last()
-            .map(|u| &u["card"]["data"])
-            .unwrap_or(&card.created["data"]);
-        let body: Value = serde_json::from_str(data.as_str()?).ok()?;
-        body["body"]["elements"]
-            .as_array()?
-            .iter()
-            .find(|e| e["value"]["action"] == "share_private")
-            .map(|e| (id, e["value"].clone()))
+        card.callbacks("share_private")
+            .into_iter()
+            .next()
+            .map(|value| (id, value))
     })
 }
 

@@ -175,7 +175,7 @@ mod ask_user_question {
     async fn question_card(feishu: &FakeFeishu) -> (String, Vec<Value>) {
         let find = || {
             feishu.cards().into_iter().find_map(|(id, card)| {
-                let values = FakeFeishu::callback_values(&card);
+                let values = card.callbacks("answer_question");
                 (!values.is_empty()).then_some((id, values))
             })
         };
@@ -393,7 +393,7 @@ mod ask_user_question {
             chat.feishu
                 .cards()
                 .values()
-                .all(|card| FakeFeishu::callback_values(card).is_empty())
+                .all(|card| card.callbacks("answer_question").is_empty())
         );
         worker.stop().await;
     }

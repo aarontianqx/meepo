@@ -1,6 +1,7 @@
 //! The card of an agent's question: how it renders open and settled, and how a button or form
 //! callback reads back into a selection.
 
+use crate::components::{Button, actions};
 use meepo_core::{Question, QuestionStatus};
 use meepo_server_domain::{MAX_OTHER_CHARS, Selection};
 use serde_json::{Value, json};
@@ -33,17 +34,23 @@ pub fn open_card(question: &Question) -> String {
     if question.multi_select || question.allow_other {
         elements.push(form(question));
     } else {
-        for (index, option) in question.options.iter().enumerate() {
-            elements.push(json!({
-                "tag": "button",
-                "text": { "tag": "plain_text", "content": option.label },
-                "type": "default",
-                "behaviors": [callback(json!({
-                    "action": ANSWER_ACTION,
-                    "questionId": question.id,
-                    "option": index,
-                }))],
-            }));
+        let choices = question.options.iter().enumerate().map(|(index, option)| {
+            Button::Default.callback(
+                &option.label,
+                json!({
+                    "action": ANSWER_ACTION, "questionId": question.id, "option": index,
+                }),
+            )
+        });
+        // Keep longer alternatives on their own lines at the full available width.
+        if question
+            .options
+            .iter()
+            .all(|o| o.label.chars().count() <= 8)
+        {
+            elements.push(actions(choices));
+        } else {
+            elements.extend(choices);
         }
     }
     card(elements)
@@ -75,22 +82,16 @@ fn form(question: &Question) -> Value {
             "max_length": MAX_OTHER_CHARS,
         }));
     }
-    elements.push(json!({
-        "tag": "button",
-        "name": "submit",
-        "text": { "tag": "plain_text", "content": "提交" },
-        "type": "primary",
-        "form_action_type": "submit",
-        "behaviors": [callback(json!({
-            "action": ANSWER_ACTION,
-            "questionId": question.id,
-        }))],
-    }));
+    let mut submit = Button::Primary.callback(
+        "提交",
+        json!({
+            "action": ANSWER_ACTION, "questionId": question.id,
+        }),
+    );
+    submit["name"] = json!("submit");
+    submit["form_action_type"] = json!("submit");
+    elements.push(submit);
     json!({ "tag": "form", "name": "answer_form", "elements": elements })
-}
-
-fn callback(value: Value) -> Value {
-    json!({ "type": "callback", "value": value })
 }
 
 /// The card of a question that ended: the question and how it ended, without controls.
@@ -209,10 +210,30 @@ mod tests {
     #[test]
     fn a_plain_question_shows_one_callback_button_per_option() {
         let elements = elements(&open_card(&question(false, false)));
-        let buttons: Vec<&Value> = elements.iter().filter(|e| e["tag"] == "button").collect();
+        let row = elements.last().expect("choices");
+        assert_eq!(row["flex_mode"], "flow");
+        let buttons: Vec<_> = row["columns"]
+            .as_array()
+            .expect("columns")
+            .iter()
+            .map(|c| &c["elements"][0])
+            .collect();
+        assert!(buttons.iter().all(|b| b["size"] == "small"));
         assert_eq!(buttons.len(), 2);
         assert_eq!(buttons[1]["behaviors"][0]["value"]["option"], 1);
         assert_eq!(buttons[1]["behaviors"][0]["value"]["questionId"], "q_1");
+    }
+
+    #[test]
+    fn long_options_get_separate_rows() {
+        let mut q = question(false, false);
+        q.options[1].label = "Keep the existing configuration".into();
+        let items = elements(&open_card(&q));
+        assert_eq!(items.iter().filter(|e| e["tag"] == "button").count(), 2);
+        assert_eq!(
+            items.last().expect("choice")["text"]["content"],
+            q.options[1].label
+        );
     }
 
     #[test]

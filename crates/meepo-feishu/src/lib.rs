@@ -5,6 +5,7 @@ pub mod api;
 
 pub mod card;
 mod card_content;
+mod components;
 pub mod content;
 mod forward;
 mod gateway;

@@ -567,6 +567,7 @@ mod stop_button {
                     .any(|card| card.has_stop_button() && card.text().contains("正在处理"))
         })
         .await;
+        let stop = feishu.stop_button(&first);
         let follow = |id, time| Say {
             thread_id: Some("omt_om_start"),
             sender: "ou_other",
@@ -579,10 +580,10 @@ mod stop_button {
         })
         .await;
         feishu
-            .press_stop_in(&first, "ou_other", "oc_elsewhere")
+            .press_stop_in(&stop, "ou_other", "oc_elsewhere")
             .await;
         assert_eq!(stack.console.status(&first).await, "running");
-        feishu.press_stop_in(&first, "ou_other", "oc_group").await;
+        feishu.press_stop_in(&stop, "ou_other", "oc_group").await;
         eventually("both cancelled", || async {
             stack
                 .console
@@ -605,7 +606,7 @@ mod stop_button {
             models.seen.lock().unwrap().len() == 2
         })
         .await;
-        feishu.press_stop_in(&first, "ou_other", "oc_group").await;
+        feishu.press_stop_in(&stop, "ou_other", "oc_group").await;
         gate.notify_one();
         eventually("fresh card settles", || async {
             feishu
@@ -663,11 +664,12 @@ mod stop_button {
                     .any(|card| card.has_stop_button() && card.text().contains("正在处理"))
         })
         .await;
-        feishu.press_stop(&run_id, "ou_stranger").await;
+        let stop = feishu.stop_button(&run_id);
+        feishu.press_stop_in(&stop, "ou_stranger", "oc_dm").await;
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         assert_eq!(stack.console.status(&run_id).await, "running");
 
-        feishu.press_stop(&run_id, "ou_user").await;
+        feishu.press_stop_in(&stop, "ou_user", "oc_dm").await;
         stack.console.wait_for_status(&run_id, "failed").await;
         eventually("the card to say it stopped", || async {
             feishu.cards().values().any(|card| {

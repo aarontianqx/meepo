@@ -1,6 +1,8 @@
 //! The streaming card of one run: what it has shown so far, how run events change it, and how it
 //! renders as CardKit JSON.
 
+use crate::components::{Button, caption, status_row};
+
 mod details;
 mod progress;
 pub use details::display_model;
@@ -460,7 +462,7 @@ pub fn processing_card() -> String {
         "schema": "2.0",
         "config": { "streaming_mode": true, "update_multi": true },
         "body": { "elements": [
-            { "tag": "markdown", "element_id": "md", "content": PROCESSING_TEXT }
+            caption(PROCESSING_TEXT)
         ]},
     })
     .to_string()
@@ -583,19 +585,25 @@ fn inside_fence(text: &str, position: usize) -> bool {
 pub fn render(state: &CardState, page: &Page, phase: Phase) -> String {
     let streaming = phase == Phase::Streaming;
     let mut elements: Vec<Value> = Vec::new();
-    if streaming && let Some(progress) = &state.progress {
-        elements.push(json!({"tag":"markdown","content":progress}));
-    }
     if streaming {
+        if !state.details.waiting {
+            elements.push(status_row(
+                state.progress.as_deref().unwrap_or(PROCESSING_TEXT),
+                &state.run_id,
+            ));
+        } else if let Some(progress) = &state.progress {
+            elements.push(caption(progress));
+        }
+        let mut activity = Vec::new();
         if let Some(plan) = &state.details.plan {
-            elements.push(json!({"tag":"markdown","content":plan}));
+            activity.push(plan.clone());
         }
         if let Some(panel) = state.tasks.panel() {
-            elements.push(json!({"tag":"markdown","content":panel}));
+            activity.push(panel);
         }
-        let lines = progress::tool_lines(&state.tools);
-        if !lines.is_empty() {
-            elements.push(json!({"tag":"markdown","content":lines.join("\n")}));
+        activity.extend(progress::tool_lines(&state.tools));
+        if !activity.is_empty() {
+            elements.push(caption(&activity.join("\n")));
         }
     }
     if !page.content.is_empty() {
@@ -607,26 +615,18 @@ pub fn render(state: &CardState, page: &Page, phase: Phase) -> String {
         elements.push(json!({ "tag": "markdown", "element_id": "md", "content": content }));
     }
     if page.continues {
-        elements.push(json!({ "tag": "markdown", "content": "↓ 内容较长，后续见下一张卡片" }));
+        elements.push(caption("↓ 内容较长，后续见下一张卡片"));
     }
     if state.offer_share && !page.continues && phase == Phase::Completed {
-        elements.push(json!({
-            "tag": "button", "name": "share_private", "type": "primary",
-            "text": {"tag": "plain_text", "content": "包含我的私聊并在此回答"},
-            "value": {"action": "share_private", "runId": state.run_id}
-        }));
+        let mut share = Button::Primary.callback(
+            "包含我的私聊并在此回答",
+            json!({"action":"share_private", "runId":state.run_id}),
+        );
+        share["name"] = json!("share_private");
+        elements.push(share);
     }
     if !streaming && !page.continues && !state.offer_share && !state.details.minimal {
         elements.push(details::panel(state, phase));
-    }
-    if streaming && !state.details.waiting {
-        elements.push(json!({
-            "tag": "button",
-            "name": "abort_run",
-            "text": { "tag": "lark_md", "content": "停止" },
-            "type": "danger",
-            "value": { "action": "abort_run", "runId": state.run_id },
-        }));
     }
     json!({
         "schema": "2.0",
@@ -635,7 +635,7 @@ pub fn render(state: &CardState, page: &Page, phase: Phase) -> String {
             "streaming_config": { "print_strategy": "fast" },
             "update_multi": true,
         },
-        "body": { "elements": elements },
+        "body": { "vertical_spacing": "8px", "elements": elements },
     })
     .to_string()
 }
@@ -833,11 +833,19 @@ mod tests {
         let page = page_of(&state.text, 0, 0);
         let streaming: Value =
             serde_json::from_str(&render(&state, &page, Phase::Streaming)).expect("json");
-        let last = streaming["body"]["elements"]
-            .as_array()
-            .and_then(|e| e.last())
-            .expect("el");
-        assert_eq!(last["value"]["runId"], "r1");
+        let elements = &streaming["body"]["elements"];
+        let columns = &elements[0]["columns"];
+        assert_eq!(columns[0]["elements"][0]["text"]["text_size"], "notation");
+        assert_eq!(columns[1]["width"], "auto");
+        let stop = &columns[1]["elements"][0];
+        assert_eq!(stop["size"], "tiny");
+        assert_eq!(stop["type"], "danger");
+        assert_eq!(
+            stop["behaviors"][0]["value"],
+            json!({"action":"abort_run","runId":"r1"})
+        );
+        assert_eq!(elements[1]["element_id"], "md");
+        assert_eq!(elements[1]["content"], "hi");
         assert_eq!(streaming["config"]["streaming_mode"], true);
         let done: Value =
             serde_json::from_str(&render(&state, &page, Phase::Completed)).expect("json");
@@ -849,6 +857,12 @@ mod tests {
                 .all(|e| e["tag"] != "button")
         );
         assert_eq!(done["config"]["streaming_mode"], false);
+        assert!(!done.to_string().contains("abort_run"));
+        state.details.waiting = true;
+        state.update_progress(RunStatus::Queued, 10000);
+        let waiting = render(&state, &page, Phase::Streaming);
+        assert!(waiting.contains("排队中") && !waiting.contains("abort_run"));
+        assert!(!processing_card().contains("abort_run"));
     }
 
     #[test]
