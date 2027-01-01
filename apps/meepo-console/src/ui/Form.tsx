@@ -171,14 +171,20 @@ export function Segmented<T extends string>({
   options,
   onChange,
   label,
+  compact,
 }: {
   value: T;
   options: SegmentedOption<T>[];
+  compact?: boolean;
   onChange: (next: T) => void;
   label: string;
 }): React.JSX.Element {
   return (
-    <div className='segmented' role='group' aria-label={label}>
+    <div
+      className={compact ? 'segmented segmented-compact' : 'segmented'}
+      role='group'
+      aria-label={label}
+    >
       {options.map((option) => (
         <button
           key={option.value}

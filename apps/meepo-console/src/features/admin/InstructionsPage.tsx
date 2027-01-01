@@ -1,15 +1,9 @@
-import { QueryNotice } from '../../ui/QueryNotice';
-// Platform admin: instructions given to the agent in every space.
-
-import { useState } from 'react';
-
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { setQueryData, useQuery } from '../../api/query';
-import { Button } from '../../ui/Button';
-import { Field, Textarea } from '../../ui/Form';
-import { Callout, ErrorState, ListSkeleton, Page, PageHeader } from '../../ui/Misc';
-import { useAction } from '../../ui/useAction';
+import { ErrorState, ListSkeleton, Page, PageHeader } from '../../ui/Misc';
+import { QueryNotice } from '../../ui/QueryNotice';
+import { InstructionsForm } from '../instructions/InstructionsForm';
 
 export function InstructionsPage(): React.JSX.Element {
   const current = useQuery(keys.globalInstructions, api.getGlobalInstructions);
@@ -17,7 +11,7 @@ export function InstructionsPage(): React.JSX.Element {
   return (
     <div className='view'>
       <PageHeader
-        title='Instructions'
+        title='Global instructions'
         subtitle='Rules the agent follows in every space, ahead of each space’s own instructions.'
       />
       <Page narrow>
@@ -27,50 +21,18 @@ export function InstructionsPage(): React.JSX.Element {
         ) : !current.data ? (
           <ListSkeleton rows={3} />
         ) : (
-          <InstructionsForm saved={current.data.instructions} />
+          <InstructionsForm
+            label='Global instructions'
+            hint='Plain text. Use it for working style and standing rules that apply everywhere.'
+            saved={current.data.instructions}
+            onSave={async (text) => {
+              const updated = await api.setGlobalInstructions(text);
+              setQueryData(keys.globalInstructions, () => updated);
+              return updated.instructions;
+            }}
+          />
         )}
       </Page>
     </div>
-  );
-}
-
-function InstructionsForm({ saved }: { saved: string }): React.JSX.Element {
-  const { run, pending } = useAction();
-  const [text, setText] = useState(saved);
-  const dirty = text.trim() !== saved;
-
-  const save = async (): Promise<void> => {
-    const updated = await run(() => api.setGlobalInstructions(text), {
-      success: 'Instructions saved',
-    });
-    if (updated) {
-      setQueryData(keys.globalInstructions, () => updated);
-      setText(updated.instructions);
-    }
-  };
-
-  return (
-    <form
-      className='card card-pad stack'
-      onSubmit={(event) => {
-        event.preventDefault();
-        void save();
-      }}
-    >
-      <Field
-        label='Global instructions'
-        optional
-        hint='Plain text. Use it for working style and standing rules that apply everywhere.'
-      >
-        <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={14} />
-      </Field>
-      <Callout>Changes apply on the next turn, including in existing conversations.</Callout>
-      <div className='row'>
-        <Button type='submit' variant='primary' loading={pending} disabled={!dirty}>
-          Save instructions
-        </Button>
-        {dirty ? <Button onClick={() => setText(saved)}>Reset</Button> : null}
-      </div>
-    </form>
   );
 }

@@ -1,9 +1,10 @@
-import type { IssuedEnrollment, SpaceView } from '../../api/contract.generated';
+import type { IssuedEnrollment } from '../../api/contract.generated';
 import { useEffect, useState } from 'react';
 
 import { api } from '../../api/endpoints';
+import { replaceSpace } from '../../api/spaceCache';
 import { keys } from '../../api/keys';
-import { invalidate, setQueryData, useQuery } from '../../api/query';
+import { invalidate, useQuery } from '../../api/query';
 import { useSpace } from '../../app/context';
 import { workerCommand, reusableWorkers, type ReusableWorker } from '../../lib/workers';
 import { workerStatus } from '../../lib/status';
@@ -93,9 +94,7 @@ function ExistingWorkerForm({
     invalidate(keys.myEnrollments);
     // The first worker of a space becomes its primary, which changes the space itself.
     const fresh = await api.getSpace(space.id);
-    setQueryData<SpaceView[]>(keys.spaces, (list) =>
-      (list ?? []).map((s) => (s.id === fresh.id ? fresh : s))
-    );
+    replaceSpace(fresh);
     onClose();
   };
 

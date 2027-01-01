@@ -2,12 +2,13 @@ import { useSpaceOwner } from '../../app/useSpaceOwner';
 import { QueryNotice } from '../../ui/QueryNotice';
 // Space workers: who runs the agent, which one hosts conversations, and how workers join.
 
-import type { EnrollmentRecord, SpaceView } from '../../api/contract.generated';
+import type { EnrollmentRecord } from '../../api/contract.generated';
 import { useState } from 'react';
 
 import { api } from '../../api/endpoints';
+import { replaceSpace } from '../../api/spaceCache';
 import { keys } from '../../api/keys';
-import { invalidate, setQueryData, useQuery } from '../../api/query';
+import { invalidate, useQuery } from '../../api/query';
 import { useSpace } from '../../app/context';
 import { absoluteTime } from '../../lib/format';
 import { Badge } from '../../ui/Badge';
@@ -56,10 +57,7 @@ export function SpaceWorkersPage(): React.JSX.Element {
       success: `${hostname} is now primary`,
       key: id,
     });
-    if (updated)
-      setQueryData<SpaceView[]>(keys.spaces, (cur) =>
-        (cur ?? []).map((s) => (s.id === updated.id ? updated : s))
-      );
+    if (updated) replaceSpace(updated);
   };
 
   const revoke = async (record: EnrollmentRecord): Promise<void> => {

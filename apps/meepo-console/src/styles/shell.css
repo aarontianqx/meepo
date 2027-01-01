@@ -128,6 +128,10 @@
   margin-top: 12px;
 }
 
+.nav + .nav {
+  border-top: 1px solid var(--line);
+}
+
 .nav-label {
   padding: 14px 10px 5px;
   font-size: 11px;
@@ -699,6 +703,22 @@
 
   .split-list {
     border-right: 0;
+  }
+}
+
+@media (max-width: 520px) {
+  .page-header-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .page-header-text {
+    flex-basis: 150px;
+  }
+
+  .page-header-text p {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 

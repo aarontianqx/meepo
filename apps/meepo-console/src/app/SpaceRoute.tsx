@@ -5,6 +5,8 @@ import { api } from '../api/endpoints';
 import { keys } from '../api/keys';
 import { useQuery } from '../api/query';
 import { ConversationsPage } from '../features/conversations/ConversationsPage';
+import { SpaceInstructionsPage } from '../features/instructions/SpaceInstructionsPage';
+import { SpaceModelsPage } from '../features/models/SpaceModelsPage';
 import { MemoryPage } from '../features/memory/MemoryPage';
 import { OverviewPage } from '../features/overview/OverviewPage';
 import { SchedulesPage } from '../features/schedules/SchedulesPage';
@@ -30,6 +32,8 @@ const SECTIONS: Record<SpaceSection, ComponentType<SectionProps>> = {
   schedules: SchedulesPage,
   memory: MemoryPage,
   workers: SpaceWorkersPage,
+  models: SpaceModelsPage,
+  instructions: SpaceInstructionsPage,
   settings: SettingsPage,
 };
 

@@ -1,32 +1,33 @@
 import { ProviderKeys } from './ProviderKeys';
 import { QueryNotice } from '../../ui/QueryNotice';
-import { type ModelChoice, type SpaceView, REASONING_EFFORTS } from '../../api/contract.generated';
+import { type ModelChoice, REASONING_EFFORTS } from '../../api/contract.generated';
 import { useState } from 'react';
 
 import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
-import { setQueryData, useQuery } from '../../api/query';
+import { useQuery } from '../../api/query';
+import { replaceSpace } from '../../api/spaceCache';
 import { useMe, useSpace } from '../../app/context';
 import { navigate } from '../../app/router';
 import { formatTokens, groupByProvider, levelFor, type Level } from '../../lib/models';
 import { Button } from '../../ui/Button';
-import { Field, Segmented, Select, Textarea } from '../../ui/Form';
-import { Callout, ErrorState, ListSkeleton } from '../../ui/Misc';
+import { Field, Segmented, Select } from '../../ui/Form';
+import { Callout, ErrorState, ListSkeleton, Page, PageHeader } from '../../ui/Misc';
 import { useAction } from '../../ui/useAction';
 
-function replaceSpace(updated: SpaceView): void {
-  setQueryData<SpaceView[]>(keys.spaces, (cur) =>
-    (cur ?? []).map((s) => (s.id === updated.id ? updated : s))
-  );
-}
-
-export function AgentSettings(): React.JSX.Element {
+export function SpaceModelsPage(): React.JSX.Element {
+  const space = useSpace();
   return (
-    <>
-      <ModelCard />
-      <ProviderKeys />
-      <InstructionsCard />
-    </>
+    <div className='view'>
+      <PageHeader
+        title='Models'
+        subtitle={`Choose the model and thinking effort for ${space.name}.`}
+      />
+      <Page narrow>
+        <ModelCard />
+        <ProviderKeys />
+      </Page>
+    </div>
   );
 }
 
@@ -81,10 +82,10 @@ function ModelCard(): React.JSX.Element {
     >
       {options.data && <QueryNotice query={options} label='Models' />}
       <div>
-        <h3 className='card-title'>Model</h3>
+        <h3 className='card-title'>Default model</h3>
         <p className='muted'>
-          Which model answers in this space. A conversation that is still active keeps the model it
-          started with; new ones, and ones that have been idle for a while, use the new choice.
+          Active conversations keep their current model. New and idle conversations use the new
+          selection.
         </p>
       </div>
       {options.data.length === 0 ? (
@@ -94,7 +95,7 @@ function ModelCard(): React.JSX.Element {
           action={
             me.isAdmin ? (
               <Button size='sm' onClick={() => navigate('#/models')}>
-                Open models
+                Open global models
               </Button>
             ) : undefined
           }
@@ -129,23 +130,20 @@ function ModelCard(): React.JSX.Element {
         ) : (
           <>
             <Segmented<Level>
+              compact
               label='Thinking effort'
               value={level}
               onChange={setLevel}
               options={[
-                {
-                  value: 'default',
-                  label: selected?.defaultEffort
-                    ? `Model default (${selected.defaultEffort})`
-                    : 'Model default',
-                },
+                { value: 'default', label: 'Default' },
                 ...REASONING_EFFORTS.filter(
                   (e) => !selected || selected.reasoningEfforts.includes(e)
                 ).map((e) => ({ value: e, label: e[0].toUpperCase() + e.slice(1) })),
               ]}
             />
             <span className='field-hint'>
-              Higher effort answers better on hard problems but is slower and costs more.
+              {selected?.defaultEffort && `The model defaults to ${selected.defaultEffort}. `}
+              Higher effort can help with complex tasks but takes longer and costs more.
             </span>
           </>
         )}
@@ -159,53 +157,6 @@ function ModelCard(): React.JSX.Element {
         <Button type='submit' variant='primary' loading={pending} disabled={!dirty}>
           Save model
         </Button>
-      </div>
-    </form>
-  );
-}
-
-function InstructionsCard(): React.JSX.Element {
-  const space = useSpace();
-  const { run, pending } = useAction();
-  const saved = space.instructions ?? '';
-  const [text, setText] = useState(saved);
-  const dirty = text.trim() !== saved;
-
-  const save = async (): Promise<void> => {
-    const updated = await run(() => api.updateSpace(space.id, { instructions: text }), {
-      success: 'Instructions saved',
-    });
-    if (updated) {
-      replaceSpace(updated);
-      setText(updated.instructions ?? '');
-    }
-  };
-
-  return (
-    <form
-      className='card card-pad stack'
-      onSubmit={(event) => {
-        event.preventDefault();
-        void save();
-      }}
-    >
-      <div>
-        <h3 className='card-title'>Instructions</h3>
-        <p className='muted'>
-          How the agent should work in this space: background, conventions, what to avoid. Read
-          after the platform-wide instructions. Changes apply on the next turn, including in
-          existing conversations.
-        </p>
-      </div>
-      <Field label='Space instructions' optional>
-        <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={8} />
-      </Field>
-      <Callout>Changes apply on the next turn, including in existing conversations.</Callout>
-      <div className='row'>
-        <Button type='submit' variant='primary' loading={pending} disabled={!dirty}>
-          Save instructions
-        </Button>
-        {dirty ? <Button onClick={() => setText(saved)}>Reset</Button> : null}
       </div>
     </form>
   );

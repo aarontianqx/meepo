@@ -75,7 +75,7 @@ The first model registered is the default for spaces that choose none (`PUT /api
 
 ### 2. Create a space and enroll a worker
 
-Open the console (`http://127.0.0.1:8080`), create a space as a platform administrator and select an owner. The owner defaults to the creator. As that owner, open **Settings → Agent**, check the provider endpoint and save a model API key for this space. Issue an enrollment token from **Workers**. Token plaintext is displayed once.
+Open the console (`http://127.0.0.1:8080`), create a space as a platform administrator and select an owner. The owner defaults to the creator. As that owner, open **Models**, check the provider endpoint and save a model API key for this space. Issue an enrollment token from **Workers**. Token plaintext is displayed once.
 
 ```bash
 MEEPO_SERVER_URL=ws://127.0.0.1:8080 MEEPO_WORKER_TOKEN=<issued-token> cargo run --release -p meepo-worker
@@ -250,7 +250,7 @@ For production, keep the Server and Workers under separate operating system iden
 
 ## Console and HTTP APIs
 
-The console is organised around the current space: **Overview**, **Conversations**, **Tickets**, **Schedules**, **Memory**, **Workers**, and **Settings**, plus platform-level **All spaces** and **All workers**, and **Models** and **Instructions** for global admins. Ordinary members use Conversations and read shared Memory. Owners configure Channels and provider keys in Settings. Overview checks the model, Worker readiness and the first successful task. Chat is optional. See [`specs/features/console.md`](specs/features/console.md). The examples below use header authentication (`MEEPO_ALLOW_INSECURE_HEADER_AUTH=1`); in the console user menu, set **User** to a name listed in `MEEPO_ADMIN_USER_IDS` to act as an admin.
+The console is organised around the current space: **Overview**, **Conversations**, **Tickets**, **Schedules**, **Memory**, **Workers**, **Models**, **Instructions**, and **Settings**. The platform section lists **All spaces**. Global admins also see **All workers**, **Global models**, and **Global instructions**. Ordinary members use Conversations and read shared Memory. Owners configure Channels in **Settings** and provider keys in **Models**. Overview checks the model, Worker readiness and the first successful task. Chat is optional. See [`specs/features/console.md`](specs/features/console.md). The examples below use header authentication (`MEEPO_ALLOW_INSECURE_HEADER_AUTH=1`); in the console user menu, set **User** to a name listed in `MEEPO_ADMIN_USER_IDS` to act as an admin.
 
 ```bash
 # Open a console/API main session

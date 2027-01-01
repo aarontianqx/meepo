@@ -9,7 +9,7 @@ import { ACTIVE_TICKET } from '../lib/status';
 import { Button } from '../ui/Button';
 import { Icon, type IconName } from '../ui/Icon';
 import { useMe } from './context';
-import { spaceHref, type Route, type SpaceSection } from './router';
+import { spaceDestination, spaceHref, type Route, type SpaceSection } from './router';
 import { SpaceSwitcher } from './SpaceSwitcher';
 import { UserMenu } from './UserMenu';
 
@@ -20,6 +20,8 @@ const SPACE_NAV: Array<{ section: SpaceSection; label: string; icon: IconName }>
   { section: 'schedules', label: 'Schedules', icon: 'clock' },
   { section: 'memory', label: 'Memory', icon: 'book' },
   { section: 'workers', label: 'Workers', icon: 'server' },
+  { section: 'models', label: 'Models', icon: 'sparkles' },
+  { section: 'instructions', label: 'Instructions', icon: 'note' },
   { section: 'settings', label: 'Settings', icon: 'sliders' },
 ];
 
@@ -77,18 +79,20 @@ function useSpaceBadges(spaceId: string | undefined): {
 
 export function Sidebar({
   route,
+  returnTo,
   space,
   onNavigate,
   onSwitchUser,
 }: {
   route: Route;
+  returnTo?: Extract<Route, { page: 'space' }>;
   space: SpaceView | undefined;
   onNavigate: () => void;
   onSwitchUser: () => void;
 }): React.JSX.Element {
   const me = useMe();
   const badges = useSpaceBadges(space?.role === 'member' ? undefined : space?.id);
-  const section = route.page === 'space' ? route.section : 'overview';
+  const selected = route.page === 'space' ? route : returnTo;
 
   return (
     <aside className='sidebar' aria-label='Primary'>
@@ -107,7 +111,11 @@ export function Sidebar({
         />
       </div>
       <div className='sb-body'>
-        <SpaceSwitcher current={space} section={section} onNavigate={onNavigate} />
+        <SpaceSwitcher
+          current={space}
+          section={selected?.section ?? 'overview'}
+          onNavigate={onNavigate}
+        />
 
         {space ? (
           <nav className='nav' aria-label='Space'>
@@ -138,13 +146,15 @@ export function Sidebar({
                   />
                 );
               }
+              const match = item.section === selected?.section;
+              const resume = match && returnTo;
               return (
                 <NavLink
                   key={item.section}
-                  href={spaceHref(space.id, item.section)}
+                  href={resume ? spaceDestination(resume) : spaceHref(space.id, item.section)}
                   icon={item.icon}
                   label={item.label}
-                  current={route.page === 'space' && route.section === item.section}
+                  current={route.page === 'space' && match}
                   badge={badge}
                   onNavigate={onNavigate}
                 />
@@ -176,14 +186,14 @@ export function Sidebar({
               <NavLink
                 href='#/models'
                 icon='sparkles'
-                label='Models'
+                label='Global models'
                 current={route.page === 'models'}
                 onNavigate={onNavigate}
               />
               <NavLink
                 href='#/instructions'
                 icon='note'
-                label='Instructions'
+                label='Global instructions'
                 current={route.page === 'instructions'}
                 onNavigate={onNavigate}
               />

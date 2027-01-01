@@ -16,10 +16,10 @@ import { api } from '../../api/endpoints';
 import { keys } from '../../api/keys';
 import { useQuery } from '../../api/query';
 import { QueryNotice } from '../../ui/QueryNotice';
-import { useMe, useSpace } from '../../app/context';
+import { useSpace } from '../../app/context';
 import { spaceHref } from '../../app/router';
 import { compactNumber, oneLine } from '../../lib/format';
-import { actionLabel, timingLabel } from '../../lib/schedule';
+import { scheduleTitle, timingLabel } from '../../lib/schedule';
 import { sessionName, sessionWhere } from '../../lib/session';
 import { ACTIVE_TICKET, sessionStatus, ticketStatus } from '../../lib/status';
 import { Badge, StatusBadge, StatusDot } from '../../ui/Badge';
@@ -111,7 +111,6 @@ function SetupChecklist({
   state: SpaceOverview;
   workers?: WorkerNode[];
 }): React.JSX.Element | null {
-  const me = useMe();
   const available = workers?.filter((w) => acceptsWork(w, space.id));
   const main = available?.some((w) => w.id === space.boundWorkerId);
   const ticket = available?.some((w) => space.requiredTags.every((tag) => w.tags.includes(tag)));
@@ -120,11 +119,8 @@ function SetupChecklist({
     {
       done: state.modelReady,
       title: 'Model ready',
-      detail:
-        'A space manager can select a model. A platform administrator manages provider credentials and the default model.',
-      action: me.isAdmin
-        ? { label: 'Models', href: '#/models' }
-        : { label: 'Settings', href: spaceHref(space.id, 'settings') },
+      detail: 'Select a model for this space. The space owner manages its provider keys.',
+      action: { label: 'Models', href: spaceHref(space.id, 'models') },
     },
     {
       done: Boolean(main || ticket),
@@ -542,9 +538,7 @@ function UpcomingSchedules({
               <a className='mini-row' href={spaceHref(space.id, 'schedules')}>
                 <Icon name='clock' size={15} />
                 <span className='mini-main'>
-                  <span className='mini-title truncate'>
-                    {oneLine(actionLabel(schedule.action), 100)}
-                  </span>
+                  <span className='mini-title truncate'>{scheduleTitle(schedule.action)}</span>
                   <span className='mini-sub'>{timingLabel(schedule.timing)}</span>
                 </span>
                 <Badge tone='info' size='sm'>

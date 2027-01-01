@@ -96,7 +96,14 @@ export function SpaceSwitcher({
                   type='button'
                   className='menu-item'
                   aria-current={space.id === current?.id}
-                  onClick={() => go(spaceHref(space.id, section))}
+                  onClick={() =>
+                    go(
+                      spaceHref(
+                        space.id,
+                        space.role === 'member' && section !== 'memory' ? 'conversations' : section
+                      )
+                    )
+                  }
                 >
                   <Avatar name={space.name} size='sm' />
                   <span className='menu-item-main truncate'>{space.name}</span>

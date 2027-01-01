@@ -114,7 +114,7 @@ export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
       />
       <SplitView
         detailOpen={Boolean(item)}
-        listWidth={348}
+        listWidth={360}
         list={
           <>
             <div className='list-toolbar'>
@@ -128,8 +128,9 @@ export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
                   onChange={(e) => setSearch(e.target.value)}
                 />
               </div>
-              <div className='row'>
+              <div className='conversation-filters'>
                 <Segmented
+                  compact
                   label='Conversation state'
                   value={scope}
                   onChange={setScope}
@@ -138,7 +139,6 @@ export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
                     { value: 'closed', label: 'Closed', count: counts.closed },
                   ]}
                 />
-                <span className='spacer' />
                 <Select
                   aria-label='Source'
                   value={flavor}
@@ -147,9 +147,8 @@ export function ConversationsPage({ item }: SectionProps): React.JSX.Element {
                       e.target.value as SessionFlavor | 'all' | 'mine' | 'shared' | 'automation'
                     )
                   }
-                  style={{ width: 'auto' }}
                 >
-                  <option value='all'>All conversations</option>
+                  <option value='all'>All sources</option>
                   <option value='mine'>My private chats</option>
                   <option value='shared'>Shared</option>
                   {space.role !== 'member' && <option value='automation'>Automation</option>}

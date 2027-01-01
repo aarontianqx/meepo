@@ -330,6 +330,7 @@
 }
 
 .field-hint {
+  overflow-wrap: anywhere;
   font-size: 12px;
   color: var(--text-3);
   line-height: 1.45;
@@ -486,7 +487,7 @@
 }
 
 .segmented button {
-  height: 28px;
+  min-height: 28px;
   padding: 0 12px;
   border: 0;
   border-radius: 6px;
@@ -497,6 +498,13 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.segmented-compact button {
+  flex: auto;
+  justify-content: center;
+  padding: 0 7px;
+  gap: 4px;
 }
 
 .segmented button:hover {

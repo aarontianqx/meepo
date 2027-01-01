@@ -3,14 +3,13 @@
  * server-side fallback rules.
  *
  *   #/spaces
- *   #/s/:spaceId[/overview|conversations[/:id]|tickets[/:id]|schedules|memory|workers|settings[/:tab]]
- *   #/workers | #/models | #/channels | #/instructions
+ *   #/s/:spaceId[/overview|conversations[/:id]|tickets[/:id]|schedules|memory|workers|models|instructions|settings[/:tab]]
+ *   #/workers | #/models | #/instructions
  */
 
 import { useSyncExternalStore } from 'react';
 
-export type SpaceSection =
-  'overview' | 'conversations' | 'tickets' | 'schedules' | 'memory' | 'workers' | 'settings';
+export type SpaceSection = (typeof SPACE_SECTIONS)[number];
 
 /** Props every space section page receives from the router. */
 export interface SectionProps {
@@ -21,15 +20,17 @@ export interface SectionProps {
 
 export const LAST_SPACE_KEY = 'meepo.lastSpace';
 
-export const SPACE_SECTIONS: readonly SpaceSection[] = [
+const SPACE_SECTIONS = [
   'overview',
   'conversations',
   'tickets',
   'schedules',
   'memory',
   'workers',
+  'models',
+  'instructions',
   'settings',
-];
+] as const;
 
 export type Route =
   | { page: 'home' }
@@ -78,6 +79,12 @@ export function spaceHref(
   const path = item ? `${base}/${item.split('/').map(encodeURIComponent).join('/')}` : base;
   const search = query ? new URLSearchParams(query).toString() : '';
   return search ? `${path}?${search}` : path;
+}
+
+/** Keep a return destination per tab without replaying one-shot actions. */
+export function spaceDestination(route: Extract<Route, { page: 'space' }>): string {
+  const filter = route.section === 'tickets' ? route.query.get('filter') : null;
+  return spaceHref(route.spaceId, route.section, route.item, filter ? { filter } : undefined);
 }
 
 function subscribe(onChange: () => void): () => void {

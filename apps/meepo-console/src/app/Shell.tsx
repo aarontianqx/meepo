@@ -13,7 +13,14 @@ import { Icon } from '../ui/Icon';
 import { EmptyState } from '../ui/Misc';
 import { useMe } from './context';
 import { ErrorBoundary } from './ErrorBoundary';
-import { LAST_SPACE_KEY, navigate, useRoute, type Route } from './router';
+import {
+  LAST_SPACE_KEY,
+  navigate,
+  parseRoute,
+  spaceDestination,
+  useRoute,
+  type Route,
+} from './router';
 import { Sidebar } from './Sidebar';
 import { SpaceRoute } from './SpaceRoute';
 
@@ -22,8 +29,18 @@ export function Shell({ onSwitchUser }: { onSwitchUser: () => void }): React.JSX
   const route = useRoute();
   const [drawer, setDrawer] = useState(false);
   const spaces = useQuery(keys.spaces, api.listSpaces, { interval: 20_000 });
+  const me = useMe();
+  const returnKey = `meepo.returnTo.${me.userId}`;
+  const destination =
+    route.page === 'space' ? route : parseRoute(sessionStorage.getItem(returnKey) ?? '');
   const space =
-    route.page === 'space' ? spaces.data?.find((s) => s.id === route.spaceId) : undefined;
+    destination.page === 'space'
+      ? spaces.data?.find((s) => s.id === destination.spaceId && s.role)
+      : undefined;
+
+  useEffect(() => {
+    if (route.page === 'space' && space) sessionStorage.setItem(returnKey, spaceDestination(route));
+  }, [returnKey, route, space]);
 
   // Close the mobile drawer on navigation and Esc.
   useEffect(() => setDrawer(false), [route]);
@@ -36,7 +53,6 @@ export function Shell({ onSwitchUser }: { onSwitchUser: () => void }): React.JSX
     return () => document.removeEventListener('keydown', onKey);
   }, [drawer]);
 
-  const me = useMe();
   if (spaces.data?.length === 0 && !me.isAdmin)
     return (
       <main className='personal'>
@@ -53,6 +69,7 @@ export function Shell({ onSwitchUser }: { onSwitchUser: () => void }): React.JSX
       <Sidebar
         route={route}
         space={space}
+        returnTo={route.page !== 'space' && destination.page === 'space' ? destination : undefined}
         onNavigate={() => setDrawer(false)}
         onSwitchUser={onSwitchUser}
       />
@@ -65,7 +82,7 @@ export function Shell({ onSwitchUser }: { onSwitchUser: () => void }): React.JSX
             aria-label='Open menu'
             onClick={() => setDrawer(true)}
           />
-          <strong>{space?.name ?? 'Meepo'}</strong>
+          <strong>{route.page === 'space' ? space?.name : 'Meepo'}</strong>
         </div>
         <ErrorBoundary key={pageKey(route)}>
           <RouteView route={route} />

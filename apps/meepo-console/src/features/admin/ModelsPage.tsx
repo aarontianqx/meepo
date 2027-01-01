@@ -57,8 +57,8 @@ export function ModelsPage(): React.JSX.Element {
   return (
     <div className='view'>
       <PageHeader
-        title='Models'
-        subtitle='Register endpoints and models here. Each space owner adds API keys in Agent settings.'
+        title='Global models'
+        subtitle='Register providers and models for all spaces. Owners manage API keys on each space’s Models page.'
         actions={
           <Button
             variant='primary'

@@ -3,6 +3,7 @@ import type { SpaceView } from '../../api/contract.generated';
 import { useState } from 'react';
 
 import { api } from '../../api/endpoints';
+import { replaceSpace } from '../../api/spaceCache';
 import { keys } from '../../api/keys';
 import { setQueryData, useQuery } from '../../api/query';
 import { useMe, useSpace } from '../../app/context';
@@ -39,10 +40,7 @@ export function GeneralSettings(): React.JSX.Element {
         }),
       { success: 'Settings saved' }
     );
-    if (updated)
-      setQueryData<SpaceView[]>(keys.spaces, (cur) =>
-        (cur ?? []).map((s) => (s.id === updated.id ? updated : s))
-      );
+    if (updated) replaceSpace(updated);
   };
 
   return (

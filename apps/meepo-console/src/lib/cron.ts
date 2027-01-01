@@ -33,9 +33,12 @@ export function describeCron(expression: string): string {
   const fixedMinute = /^\d+$/.test(minute);
   if (fixedMinute && hour === '*' && dom === '*' && month === '*' && dow === '*')
     return minute === '0' ? 'Every hour' : `Every hour at :${pad(Number(minute))}`;
-  const fixedHour = /^\d+$/.test(hour);
-  if (!fixedMinute || !fixedHour) return expression;
-  const time = `${pad(Number(hour))}:${pad(Number(minute))}`;
+  if (!fixedMinute || Number(minute) > 59 || !/^\d{1,2}(,\d{1,2})*$/.test(hour)) return expression;
+  const hours = [...new Set(hour.split(',').map(Number))].sort((a, b) => a - b);
+  if (hours.length > 4 || hours.some((h) => h > 23)) return expression;
+  const time = new Intl.ListFormat('en').format(
+    hours.map((h) => `${pad(h)}:${pad(Number(minute))}`)
+  );
   if (dom === '*' && month === '*') {
     if (dow === '*') return `Every day at ${time}`;
     if (dow === '1-5') return `Weekdays at ${time}`;

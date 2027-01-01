@@ -9,6 +9,8 @@ describe('describeCron', () => {
     ['0 * * * *', 'Every hour'],
     ['30 * * * *', 'Every hour at :30'],
     ['5 9 * * *', 'Every day at 09:05'],
+    ['20 12,21 * * *', 'Every day at 12:20 and 21:20'],
+    ['5 18,08,8 * * 1-5', 'Weekdays at 08:05 and 18:05'],
     ['0 9 * * 1-5', 'Weekdays at 09:00'],
     ['0 10 * * 6,0', 'Weekends at 10:00'],
     ['0 9 * * 1', 'Every Monday at 09:00'],

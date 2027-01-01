@@ -1,4 +1,3 @@
-import { QueryNotice } from '../../ui/QueryNotice';
 // Schedules: recurring or one-off automation that creates tickets or resumes conversations.
 
 import type { ScheduleItem } from '../../api/contract.generated';
@@ -10,12 +9,8 @@ import { keys } from '../../api/keys';
 import { invalidate, useQuery } from '../../api/query';
 import { useSpace } from '../../app/context';
 import { navigate, spaceHref, type SectionProps } from '../../app/router';
-import { absoluteTime, oneLine } from '../../lib/format';
-import { actionKindLabel, actionLabel, timingLabel } from '../../lib/schedule';
-import { sessionName } from '../../lib/session';
-import { Badge } from '../../ui/Badge';
+import { QueryNotice } from '../../ui/QueryNotice';
 import { Button } from '../../ui/Button';
-import { Icon } from '../../ui/Icon';
 import {
   EmptyState,
   ErrorState,
@@ -23,12 +18,11 @@ import {
   Page,
   PageHeader,
   SectionTitle,
-  Time,
 } from '../../ui/Misc';
 import { useConfirm } from '../../ui/Modal';
-import { WindowButton, Transfer } from '../conversations/WindowButton';
 import { useAction } from '../../ui/useAction';
 import { ScheduleModal } from './ScheduleModal';
+import { ScheduleRow } from './ScheduleRow';
 
 export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
   const space = useSpace();
@@ -85,121 +79,28 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
     if (done) invalidate(keys.schedules(space.id));
   };
 
-  const sessionTitle = (id: string): string => {
-    const found = sessions.rows.find((s) => s.id === id);
-    return found ? sessionName(found) : 'a conversation';
-  };
-
-  const row = (schedule: ScheduleItem, canCancel: boolean): React.JSX.Element => (
-    <li key={schedule.id} className='sched-row'>
-      <span className='sched-icon'>
-        <Icon name={schedule.timing.kind === 'cron' ? 'refresh' : 'clock'} size={16} />
-      </span>
-      <div className='sched-main'>
-        <div className='sched-title'>{oneLine(actionLabel(schedule.action), 140)}</div>
-        <div className='sched-sub'>
-          <span>{timingLabel(schedule.timing)}</span>
-          {schedule.timing.kind === 'cron' && schedule.timing.timezone ? (
-            <span className='faint'>({schedule.timing.timezone})</span>
-          ) : null}
-          <span className='faint'>·</span>
-          <span>
-            {actionKindLabel(schedule.action)}
-            {schedule.action.kind === 'resume_session' ? (
-              <>
-                {': '}
-                <a href={spaceHref(space.id, 'conversations', schedule.action.sessionId)}>
-                  {oneLine(sessionTitle(schedule.action.sessionId), 50)}
-                </a>
-              </>
-            ) : null}
-          </span>
-          {schedule.action.kind === 'create_ticket' && schedule.action.originSessionId && (
-            <a href={spaceHref(space.id, 'conversations', schedule.action.originSessionId)}>
-              Result destination
-            </a>
-          )}
-        </div>
-        <div className='sched-sub'>
-          <span>
-            {
-              { wait: 'Queue', if_idle: 'Skip if busy', coalesce: 'Keep one pending' }[
-                schedule.policy.busyPolicy ?? (schedule.timing.kind === 'at' ? 'wait' : 'coalesce')
-              ]
-            }
-          </span>
-          <span>{schedule.team ? 'Team' : 'Personal'}</span>
-          {schedule.transferredBy && <span>Transferred by {schedule.transferredBy}</span>}
-          {schedule.action.kind === 'resume_window' && (
-            <WindowButton id={schedule.action.windowId} />
-          )}
-          {schedule.policy.notification === 'when_needed' && <span>Only report when needed</span>}
-          <span>
-            {schedule.fireCount}
-            {schedule.policy.maxFires ? '/' + schedule.policy.maxFires : ''} triggers
-          </span>
-          {schedule.policy.endAt && <span>Ends {absoluteTime(schedule.policy.endAt)}</span>}
-        </div>
-      </div>
-      <div className='sched-when'>
-        {schedule.status === 'active' && schedule.nextFireAt !== null ? (
-          <Badge tone='info' icon='clock'>
-            Next <Time at={schedule.nextFireAt} />
-          </Badge>
-        ) : (
-          <Badge>{schedule.status === 'paused' ? 'Paused' : 'Finished'}</Badge>
-        )}
-        {schedule.lastFiredAt ? (
-          <span
-            className='faint'
-            style={{ fontSize: 12 }}
-            title={
-              'Processed ' +
-              absoluteTime(schedule.lastFiredAt) +
-              (schedule.lastScheduledAt ? ' · Due ' + absoluteTime(schedule.lastScheduledAt) : '')
-            }
-          >
-            {schedule.lastOutcome?.replaceAll('_', ' ') ?? 'Triggered'}{' '}
-            <Time at={schedule.lastFiredAt} />
-          </span>
-        ) : (
-          <span className='faint' style={{ fontSize: 12 }}>
-            Has not run yet
-          </span>
-        )}
-      </div>
-      {canCancel ? (
-        <div className='row'>
-          {!schedule.team && <Transfer schedule={schedule} />}
-          <Button size='sm' onClick={() => setEditing(schedule)}>
-            Edit
-          </Button>
-          <Button
-            size='sm'
-            disabled={pendingKey === schedule.id}
-            onClick={() => void toggle(schedule)}
-          >
-            {schedule.status === 'paused' ? 'Resume' : 'Pause'}
-          </Button>
-          <Button
-            variant='ghost'
-            size='sm'
-            icon='x'
-            aria-label='Cancel schedule'
-            title='Cancel schedule'
-            loading={pendingKey === schedule.id}
-            onClick={() => void cancel(schedule)}
-          />
-        </div>
-      ) : null}
-    </li>
+  const windows = useQuery(keys.windows(space.id), () => api.windows(space.id), {
+    enabled: visible.some((s) => s.action.kind === 'resume_window' || s.reportTo),
+  });
+  const byId = new Map(windows.data?.map((w) => [w.id, w]));
+  const row = (schedule: ScheduleItem): React.JSX.Element => (
+    <ScheduleRow
+      key={schedule.id}
+      schedule={schedule}
+      windows={byId}
+      sessions={sessions.rows}
+      pending={pendingKey === schedule.id}
+      onEdit={() => setEditing(schedule)}
+      onToggle={() => void toggle(schedule)}
+      onCancel={() => void cancel(schedule)}
+    />
   );
 
   return (
     <div className='view'>
       <PageHeader
         title='Schedules'
-        subtitle='Make the agent act on its own: at a set time, or on a repeating rhythm.'
+        subtitle={`Times in ${space.timezone} unless otherwise noted.`}
         actions={
           <Button variant='primary' icon='plus' onClick={() => setCreating(true)}>
             New schedule
@@ -208,6 +109,7 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
       />
       <Page>
         {schedules.data && <QueryNotice query={schedules} label='Schedules' />}
+        {windows.error && <QueryNotice query={windows} label='Windows' />}
         {schedules.error && !schedules.data ? (
           <ErrorState message={schedules.error} onRetry={() => void schedules.refresh()} />
         ) : !schedules.data ? (
@@ -232,19 +134,19 @@ export function SchedulesPage({ query }: SectionProps): React.JSX.Element {
               {active.length === 0 ? (
                 <div className='card card-pad muted'>No active schedules.</div>
               ) : (
-                <ul className='card sched-list'>{active.map((s) => row(s, true))}</ul>
+                <ul className='card sched-list'>{active.map(row)}</ul>
               )}
             </section>
             {paused.length > 0 && (
               <section>
                 <SectionTitle>Paused ({paused.length})</SectionTitle>
-                <ul className='card sched-list'>{paused.map((s) => row(s, true))}</ul>
+                <ul className='card sched-list'>{paused.map(row)}</ul>
               </section>
             )}
             {finished.length > 0 ? (
               <section>
                 <SectionTitle>Finished ({finished.length})</SectionTitle>
-                <ul className='card sched-list'>{finished.map((s) => row(s, false))}</ul>
+                <ul className='card sched-list'>{finished.map(row)}</ul>
               </section>
             ) : null}
           </>
