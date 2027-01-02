@@ -11,6 +11,8 @@ tasks:
     toolchains: ['system']
     inputs:
       - 'src/**/*'
+      - 'prompts/**/*.md'
+      - 'skills/**/*.md'
       - 'Cargo.toml'
       - '/Cargo.lock'
       - '/db/schema/*.sql'

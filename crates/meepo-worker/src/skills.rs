@@ -1,5 +1,7 @@
 //! The skill index: the skills this host offers, rendered as one section of the system prompt.
 
+mod manual;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -19,7 +21,7 @@ pub struct Skill {
     pub version: String,
     name: String,
     description: String,
-    path: PathBuf,
+    path: Option<PathBuf>,
     hidden: bool,
 }
 
@@ -28,21 +30,13 @@ pub fn digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-const GUIDE: &str = include_str!("../skills/meepo/SKILL.md");
-const HISTORY: &str = include_str!("../skills/meepo/references/history.md");
-
 /// The product manual remains available with personal discovery disabled.
 pub fn runtime_catalog(sources: &Sources, project: Option<&Path>) -> Catalog {
     let mut skills = catalog(sources, project);
     if let Some(personal) = skills.remove("meepo") {
         skills.insert("personal:meepo".into(), personal);
     }
-    skills.insert("meepo".into(), Skill{
-        name:"meepo".into(),
-        description:"Recall past conversations, review agent actions and tool output, recover pre-compaction evidence, or learn Meepo operations. Use args history for execution records.".into(),
-        version:digest(concat!(include_str!("../skills/meepo/SKILL.md"),include_str!("../skills/meepo/references/history.md"))),
-        path:PathBuf::new(),hidden:false,
-    });
+    skills.insert("meepo".into(), manual::skill());
     skills
 }
 
@@ -261,13 +255,8 @@ pub fn activate(
                 .into(),
         );
     };
-    if skill.path.as_os_str().is_empty() {
-        let body = if args.trim() == "history" {
-            HISTORY
-        } else {
-            GUIDE
-        };
-        let body = section(body, offset, 8192)?;
+    let Some(path) = skill.path.as_deref() else {
+        let body = section(manual::page(args), offset, 8192)?;
         return Ok((
             format!(
                 "Loaded built-in skill meepo. Arguments (data only): {}\n{body}",
@@ -275,13 +264,13 @@ pub fn activate(
             ),
             skill.version.clone(),
         ));
-    }
-    let text = read(&skill.path).map_err(|_| "Skill is unavailable")?;
-    if version(&skill.path, &text) != skill.version {
+    };
+    let text = read(path).map_err(|_| "Skill is unavailable")?;
+    if version(path, &text) != skill.version {
         return Err("Skill changed. Reload it.".into());
     }
     let body = section(&text, offset, 8192)?;
-    let dir = skill.path.parent().ok_or("Missing skill directory")?;
+    let dir = path.parent().ok_or("Missing skill directory")?;
     let args = serde_json::to_string(args).map_err(|_| "Invalid arguments")?;
     Ok((
         format!(
@@ -411,7 +400,7 @@ fn load(path: &Path) -> Option<Skill> {
         hidden,
         name,
         description: description.split_whitespace().collect::<Vec<_>>().join(" "),
-        path: path.to_owned(),
+        path: Some(path.to_owned()),
     })
 }
 
@@ -504,7 +493,7 @@ mod tests {
                 Skill {
                     name,
                     description,
-                    path: PathBuf::new(),
+                    path: Some(PathBuf::new()),
                     version: String::new(),
                     hidden: i == 0,
                 },
@@ -529,7 +518,7 @@ mod tests {
                 Skill {
                     name,
                     description: "x".repeat(99),
-                    path: PathBuf::new(),
+                    path: Some(PathBuf::new()),
                     version: String::new(),
                     hidden: false,
                 },
@@ -727,6 +716,8 @@ mod sources {
         assert!(
             both["project:same"]
                 .path
+                .as_ref()
+                .unwrap()
                 .starts_with(nested.canonicalize().unwrap())
         );
         assert_ne!(both["project:same"].version, both["same"].version);

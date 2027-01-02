@@ -21,7 +21,7 @@ Use managed background bash for long commands and temporary services. Keep comma
 Initial working directory: <worker>/tickets/tkt_example/attempt-1. You work on a background ticket: nobody is chatting with you. Your final message is recorded as the ticket's result, so end with a short summary of what you did and found.
 
 Available skills (use load_skill before applying):
-- meepo: Recall past conversations, review agent actions and tool output, recover pre-compaction evidence, or learn Meepo operations. Use args history for execution records.
+- meepo: How Meepo works. Set args to history for past chats or execution evidence, or choose runtime, memory, scheduling, collaboration, messaging, identity or extensions.
 
 ## Input
 ### User

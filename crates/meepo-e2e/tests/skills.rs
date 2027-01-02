@@ -101,3 +101,50 @@ async fn a_skill_body_reaches_the_model_but_never_the_tool_event() {
     assert!(explicit.contains("safe argument") && explicit.contains("Instructions."));
     worker.stop().await;
 }
+
+#[tokio::test]
+async fn manual_chapters_stay_local_and_do_not_shadow_personal_content() {
+    use support::models::call;
+    let stack = Stack::start().await;
+    let space = stack.space().await;
+    let models = ScriptedModels::new(vec![
+        reply(vec![call(
+            "chapter",
+            "load_skill",
+            serde_json::json!({"name":"meepo", "args":"scheduling"}),
+        )]),
+        reply(vec![text("done")]),
+        reply(vec![text("done")]),
+        reply(vec![text("done")]),
+    ]);
+    let worker = TestWorker::start(
+        format!("ws://{}", stack.addr()),
+        &space.token,
+        models.provider(),
+    );
+    worker.connected().await;
+    skill(worker.data_dir(), "meepo", "Personal guide");
+    let schedule = "# Scheduling and independent work";
+    let history = "# History and evidence";
+    for prompt in [
+        "Compare task lifetimes",
+        "/skill meepo history",
+        "/skill personal:meepo",
+    ] {
+        let run = stack.console.send(&space.session_id, prompt).await;
+        stack.console.wait_for_status(&run, "completed").await;
+        let report = serde_json::to_string(&stack.console.events(&run).await).unwrap();
+        assert!(!report.contains(schedule) && !report.contains(history));
+    }
+    let systems = models.systems.lock().unwrap().clone();
+    assert!(systems[0].contains("- personal:meepo: Personal guide"));
+    assert!(!systems[0].contains(schedule) && !systems[0].contains(history));
+    assert!(systems.iter().all(|s| s == &systems[0]));
+    let seen = models.seen.lock().unwrap().clone();
+    let tool = format!("{:?}", seen[1].last());
+    assert!(tool.contains(schedule) && !tool.contains(history));
+    let explicit = format!("{:?}", seen[2].last());
+    assert!(explicit.contains(history) && !explicit.contains(schedule));
+    assert!(format!("{:?}", seen[3].last()).contains("Instructions."));
+    worker.stop().await;
+}
