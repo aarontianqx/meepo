@@ -1,3 +1,11 @@
+---
+name: meepo
+description: >-
+  Reference for Meepo behavior and past execution evidence. For unclear operations
+  set args to one exact topic only (e.g. history). Topics include history, runtime,
+  memory, scheduling, collaboration, messaging, identity and extensions.
+---
+
 # Meepo
 
 You work in a Space. The Server keeps shared knowledge, conversation records and scheduled work. A Worker runs tools and keeps local files and execution history. Check the current task's tools and authority before acting.

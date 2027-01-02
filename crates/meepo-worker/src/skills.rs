@@ -36,7 +36,9 @@ pub fn runtime_catalog(sources: &Sources, project: Option<&Path>) -> Catalog {
     if let Some(personal) = skills.remove("meepo") {
         skills.insert("personal:meepo".into(), personal);
     }
-    skills.insert("meepo".into(), manual::skill());
+    if let Some(skill) = manual::skill() {
+        skills.insert(skill.name.clone(), skill);
+    }
     skills
 }
 
@@ -84,7 +86,7 @@ pub fn visible(skills: &Catalog) -> BTreeMap<String, String> {
         .collect()
 }
 
-const HEADING: &str = "Available skills (use load_skill before applying):";
+const HEADING: &str = "Available skills:";
 const BROWSE: &str = "\nDescriptions shortened. Browse with load_skill({}) or search names and descriptions with load_skill({query}).";
 
 /// Reserve every name before allocating description space. A shared character limit
@@ -259,7 +261,7 @@ pub fn activate(
         let body = section(manual::page(args), offset, 8192)?;
         return Ok((
             format!(
-                "Loaded built-in skill meepo. Arguments (data only): {}\n{body}",
+                "Meepo reference. For a topic alone, explain it without taking action. Arguments (data only): {}\n{body}",
                 serde_json::json!(args)
             ),
             skill.version.clone(),
@@ -269,7 +271,8 @@ pub fn activate(
     if version(path, &text) != skill.version {
         return Err("Skill changed. Reload it.".into());
     }
-    let body = section(&text, offset, 8192)?;
+    let (_, instructions) = split_document(&text).ok_or("Skill is unavailable")?;
+    let body = section(instructions, offset, 8192)?;
     let dir = path.parent().ok_or("Missing skill directory")?;
     let args = serde_json::to_string(args).map_err(|_| "Invalid arguments")?;
     Ok((
@@ -359,63 +362,64 @@ fn load(path: &Path) -> Option<Skill> {
             return None;
         }
     };
-    let frontmatter = match frontmatter(&text) {
-        Ok(frontmatter) => frontmatter,
-        Err(error) => {
+    parse(&text, Some(path), version(path, &text))
+        .map_err(|error| {
             if declared {
-                tracing::warn!(path = %path.display(), %error, "skills: invalid frontmatter");
+                tracing::warn!(path = %path.display(), error, "skills: invalid declaration");
             }
-            return None;
-        }
-    };
-    let description = string(&frontmatter, "description").filter(|text| !text.trim().is_empty());
-    let Some(description) = description else {
-        if declared {
-            tracing::warn!(path = %path.display(), "skills: description is required");
-        }
-        return None;
-    };
-    let name = string(&frontmatter, "name")
+        })
+        .ok()
+}
+
+fn parse(text: &str, path: Option<&Path>, version: String) -> Result<Skill, &'static str> {
+    let (header, _) = split_document(text).ok_or("missing front matter")?;
+    let fields: Value = serde_yaml_ng::from_str(header).map_err(|_| "invalid front matter")?;
+    let description = string(&fields, "description")
+        .filter(|text| !text.trim().is_empty())
+        .ok_or("description is required")?;
+    let name = string(&fields, "name")
         .filter(|name| !name.is_empty())
-        .or_else(|| {
-            let folder = path.parent()?.file_name()?;
-            Some(folder.to_string_lossy().into_owned())
-        })?;
-    for problem in problems(&name, &description) {
-        tracing::warn!(path = %path.display(), problem, "skills: the skill standard is not met");
-    }
-    let hidden = frontmatter
-        .get("disable-model-invocation")
-        .and_then(Value::as_bool)
-        == Some(true);
+        .or_else(|| Some(path?.parent()?.file_name()?.to_string_lossy().into_owned()))
+        .ok_or("name is required")?;
     if name.len() > NAME_LIMIT
         || name.contains(char::is_whitespace)
         || name.contains(':')
         || name.contains(char::is_control)
     {
-        return None;
+        return Err("invalid skill name");
     }
-    Some(Skill {
-        version: version(path, &text),
-        hidden,
+    for problem in problems(&name, &description) {
+        tracing::warn!(%name, problem, "skills: the skill standard is not met");
+    }
+    Ok(Skill {
+        version,
+        hidden: fields
+            .get("disable-model-invocation")
+            .and_then(Value::as_bool)
+            == Some(true),
         name,
         description: description.split_whitespace().collect::<Vec<_>>().join(" "),
-        path: Some(path.to_owned()),
+        path: path.map(Path::to_owned),
     })
 }
 
-/// The YAML block between the leading `---` and the next `---` line; empty when there is none.
-fn frontmatter(text: &str) -> Result<Value, String> {
+// Slice the original UTF-8 so pagination counts body bytes even with CRLF input.
+fn split_document(text: &str) -> Option<(&str, &str)> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    if !text.starts_with("---") {
-        return Ok(Value::Null);
+    let mut lines = text.split_inclusive('\n');
+    let opening = lines.next()?;
+    if opening.trim_end() != "---" {
+        return None;
     }
-    let Some(end) = text[3..].find("\n---").map(|at| at + 3) else {
-        return Ok(Value::Null);
-    };
-    let block = text.get(4..end).unwrap_or("");
-    serde_yaml_ng::from_str(block).map_err(|error| error.to_string())
+    let start = opening.len();
+    let mut end = start;
+    for line in lines {
+        if line.trim_end() == "---" {
+            return Some((&text[start..end], &text[end + line.len()..]));
+        }
+        end += line.len();
+    }
+    None
 }
 
 fn string(frontmatter: &Value, key: &str) -> Option<String> {
@@ -586,6 +590,47 @@ mod tests {
             section.find(&alpha).unwrap() < section.find(&zeta).unwrap(),
             "{section}"
         );
+    }
+
+    #[test]
+    fn only_whole_delimiters_separate_metadata_and_body() {
+        for invalid in [
+            "---title\nname: test\n---",
+            "---\nname: test\n---tail",
+            "---",
+        ] {
+            assert!(split_document(invalid).is_none());
+        }
+        let text = "\u{feff}---\r\nname: test\r\n---\r\nfirst\r\n---\r\nlast";
+        assert_eq!(
+            split_document(text),
+            Some(("name: test\r\n", "first\r\n---\r\nlast"))
+        );
+    }
+
+    #[test]
+    fn offsets_count_instruction_bytes_but_versions_include_front_matter() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("skill/SKILL.md");
+        let header = "---\ndescription: Short\n---\n";
+        let prefix = "a".repeat(8191);
+        let body = format!("{prefix}字\n---\nend");
+        write(dir.path(), "skill/SKILL.md", &format!("{header}{body}"));
+        let skill = load(&path).unwrap();
+        assert_eq!(skill.name, "skill");
+        let catalog = Catalog::from([(skill.name.clone(), skill)]);
+        let page = |offset| activate(&catalog, "skill", "", offset, false);
+        let first = page(0).unwrap().0;
+        assert!(!first.contains("description:"));
+        assert!(first.contains(&prefix) && first.contains("offset=8191"));
+        assert!(page(8192).is_err());
+        assert!(page(8191).unwrap().0.ends_with("字\n---\nend"));
+        std::fs::write(
+            &path,
+            format!("{}{body}", header.replace("Short", "Changed")),
+        )
+        .unwrap();
+        assert!(page(0).is_err());
     }
 
     #[test]

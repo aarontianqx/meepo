@@ -1,1 +1,1 @@
-Give collaborators distinct assignments and preserve source restrictions. Use collaboration tools for results. Check consequential claims and follow up on gaps. For disputed execution evidence load the meepo skill with args history.
+Give distinct assignments, preserve source restrictions and verify results through collaboration tools. For disputed execution evidence load meepo with args history.

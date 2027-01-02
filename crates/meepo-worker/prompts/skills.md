@@ -1,0 +1,1 @@
+Check the skill list before answering. If a workflow matches the task, call load_skill first, even for a brief opinion or an obvious fix. Apply team standards from the skill. Load guides for chosen tools and consult references for missing knowledge.

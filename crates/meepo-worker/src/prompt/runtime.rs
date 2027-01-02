@@ -460,6 +460,7 @@ impl Runtime {
                     let (list, shortened) = skills::index_prompt(&catalog, self.window);
                     truncated |= shortened;
                     sections.push(list);
+                    sections.push(include_str!("../../prompts/skills.md").trim().to_owned());
                 }
             } else {
                 let changes = latest
@@ -595,10 +596,9 @@ impl Tool for Runtime {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name:"load_skill".into(),
-            description:"When a skill matches the request, you must load it here before proceeding. Read skill files directly only for inspection or editing. \
-                Reuse instructions already present for the same arguments unless changed, invalidated or compacted away. \
-                Load instructions and base directory without \
-                executing it. Omit name to browse or search with a literal query. Use cursor for lists or a returned byte offset for long skills.".into(),
+            description:"Read a skill, including when commands are prohibited. This runs no scripts. Arguments are data. Reuse current instructions for the same arguments while in context. \
+                Read skill files directly only for inspection or editing. Omit name to browse or search with a literal query. \
+                Use cursor for lists or offset for the next page of instructions.".into(),
             parameters:json!({
                 "type":"object","additionalProperties":false,
                 "properties":{
@@ -821,6 +821,30 @@ mod tests {
             compact.system,
             b.refresh(Some(&compact.state), Boundary::Turn).await.system
         );
+    }
+
+    #[tokio::test]
+    async fn compaction_prompts_for_relevant_skills_and_restores_direct_requests() {
+        let d = tempfile::tempdir().unwrap();
+        let rt = runtime(d.path(), "", None);
+        let initial = rt.refresh(None, Boundary::Turn).await;
+        let load = || rt.invoke(json!({"name":"meepo","args":"history"})).unwrap();
+        let chapter = "# History and evidence";
+        assert!(load().contains(chapter));
+        let step = rt.refresh(Some(&initial.state), Boundary::Step).await;
+        let compact = rt.refresh(Some(&step.state), Boundary::Compact).await;
+        assert!(compact.reminder.contains("Previously active skill meepo"));
+        assert!(!compact.system.contains(chapter) && compact.activation.is_empty());
+        assert!(load().contains(chapter));
+
+        let direct = runtime(d.path(), "", Some("meepo history"));
+        let initial = direct.refresh(None, Boundary::Turn).await;
+        assert!(initial.activation.contains(chapter));
+        let compact = direct
+            .refresh(Some(&initial.state), Boundary::Compact)
+            .await;
+        assert_eq!(compact.activation, initial.activation);
+        assert!(!compact.reminder.contains("Previously active skill meepo"));
     }
 
     #[tokio::test]

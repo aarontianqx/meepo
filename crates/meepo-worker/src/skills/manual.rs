@@ -4,7 +4,6 @@ use super::Skill;
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 
-const DESCRIPTION: &str = "How Meepo works. Set args to history for past chats or execution evidence, or choose runtime, memory, scheduling, collaboration, messaging, identity or extensions.";
 const GUIDE: &str = include_str!("../../skills/meepo/SKILL.md");
 const CHAPTERS: &[(&str, &str)] = &[
     (
@@ -44,7 +43,7 @@ const CHAPTERS: &[(&str, &str)] = &[
 // The runtime checkpoints a skill by name, regardless of the chapter loaded.
 fn version(chapters: &[(&str, &str)]) -> String {
     let mut hash = Sha256::new();
-    for field in [DESCRIPTION, GUIDE]
+    for field in [GUIDE]
         .into_iter()
         .chain(chapters.iter().flat_map(|&(name, body)| [name, body]))
     {
@@ -54,15 +53,13 @@ fn version(chapters: &[(&str, &str)]) -> String {
     format!("{:x}", hash.finalize())
 }
 
-pub(super) fn skill() -> Skill {
-    static VERSION: LazyLock<String> = LazyLock::new(|| version(CHAPTERS));
-    Skill {
-        name: "meepo".into(),
-        description: DESCRIPTION.into(),
-        version: VERSION.clone(),
-        path: None,
-        hidden: false,
-    }
+pub(super) fn skill() -> Option<Skill> {
+    static MANUAL: LazyLock<Option<Skill>> = LazyLock::new(|| {
+        super::parse(GUIDE, None, version(CHAPTERS))
+            .map_err(|error| tracing::error!(error, "invalid built-in manual"))
+            .ok()
+    });
+    MANUAL.clone()
 }
 
 pub(super) fn page(args: &str) -> &'static str {
@@ -70,20 +67,25 @@ pub(super) fn page(args: &str) -> &'static str {
     CHAPTERS
         .iter()
         .find_map(|&(name, body)| (name == topic).then_some(body))
-        .unwrap_or(GUIDE)
+        .or_else(|| super::split_document(GUIDE).map(|(_, body)| body))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skills::{activate, index_prompt, runtime_catalog};
+    use crate::skills::{activate, index_prompt, problems, runtime_catalog};
 
     #[test]
     fn every_advertised_chapter_loads_alone_without_personal_discovery() {
         let catalog = runtime_catalog(&Default::default(), None);
         let (index, _) = index_prompt(&catalog, 131072);
         assert_eq!(catalog.len(), 1);
-        assert!(!index.contains(GUIDE));
+        let guide = page("");
+        assert!(guide.trim_start().starts_with("# Meepo"));
+        assert!(!index.contains(guide));
+        assert!(index.contains(&catalog["meepo"].description));
+        assert!(problems("meepo", &catalog["meepo"].description).is_empty());
         for &(topic, chapter) in CHAPTERS {
             assert!(GUIDE.contains(&format!("`{topic}`")));
             assert!(index.contains(topic) && !index.contains(chapter));
@@ -93,13 +95,25 @@ mod tests {
             assert_eq!(revision, catalog["meepo"].version);
         }
         for arg in ["", "help", "history extra", "../history.md"] {
-            assert_eq!(page(arg), GUIDE);
+            assert_eq!(page(arg), guide);
         }
     }
 
     #[test]
+    fn manual_is_also_discoverable_as_an_ordinary_skill() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SKILL.md");
+        std::fs::write(&path, GUIDE).unwrap();
+        let copy = crate::skills::load(&path).unwrap();
+        let builtin = skill().unwrap();
+        assert_eq!(copy.name, "meepo");
+        assert_eq!(copy.description, builtin.description);
+        assert!(!copy.hidden);
+    }
+
+    #[test]
     fn renaming_or_revising_any_chapter_invalidates_the_manual() {
-        let current = skill().version;
+        let current = skill().unwrap().version;
         for i in 0..CHAPTERS.len() {
             let mut changed = CHAPTERS.to_vec();
             changed[i].1 = "updated";

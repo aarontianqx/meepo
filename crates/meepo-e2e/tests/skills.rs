@@ -96,8 +96,10 @@ async fn a_skill_body_reaches_the_model_but_never_the_tool_event() {
         assert!(report.contains("systemBytes"));
     }
     let seen = models.seen.lock().unwrap().clone();
-    assert!(format!("{:?}", seen[1].last()).contains("Instructions."));
+    let loaded = format!("{:?}", seen[1].last());
+    assert!(loaded.contains("Instructions.") && !loaded.contains("description: Ships"));
     let explicit = format!("{:?}", seen[2].last());
+    assert!(!explicit.contains("description: Ships"));
     assert!(explicit.contains("safe argument") && explicit.contains("Instructions."));
     worker.stop().await;
 }

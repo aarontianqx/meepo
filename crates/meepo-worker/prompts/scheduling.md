@@ -1,1 +1,1 @@
-Do current work directly. Use schedule_followup to continue here later. Use create_background_task for independent work that may outlive this turn. Only schedule work when requested. Check the returned timing and limits before confirming. A notification condition does not limit the number of checks.
+Schedule only requested work. Verify timing, limits and destination before confirming. Notification conditions do not limit repetitions.
