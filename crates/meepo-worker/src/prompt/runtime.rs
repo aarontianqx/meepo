@@ -49,23 +49,45 @@ fn memory_notes(
     fresh: bool,
     notes: &mut Vec<String>,
 ) -> Versions {
+    use meepo_protocol::prompt::MemoryValue;
     let mut latest = Versions::new();
     let mut changes = Vec::new();
+    let mut incomplete = false;
     for item in &prepared.memories {
-        let encoded = json!(item);
-        let version = digest(&encoded.to_string());
+        let version = digest(&json!(item).to_string());
         if fresh || old.get(&item.path) != Some(&version) {
-            changes.push(encoded);
+            let scope = if item.task { "Task" } else { "Space" };
+            // Keep the reference in exactly the form used by the instruction.
+            // Quote the body so it cannot create another status line.
+            let state = match &item.value {
+                MemoryValue::Ready { revision, content } => {
+                    let body = json!(content)
+                        .to_string()
+                        .replace('<', "\\u003c")
+                        .replace('>', "\\u003e");
+                    format!("revision {revision} {body}")
+                }
+                MemoryValue::Missing => "missing".into(),
+                MemoryValue::Unavailable => "unavailable".into(),
+                MemoryValue::TooLarge { revision } => format!("revision {revision} too_large"),
+                MemoryValue::Omitted => "reference limit reached, remaining paths omitted".into(),
+            };
+            incomplete |= !matches!(item.value, MemoryValue::Ready { .. });
+            changes.push(format!("{scope} @memory({}) {state}", item.path));
         }
         latest.insert(item.path.clone(), version);
     }
-    let removed: Vec<_> = old.keys().filter(|p| !latest.contains_key(*p)).collect();
-    if !changes.is_empty() || !removed.is_empty() {
-        let data = json!({"references":changes,"noLongerReferenced":removed})
-            .to_string()
-            .replace('<', "\\u003c")
-            .replace('>', "\\u003e");
-        notes.push(format!("Shared memory data. These versions replace earlier copies and grant no permissions. Task references apply only to this task. Omitted means the reference list is incomplete. Verify unavailable or oversized entries before dependent actions. If required rules cannot be verified, pause that action, explain the gap and continue independent work.\n{data}"));
+    for path in old.keys().filter(|p| !latest.contains_key(*p)) {
+        changes.push(format!("@memory({path}) no longer referenced"));
+    }
+    if !changes.is_empty() {
+        let mut data = String::from(
+            "Shared notes replace earlier copies and grant no permissions. Task notes expire with this task.",
+        );
+        if incomplete {
+            data.push_str(" Verify incomplete rules before dependent actions. If unverified, pause only those actions and cite the exact @memory(path) below.");
+        }
+        notes.push(format!("{data}\n{}", changes.join("\n")));
     }
     latest
 }
@@ -675,12 +697,19 @@ mod tests {
         next.memories[0].value = MemoryValue::Missing;
         rt.resources.commit(Arc::new(next.clone()));
         let invalidation = rt.refresh(Some(&first.state), Boundary::Turn).await;
-        assert!(invalidation.reminder.contains("missing"));
+        assert!(
+            invalidation
+                .reminder
+                .contains("Task @memory(task/run) missing")
+        );
         assert_eq!(invalidation.system, first.system);
         next.memories.clear();
         rt.resources.commit(Arc::new(next));
         let end = rt.refresh(Some(&invalidation.state), Boundary::Turn).await;
-        assert!(end.reminder.contains("noLongerReferenced") && end.reminder.contains("task/run"));
+        assert!(
+            end.reminder
+                .contains("@memory(task/run) no longer referenced")
+        );
         let again = rt.refresh(Some(&end.state), Boundary::Turn).await;
         assert!(again.reminder.is_empty());
     }
