@@ -16,7 +16,7 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-const SECTION: usize = 8192;
+const SECTION: usize = 16 * 1024;
 const GUIDANCE: &str = include_str!("../../prompts/guidance.md");
 
 type Versions = BTreeMap<String, String>;
@@ -75,16 +75,18 @@ impl Runtime {
         })
     }
 
-    fn worker(&self) -> std::io::Result<String> {
+    fn worker(&self) -> std::io::Result<(String, bool)> {
         use std::io::Read;
         let Some(path) = &self.sources.instructions_file else {
-            return Ok(String::new());
+            return Ok((String::new(), false));
         };
         if path.metadata().is_ok_and(|m| !m.is_file()) {
             return Err(std::io::ErrorKind::InvalidInput.into());
         }
         let file = match std::fs::File::open(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((String::new(), false));
+            }
             result => result?,
         };
         if !file.metadata()?.is_file() {
@@ -96,9 +98,10 @@ impl Runtime {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
         if text.is_empty() {
-            return Ok(String::new());
+            return Ok((String::new(), false));
         }
-        let body = if text.len() > SECTION {
+        let truncated = text.len() > SECTION;
+        let body = if truncated {
             format!(
                 "{}\n[truncated; read the rest at {} before acting. Revision {}]",
                 &text[..text.floor_char_boundary(SECTION)],
@@ -108,7 +111,10 @@ impl Runtime {
         } else {
             text
         };
-        Ok(format!("Worker instructions ({})\n{body}", path.display()))
+        Ok((
+            format!("Worker instructions ({})\n{body}", path.display()),
+            truncated,
+        ))
     }
 
     fn scan(&self, old: Option<Snapshot>, at: Boundary) -> ContextUpdate {
@@ -156,9 +162,9 @@ impl Runtime {
                 ));
             }
         }
-        let (worker, failed) = match self.worker() {
-            Ok(text) => (text, false),
-            Err(_) => (old.worker.clone(), true),
+        let (worker, worker_truncated, failed) = match self.worker() {
+            Ok((text, truncated)) => (text, truncated, false),
+            Err(_) => (old.worker.clone(), old.truncated, true),
         };
         if failed && (fresh || !old.failed) {
             notes.push("Worker instructions unavailable. Retain any last valid rules and clarify before risky operations.".into());
@@ -227,10 +233,8 @@ impl Runtime {
         if at == Boundary::Compact {
             notes.push("Earlier execution records may remain on this Worker. For exact pre-compaction evidence load_skill with name meepo and args history, then use meepo history with --here.".into());
         }
-        let truncated = global.len() > SECTION
-            || space.len() > SECTION
-            || worker.len() > SECTION
-            || old.truncated;
+        let truncated =
+            global.len() > SECTION || space.len() > SECTION || worker_truncated || old.truncated;
         let system = if fresh {
             sections.join("\n\n")
         } else {
@@ -557,6 +561,45 @@ mod tests {
             131072,
         )
     }
+    #[tokio::test]
+    async fn instruction_budget_is_per_source_and_respects_utf8_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rules");
+        let full = "a".repeat(16 * 1024);
+        std::fs::write(&path, &full).unwrap();
+        let rt = runtime(dir.path(), &full, None);
+        let initial = rt.refresh(None, Boundary::Turn).await;
+        assert_eq!(initial.system.matches(&full).count(), 2);
+        assert_eq!(initial.state["truncated"], false);
+
+        let prefix = "x".repeat(full.len() - 1);
+        let long = format!("{prefix}界{full}");
+        std::fs::write(path, &long).unwrap();
+        let rt = runtime(dir.path(), &long, None);
+        let next = rt.refresh(None, Boundary::Turn).await;
+        assert!(next.system.contains("source=Global, offset=16383"));
+        assert!(
+            next.system
+                .contains(&format!("{prefix}\n[truncated; read the rest at "))
+        );
+        assert_eq!(next.state["truncated"], true);
+        let page = Instructions((*rt.prepared).clone())
+            .call(
+                "read",
+                json!({"source":"Global","offset":16383}),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(!page.is_error);
+        assert_eq!(
+            page.text,
+            format!(
+                "界{}\n[truncated; continue with offset=32767]",
+                &full[..16381]
+            )
+        );
+    }
+
     #[tokio::test]
     async fn window_changes_are_checkpointed_without_rewriting_the_prefix() {
         let dir = tempfile::tempdir().unwrap();
