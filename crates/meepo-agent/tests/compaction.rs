@@ -673,3 +673,51 @@ async fn auto_compaction_preserves_the_current_plan_once_and_keeps_it_local() {
     assert!(!last.system.contains("Approval"));
     assert_eq!(Journal::open(&path).unwrap().1, agent.messages());
 }
+
+#[tokio::test]
+async fn repeated_compaction_keeps_decisions_out_of_user_turns_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    for (i, decision) in ["Draft only", "Correction: read only", "Continue read only"]
+        .iter()
+        .enumerate()
+    {
+        let (mut journal, _) = Journal::open(&path).unwrap();
+        journal
+            .append_message(&Message::user_text(decision))
+            .unwrap();
+        for _ in 0..8 {
+            journal
+                .append_message(&Message::user_text(&"material ".repeat(100)))
+                .unwrap();
+        }
+        drop(journal);
+        let record = format!("## Session decisions\n{decision}\n## Critical context\nprogress {i}");
+        let model = Scripted::new(vec![vec![(0, assistant(vec![text(&record)]))]]);
+        let (mut agent, _) = Agent::resume(
+            model.clone(),
+            tools(no_cancellations()),
+            &path,
+            16384,
+            settings(),
+        )
+        .unwrap();
+        assert!(
+            agent
+                .manual_compact("", &CancellationToken::new(), |_| {})
+                .await
+                .unwrap()
+        );
+        let requests = model.requests.lock().unwrap();
+        let input = meepo_agent::conversation_text(&requests[0].messages);
+        assert!(input.contains(decision));
+        if i > 0 {
+            assert_eq!(input.matches("<previous-decisions>").count(), 1);
+            assert!(input.contains(&format!("progress {}", i - 1)));
+            assert!(!input.contains("[Summary of earlier events]"));
+        }
+        if i == 2 {
+            assert!(!input.contains("Draft only"));
+        }
+    }
+}

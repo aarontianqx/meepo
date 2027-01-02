@@ -415,6 +415,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             ..
         }
     );
+    let resources = prompt::Resources::live(prepared.clone(), env.link.clone(), handle);
     let team = if let (Some(pool), Task::Session { .. }) = (&env.child_pool, &run.task) {
         let root = path.with_extension("agents");
         let ctx = crate::team::Context {
@@ -432,7 +433,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
             image_input: run.image_input,
             timezone: prepared.timezone.clone(),
             limits: env.instruction_limits,
-            prepared: prepared.clone(),
+            resources: resources.clone(),
             sources: env.sources.clone(),
             inherited: tools
                 .iter()
@@ -474,7 +475,8 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
         Task::Ticket { .. } => Delivery::TicketResult,
     };
     let runtime = prompt::Runtime::new(
-        prepared.clone(),
+        resources,
+        &tools,
         env.sources.clone(),
         ledger.clone(),
         format!(
@@ -488,7 +490,7 @@ async fn turn(env: &RunEnv, run: &AcceptedRun) -> CanonicalEvent {
     tools.insert("load_skill".into(), runtime.clone());
     tools.insert(
         "read_instructions".into(),
-        Arc::new(prompt::Instructions(prepared.clone())),
+        Arc::new(prompt::Instructions(runtime.clone())),
     );
     if prepared.conditional {
         tools.insert("finish_silently".into(), Arc::new(prompt::FinishSilently));

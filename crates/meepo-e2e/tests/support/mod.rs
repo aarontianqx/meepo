@@ -135,6 +135,7 @@ impl Stack {
             echo_tool: true,
             heartbeat_sec: 1,
             recovery_seconds: 600,
+            memory_limit: None,
             turn_timeout_seconds: None,
             ticket_timeout_seconds: 7200,
             feishu_base_url,

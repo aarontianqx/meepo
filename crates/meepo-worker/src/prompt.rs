@@ -10,6 +10,8 @@ pub struct Sources {
     pub trusted_project_roots: Vec<PathBuf>,
     pub instructions_file: Option<PathBuf>,
 }
+mod resources;
+pub(crate) use resources::Resources;
 mod runtime;
 pub use runtime::{Instructions, Runtime};
 /// The server's half of the prompt for the run; fails with the server's own message.

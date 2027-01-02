@@ -9,8 +9,9 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
     ) AS adjacent
 $$;
 
+-- Reconstructing all pairs for every row is expensive even on small tables of long notes.
 CREATE FUNCTION memory_terms(path text, description text, keywords jsonb, content text)
-RETURNS text[] LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+RETURNS text[] LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE COST 5000
     RETURN search_pairs(concat_ws(' ', path, description,
         (SELECT string_agg(value, ' ') FROM jsonb_array_elements_text(keywords)), content));
 

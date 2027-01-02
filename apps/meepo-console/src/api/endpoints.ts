@@ -1,7 +1,6 @@
 import type { WindowInfo, WindowChange, Handover } from './contract.generated';
 /** Typed wrappers for every control-plane endpoint the console uses. */
 
-import { MEMORY_MAX_ENTRIES } from './contract.generated';
 import type {
   AbortResponse,
   BindingInput,
@@ -191,11 +190,17 @@ export const api = {
   cancelSchedule: (id: string) => request<Schedule>('POST', `/api/schedules/${enc(id)}/cancel`),
 
   // Memory
-  listMemory: (spaceId: string) =>
-    request<MemoryMetadata[]>(
-      'GET',
-      `/api/memory?spaceId=${enc(spaceId)}&limit=${MEMORY_MAX_ENTRIES}`
-    ),
+  listMemory: async (spaceId: string) => {
+    const entries = new Map<string, MemoryMetadata>();
+    for (let cursor = 0; ; cursor += 500) {
+      const page = await request<MemoryMetadata[]>(
+        'GET',
+        `/api/memory?spaceId=${enc(spaceId)}&limit=500&cursor=${cursor}`
+      );
+      for (const entry of page) entries.set(entry.path, entry);
+      if (page.length < 500) return [...entries.values()];
+    }
+  },
   searchMemory: (spaceId: string, query: string) =>
     request<MemorySearchHit[]>(
       'GET',

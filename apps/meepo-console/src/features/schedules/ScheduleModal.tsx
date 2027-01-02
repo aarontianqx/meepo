@@ -208,7 +208,10 @@ export function ScheduleModal({
 
       {actionKind === 'create_ticket' ? (
         <>
-          <Field label='Task for the agent'>
+          <Field
+            label='Task for the agent'
+            hint='Use @memory(path) to include a shared note when the task runs.'
+          >
             <Textarea
               value={objective}
               onChange={(e) => setObjective(e.target.value)}
@@ -258,8 +261,8 @@ export function ScheduleModal({
             label='Message to the agent'
             hint={
               actionKind === 'resume_window'
-                ? 'Survives conversation resets. Include everything needed to start from scratch.'
-                : 'Closing this conversation cancels its follow-ups.'
+                ? 'Survives conversation resets. Include any required notes with @memory(path).'
+                : 'Closing the conversation cancels follow-ups. Include notes with @memory(path).'
             }
           >
             <Textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} />

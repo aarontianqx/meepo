@@ -67,6 +67,8 @@ pub(crate) async fn check(pool: &PgPool) -> Result<(), OpenError> {
            AND has_table_privilege('dispatch_spaces','SELECT')
            AND has_table_privilege('readable_attachments','SELECT')
            AND has_function_privilege('window_audience(windows)','EXECUTE')
+           AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('schedule_fires') AND attname='memory_paths' AND NOT attisdropped)
+           AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('event_deliveries') AND attname='memory_paths' AND NOT attisdropped)
            AND has_function_privilege('window_visible(text,text)','EXECUTE')
            AND has_function_privilege('sender_blocked(text,text)','EXECUTE')
            AND has_function_privilege('schedule_visible(schedules,text)','EXECUTE')

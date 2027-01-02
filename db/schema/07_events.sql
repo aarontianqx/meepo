@@ -15,6 +15,7 @@ CREATE TABLE event_routes (
     PRIMARY KEY (source_id, route)
 );
 CREATE TABLE event_deliveries (
+    memory_paths text[] NOT NULL DEFAULT '{}',
     source_id text NOT NULL REFERENCES event_sources(id) ON DELETE CASCADE,
     delivery text NOT NULL,
     route text NOT NULL,

@@ -1,0 +1,1 @@
+Use managed background bash for long commands and temporary services. Keep commands foregrounded in their shell. Verify readiness or exit status, using process_output when needed now. Explain continuing work, handle completion once and stop unused services.

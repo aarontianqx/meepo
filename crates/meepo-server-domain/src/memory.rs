@@ -9,18 +9,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::ports::{MemoryStore, MemoryWrite};
 
-/// Active entries a space may hold.
-pub const MEMORY_MAX_ENTRIES: usize = 500;
+use crate::MemoryQuery;
 const CONTENT_MAX_BYTES: usize = 1_048_576;
 const DESCRIPTION_MAX_CHARS: usize = 200;
 const KEYWORDS_MAX: usize = 10;
 const KEYWORD_MAX_CHARS: usize = 32;
-const QUERY_MAX_CHARS: usize = 200;
-pub(crate) const WINDOW_MAX_BYTES: u64 = 32_768;
-const SNIPPETS_MAX: usize = 3;
-const SNIPPET_CHARS: usize = 200;
-const SNIPPET_LEAD_CHARS: usize = 60;
 
+pub(crate) const WINDOW_MAX_BYTES: u64 = 32_768;
 /// What a caller sends to create or change an entry; `path` comes from the URL or the tool.
 #[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct MemoryWriteInput {
@@ -68,10 +63,13 @@ impl MemoryService {
         space_id: &str,
         prefix: Option<&str>,
         limit: Option<u64>,
+        cursor: u32,
     ) -> Result<Vec<MemoryMetadata>, DomainError> {
         let prefix = check_prefix(prefix)?;
         let limit = bounded(limit, 100, 500)?;
-        self.store.list_memory(space_id, prefix, limit).await
+        self.store
+            .list_memory(space_id, prefix, limit, cursor)
+            .await
     }
 
     pub async fn search(
@@ -82,9 +80,7 @@ impl MemoryService {
         limit: Option<u64>,
     ) -> Result<Vec<MemorySearchHit>, DomainError> {
         let limit = bounded(limit, 20, 100)? as usize;
-        let mut hits = self.ranked(space_id, query, prefix).await?;
-        hits.truncate(limit);
-        Ok(hits)
+        self.ranked(space_id, query, prefix, 0, limit).await
     }
 
     pub(crate) async fn ranked(
@@ -92,24 +88,14 @@ impl MemoryService {
         space_id: &str,
         query: &str,
         prefix: Option<&str>,
+        cursor: usize,
+        limit: usize,
     ) -> Result<Vec<MemorySearchHit>, DomainError> {
         let query = query.trim();
-        if query.is_empty() || query.chars().count() > QUERY_MAX_CHARS {
-            return Err(DomainError::Validation(
-                "query must have 1-200 characters".to_owned(),
-            ));
-        }
         let prefix = check_prefix(prefix)?;
-        let found = self.store.find_memory(space_id, query, prefix).await?;
-        let mut hits: Vec<MemorySearchHit> = found.into_iter().map(|e| rank(e, query)).collect();
-        hits.sort_by(|a, b| {
-            b.meta
-                .pinned
-                .cmp(&a.meta.pinned)
-                .then_with(|| score(&b.matched_fields).cmp(&score(&a.matched_fields)))
-                .then_with(|| a.meta.path.cmp(&b.meta.path))
-        });
-        Ok(hits)
+        self.store
+            .find_memory(space_id, MemoryQuery::new(query, cursor, limit)?, prefix)
+            .await
     }
 
     pub async fn read(
@@ -270,7 +256,7 @@ fn is_segment(segment: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-fn is_path(path: &str) -> bool {
+pub(crate) fn is_path(path: &str) -> bool {
     let segments: Vec<&str> = path.split('/').collect();
     (1..=5).contains(&segments.len()) && segments.iter().all(|s| is_segment(s))
 }
@@ -362,68 +348,6 @@ fn cut_window(entry: MemoryEntry, offset: u64, limit: u64) -> MemoryWindow {
     }
 }
 
-const FIELD_WEIGHTS: [(&str, u32); 4] = [
-    ("path", 8),
-    ("description", 4),
-    ("keywords", 2),
-    ("content", 1),
-];
-
-fn score(fields: &[String]) -> u32 {
-    FIELD_WEIGHTS
-        .iter()
-        .filter(|(name, _)| fields.iter().any(|f| f == name))
-        .map(|(_, weight)| weight)
-        .sum()
-}
-
-/// One character per character, so indexes line up with the original text.
-fn fold(text: &str) -> Vec<char> {
-    text.chars()
-        .map(|c| c.to_lowercase().next().unwrap_or(c))
-        .collect()
-}
-
-fn find_from(haystack: &[char], needle: &[char], from: usize) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    (from..=haystack.len() - needle.len()).find(|&i| haystack[i..i + needle.len()] == *needle)
-}
-
-fn rank(entry: MemoryEntry, query: &str) -> MemorySearchHit {
-    let needle = fold(query);
-    let keywords = entry.meta.keywords.join(" ");
-    let content = fold(&entry.content);
-    let matched_fields = [
-        ("path", fold(&entry.meta.path)),
-        ("description", fold(&entry.meta.description)),
-        ("keywords", fold(&keywords)),
-        ("content", content.clone()),
-    ]
-    .into_iter()
-    .filter(|(_, text)| find_from(text, &needle, 0).is_some())
-    .map(|(name, _)| name.to_owned())
-    .collect();
-    let original: Vec<char> = entry.content.chars().collect();
-    let mut snippets = Vec::new();
-    let mut at = 0;
-    while snippets.len() < SNIPPETS_MAX {
-        let Some(found) = find_from(&content, &needle, at) else {
-            break;
-        };
-        let start = found.saturating_sub(SNIPPET_LEAD_CHARS);
-        let end = (start + SNIPPET_CHARS).min(original.len());
-        snippets.push(original[start..end].iter().collect());
-        at = (found + needle.len()).max(start + SNIPPET_CHARS);
-    }
-    MemorySearchHit {
-        meta: entry.meta,
-        matched_fields,
-        snippets,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,15 +396,5 @@ mod tests {
         let narrow = cut_window(entry("重试"), 0, 1);
         assert_eq!(narrow.entry.content, "重");
         assert_eq!(narrow.next_offset, 3);
-    }
-
-    #[test]
-    fn ranking_prefers_path_matches_and_snippets_keep_case() {
-        let mut e = entry("The Retry policy retries twice.");
-        e.meta.path = "retry/policy".to_owned();
-        let hit = rank(e, "RETRY");
-        assert_eq!(hit.matched_fields, ["path", "content"]);
-        assert_eq!(hit.snippets, ["The Retry policy retries twice."]);
-        assert_eq!(score(&hit.matched_fields), 9);
     }
 }

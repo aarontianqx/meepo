@@ -94,6 +94,11 @@ impl Field for String {
         row.try_get(i)
     }
 }
+impl Field for Vec<String> {
+    fn decode(row: &PgRow, i: usize) -> Result<Self> {
+        row.try_get(i)
+    }
+}
 impl Field for Vec<u8> {
     fn decode(row: &PgRow, i: usize) -> Result<Self> {
         row.try_get(i)
@@ -177,6 +182,19 @@ impl Statement<'_> {
     }
     pub async fn execute(&self, params: Params<'_>) -> Result<u64> {
         self.db.execute(&self.sql, params).await
+    }
+    pub async fn visit(
+        &self,
+        params: Params<'_>,
+        mut visit: impl FnMut(&Row) -> std::result::Result<(), crate::error::StoreError>,
+    ) -> std::result::Result<(), crate::error::StoreError> {
+        use futures::TryStreamExt;
+        let mut db = self.db.0.lock().await;
+        let mut rows = sqlx::query_with(&self.sql, arguments(params)?).fetch(&mut **db);
+        while let Some(row) = rows.try_next().await? {
+            visit(&Row(row))?;
+        }
+        Ok(())
     }
     pub async fn rows(&self, params: Params<'_>) -> Result<std::vec::IntoIter<Row>> {
         Ok(sqlx::query_with(&self.sql, arguments(params)?)

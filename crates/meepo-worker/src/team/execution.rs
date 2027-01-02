@@ -324,20 +324,17 @@ impl Team {
             role,
             include_str!("../../prompts/delegation.md").trim()
         );
-        let mut prepared = ctx.prepared.clone();
-        prepared.skill = None;
-        prepared.window = None;
-        prepared.conditional = false;
-        tools.insert(
-            "read_instructions".into(),
-            Arc::new(crate::prompt::Instructions(prepared.clone())),
-        );
         let runtime = crate::prompt::Runtime::new(
-            prepared,
+            ctx.resources.delegate(),
+            &tools,
             ctx.sources.clone(),
             ledger.clone(),
             system,
             ctx.window,
+        );
+        tools.insert(
+            "read_instructions".into(),
+            Arc::new(crate::prompt::Instructions(runtime.clone())),
         );
         tools.insert("update_plan".into(), Arc::new(meepo_agent::UpdatePlan));
         tools.insert("load_skill".into(), runtime.clone());

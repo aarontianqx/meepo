@@ -87,7 +87,7 @@ impl Paths {
         Ok(Endpoint {
             listener,
             socket: self.socket.clone(),
-            _lock: lock,
+            lock,
         })
     }
 }
@@ -95,7 +95,7 @@ impl Paths {
 pub(super) struct Endpoint {
     pub listener: UnixListener,
     socket: PathBuf,
-    _lock: File,
+    lock: File,
 }
 
 impl Drop for Endpoint {
@@ -107,6 +107,9 @@ impl Drop for Endpoint {
         {
             let _ = fs::remove_file(&self.socket);
         }
+        // Another thread may have forked a child that still holds the descriptor
+        // until exec. Release our directory lock before an immediate restart.
+        let _ = self.lock.unlock();
     }
 }
 

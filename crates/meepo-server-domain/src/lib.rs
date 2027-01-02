@@ -19,6 +19,10 @@ mod limits;
 mod link;
 mod media;
 mod memory;
+mod memory_refs;
+mod memory_search;
+pub use memory_refs::{REFERENCE_BYTES, memory_paths, resolve_memories};
+pub use memory_search::MemoryQuery;
 mod memory_tools;
 mod orchestration;
 mod platform;
@@ -55,7 +59,7 @@ pub use im_send::ImSend;
 pub use limits::SlidingLimit;
 pub use link::{LiveBus, LiveDelta, WorkerLink};
 pub use media::{MediaRequest, MediaService};
-pub use memory::{MEMORY_MAX_ENTRIES, MemoryService, MemoryWindow, MemoryWriteInput, ReadWindow};
+pub use memory::{MemoryService, MemoryWindow, MemoryWriteInput, ReadWindow};
 pub use orchestration::{Orchestration, orchestration_tools};
 pub use platform::{
     ChatPlatform, MEDIA_MAX_BYTES, Media, Platforms, PostTarget, PostedCard, Upload,

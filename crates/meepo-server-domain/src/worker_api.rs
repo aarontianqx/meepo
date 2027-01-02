@@ -402,6 +402,7 @@ impl WorkerApi {
             }
         };
         Ok(PrepareResult {
+            memories: source.memories,
             links: source.links,
             window: source.window,
             conditional: source.conditional,

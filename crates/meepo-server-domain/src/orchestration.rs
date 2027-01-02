@@ -177,7 +177,7 @@ fn schedule_fields(immediate: bool) -> Value {
     json!({
         "timing":{
             "oneOf":forms,
-            "description":"after for a one-time delay, at for a specific instant, interval for elapsed time, cron for recurring wall clock times. For exactly one check prefer after or at."
+            "description":"Once: after (delay) or at (instant). Repeat: interval (elapsed) or cron (wall clock)."
         },
         "notification":{
             "enum":["always","when_needed"],
@@ -193,7 +193,7 @@ fn schedule_fields(immediate: bool) -> Value {
         },
         "maxFires":{
             "type":"integer","minimum":0,
-            "description":"Set this for every bounded recurrence, even when reporting only changes. Count checks including skips, independently of messages. Omit only for indefinite recurrence or one-shot timing. Zero clears on update."
+            "description":"Required for bounded recurrence. Counts checks including skips, regardless of notification. Zero clears on update."
         }
     })
 }

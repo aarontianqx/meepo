@@ -140,7 +140,7 @@ async fn deliveries(db: &Connection, s: &Source, run: &str) -> Db<Vec<String>> {
 
 async fn drain(db: &Connection, s: &Source, now: i64) -> Db<()> {
     let pending = db.statement(
-        "SELECT delivery,route,busy,merge_key,prompt FROM event_deliveries WHERE source_id=$1 AND
+        "SELECT delivery,route,busy,merge_key,prompt,memory_paths FROM event_deliveries WHERE source_id=$1 AND
             run_id IS NULL AND outcome IS NULL ORDER BY ordinal LIMIT 100",
     );
     for row in pending.rows(params![s.id]).await? {
@@ -149,6 +149,7 @@ async fn drain(db: &Connection, s: &Source, now: i64) -> Db<()> {
         let busy: String = row.get(2)?;
         let merge: Option<String> = row.get(3)?;
         let text: String = row.get(4)?;
+        let paths: Vec<String> = row.get(5)?;
         let Some(session_id) = session_for(db, s, &route, now).await? else {
             call(db,s,"settle",&json!({"delivery":delivery,"route":route,"status":"dropped","error":"archived","started":false}),now).await?;
             db.execute(
@@ -179,8 +180,8 @@ async fn drain(db: &Connection, s: &Source, now: i64) -> Db<()> {
             .one(
                 "SELECT r.id FROM event_deliveries d JOIN runs r ON r.id=d.run_id
              WHERE d.source_id=$1 AND d.merge_key=$2 AND r.session_id=$3
-               AND r.status='queued' AND d.busy=$4 LIMIT 1",
-                params![s.id, merge, session_id, busy],
+               AND r.status='queued' AND d.busy=$4 AND d.memory_paths=$5 LIMIT 1",
+                params![s.id, merge, session_id, busy, paths],
                 |r| r.get::<_, String>(0),
             )
             .await
@@ -244,7 +245,7 @@ pub(crate) async fn steer(db: &Connection, run: &str, next: &str) -> Db<bool> {
         .one(
             "SELECT EXISTS(SELECT FROM event_deliveries a JOIN event_deliveries b
          ON a.source_id=b.source_id AND a.route=b.route JOIN event_sources s ON s.id=a.source_id
-         WHERE a.run_id=$1 AND b.run_id=$2 AND b.busy='steer' AND s.mode='active')",
+         WHERE a.run_id=$1 AND b.run_id=$2 AND a.memory_paths=b.memory_paths AND b.busy='steer' AND s.mode='active')",
             params![run, next],
             |r| r.get(0),
         )
@@ -496,19 +497,36 @@ async fn apply(db: &Connection, op: Operation) -> Db<Value> {
                 return Err(invalid().into());
             }
             let merge = d.get("merge").map(|_| field("merge", 256)).transpose()?;
+            // Only the plugin's static instructions can declare dependencies. The
+            // payload-bearing prompt must never opt itself into additional context.
+            let instructions = d
+                .get("instructions")
+                .map(|_| field("instructions", 16384))
+                .transpose()?
+                .unwrap_or_default();
+            let payload = field("prompt", 65536)?;
+            let text = if instructions.is_empty() {
+                payload.to_owned()
+            } else {
+                format!("{instructions}\n{payload}")
+            };
+            if text.len() > 65536 {
+                return Err(invalid().into());
+            }
             db.execute(
                 "INSERT INTO event_deliveries
-                 (source_id,delivery,route,busy,merge_key,prompt,check_completion,created_at)
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(source_id,delivery) DO NOTHING",
+                 (source_id,delivery,route,busy,merge_key,prompt,check_completion,created_at,memory_paths)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(source_id,delivery) DO NOTHING",
                 params![
                     s.id,
                     field("id", 256)?,
                     field("route", 256)?,
                     busy,
                     merge,
-                    field("prompt", 65536)?,
+                    text,
                     d["check"].as_bool().unwrap_or(false),
-                    now
+                    now,
+                    meepo_server_domain::memory_paths(instructions)
                 ],
             )
             .await?;

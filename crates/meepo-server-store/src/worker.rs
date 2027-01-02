@@ -755,7 +755,7 @@ impl WorkerStore for PgStore {
 
     async fn prompt_source(&self, run_id: &str) -> Result<PromptSource, DomainError> {
         let run_id = run_id.to_owned();
-        self.read(move |conn| Box::pin(async move {
+        let mut source=self.read(move |conn| Box::pin(async move {
             let run = load_run(conn, &run_id).await?;
             let mut space = load_space(conn, &run.space_id).await?;
             let mut window = None;
@@ -796,7 +796,17 @@ impl WorkerStore for PgStore {
                 ).await
                 .optional()?
                 .filter(|text| !text.is_empty());
+            // Coalesced event deliveries always share one dependency list.
+            let paths = conn.one(
+                "SELECT memory_paths FROM schedule_fires WHERE work_id=$1
+                 UNION ALL SELECT memory_paths FROM event_deliveries WHERE run_id=$1 LIMIT 1",
+                params![run.ticket_id.as_ref().unwrap_or(&run.id)],
+                |r| r.get::<_, Vec<String>>(0),
+            ).await.optional()?.unwrap_or_default();
             Ok(PromptSource {
+                memories: meepo_server_domain::resolve_memories(
+                    space.instructions.as_deref().unwrap_or_default(), paths,
+                ),
                 window,
                 conditional: crate::schedules::conditional(conn, &run).await?,
                 skill: skill_command(conn, &run).await?,
@@ -806,7 +816,12 @@ impl WorkerStore for PgStore {
                 origin,
             })
         }))
-        .await
+        .await?;
+        // A failed optional resource read must not poison the instruction transaction.
+        if !source.memories.is_empty() {
+            crate::memory::hydrate(self, source.space.id.clone(), &mut source.memories).await;
+        }
+        Ok(source)
     }
 
     async fn freeze_identity(

@@ -49,9 +49,10 @@ async fn main() -> Result<()> {
         .context("MEEPO_SECRET_KEY")?,
         echo_tool: false,
         heartbeat_sec: 15,
-        recovery_seconds: seconds("MEEPO_RECOVERY_SECONDS")?.unwrap_or(600),
-        turn_timeout_seconds: seconds("MEEPO_TURN_TIMEOUT_SECONDS")?,
-        ticket_timeout_seconds: seconds("MEEPO_TICKET_TIMEOUT_SECONDS")?.unwrap_or(7200),
+        recovery_seconds: positive("MEEPO_RECOVERY_SECONDS")?.unwrap_or(600),
+        memory_limit: positive("MEEPO_MEMORY_MAX_ENTRIES")?,
+        turn_timeout_seconds: positive("MEEPO_TURN_TIMEOUT_SECONDS")?,
+        ticket_timeout_seconds: positive("MEEPO_TICKET_TIMEOUT_SECONDS")?.unwrap_or(7200),
         feishu_rescan: Duration::from_secs(10),
         feishu_base_url: env("MEEPO_FEISHU_BASE_URL")
             .ok()
@@ -78,13 +79,13 @@ fn flag(name: &str) -> bool {
     matches!(env(name).as_deref(), Ok("1" | "true"))
 }
 
-fn seconds(name: &str) -> Result<Option<u32>> {
+fn positive(name: &str) -> Result<Option<u32>> {
     std::env::var_os(name)
         .map(|v| {
             v.to_string_lossy()
                 .parse::<std::num::NonZeroU32>()
                 .map(u32::from)
-                .with_context(|| format!("{name} must be a positive number of seconds"))
+                .with_context(|| format!("{name} must be a positive integer"))
         })
         .transpose()
 }

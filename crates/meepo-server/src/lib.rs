@@ -51,6 +51,7 @@ pub struct Config {
     /// Seconds between worker heartbeats; a run lease lasts three of them.
     pub recovery_seconds: u32,
     pub heartbeat_sec: u32,
+    pub memory_limit: Option<u32>,
     pub turn_timeout_seconds: Option<u32>,
     pub ticket_timeout_seconds: u32,
     /// Where the Feishu OpenAPI lives; the real one when absent. Tests point it at a fake.
@@ -113,6 +114,7 @@ pub async fn start_with_clock(
         PgStore::open(&config.database_url, config.secret_key)
             .await?
             .with_recovery(config.recovery_seconds)
+            .with_memory_limit(config.memory_limit)
             .with_timeouts(config.turn_timeout_seconds, config.ticket_timeout_seconds),
     );
     let memory = Arc::new(MemoryService::new(store.clone(), clock.clone()));

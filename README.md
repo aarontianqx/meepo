@@ -42,6 +42,7 @@ MEEPO_CONSOLE_DIST=apps/meepo-console/dist cargo run --release -p meepo-server
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `MEEPO_SECRET_KEY` (required)        | 64 hex characters; encrypts provider and channel secrets stored in the database                                                                              |
 | `MEEPO_DATABASE_URL`                 | Required PostgreSQL connection URL. Keep credentials out of logs and command arguments.                                                                      |
+| `MEEPO_MEMORY_MAX_ENTRIES`           | Optional positive integer limiting active notes per Space. Omit for unlimited entries. Lowering the limit blocks new entries until space is available.       |
 | `MEEPO_TURN_TIMEOUT_SECONDS`         | Positive seconds per interactive run. Omit for unlimited duration.                                                                                           |
 | `MEEPO_INBOX_TTL_SECONDS`            | Positive seconds to retry incoming chat events before acceptance, default `86400`. Fixed on first receipt.                                                   |
 | `MEEPO_TICKET_TIMEOUT_SECONDS`       | Positive seconds per running ticket attempt, default `7200`.                                                                                                 |

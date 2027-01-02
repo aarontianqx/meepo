@@ -7,10 +7,10 @@ use meepo_core::{
 };
 use meepo_protocol::{limits::MIN_CONTEXT_WINDOW, reasoning::REASONING_EFFORTS};
 use meepo_server_domain::{
-    Channel, ChannelInput, ChannelPatch, IssuedEnrollment, MEMORY_MAX_ENTRIES, Me, MemoryWindow,
-    MemoryWriteInput, ModelChoice, ModelInput, ModelOption, NewSpace, NewTicket, PostedTurn,
-    ProviderInput, ProviderKeyInput, ProviderView, SessionItem, SessionPage, SpaceOverview,
-    SpaceUpdate, SpaceUsage, SpaceView, TicketAttempt,
+    Channel, ChannelInput, ChannelPatch, IssuedEnrollment, Me, MemoryWindow, MemoryWriteInput,
+    ModelChoice, ModelInput, ModelOption, NewSpace, NewTicket, PostedTurn, ProviderInput,
+    ProviderKeyInput, ProviderView, SessionItem, SessionPage, SpaceOverview, SpaceUpdate,
+    SpaceUsage, SpaceView, TicketAttempt,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Value, json};
@@ -109,7 +109,6 @@ pub fn console_contract() -> Value {
         "constants": {
             "EVENTS_PAGE": EVENTS_PAGE,
             "MAX_TICKET_ATTEMPTS": MAX_TICKET_ATTEMPTS,
-            "MEMORY_MAX_ENTRIES": MEMORY_MAX_ENTRIES,
             "MIN_CONTEXT_WINDOW": MIN_CONTEXT_WINDOW,
             "REASONING_EFFORTS": REASONING_EFFORTS,
         }

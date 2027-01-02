@@ -48,5 +48,14 @@ pub struct MemorySearchHit {
     #[serde(flatten)]
     pub meta: MemoryMetadata,
     pub matched_fields: Vec<String>,
-    pub snippets: Vec<String>,
+    pub matched_terms: Vec<String>,
+    pub partial: bool,
+    pub snippets: Vec<MemorySnippet>,
+}
+
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemorySnippet {
+    pub text: String,
+    pub offset: u64,
+    pub length: u64,
 }

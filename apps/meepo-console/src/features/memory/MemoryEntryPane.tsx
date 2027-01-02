@@ -208,7 +208,7 @@ function ExistingEntry(props: Props): React.JSX.Element {
                   variant='ghost'
                   icon='star'
                   aria-pressed={data.pinned}
-                  title={data.pinned ? 'Unpin' : 'Pin to the top of the map and search'}
+                  title={data.pinned ? 'Unpin' : 'Pin to the top of the list and search'}
                   loading={busy === 'pin'}
                   onClick={() => void togglePin()}
                 >
@@ -492,7 +492,7 @@ function EditForm({
         ) : null}
         <Field
           label='Description'
-          hint={`${value.description.length}/${MEMORY_DESCRIPTION_MAX}. Shown in the agent's map of notes.`}
+          hint={`${value.description.length}/${MEMORY_DESCRIPTION_MAX}. Shown when browsing notes.`}
           error={value.description ? descriptionProblem : undefined}
         >
           <Input
@@ -502,11 +502,7 @@ function EditForm({
           />
         </Field>
         <div className='grid-2'>
-          <Field
-            label='Keywords'
-            optional
-            hint={`Up to ${MEMORY_KEYWORDS_MAX}. They help search and the map.`}
-          >
+          <Field label='Keywords' optional hint={`Up to ${MEMORY_KEYWORDS_MAX}. Used for search.`}>
             <TagInput
               value={value.keywords}
               onChange={(keywords) => update({ keywords: keywords.slice(0, MEMORY_KEYWORDS_MAX) })}
@@ -527,7 +523,7 @@ function EditForm({
                 onChange={(pinned) => update({ pinned })}
                 label='Pinned'
               />
-              <span className='field-hint'>Pinned notes lead the map and search results.</span>
+              <span className='field-hint'>Pinned notes lead the list and search results.</span>
             </div>
           </div>
         </div>

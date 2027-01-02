@@ -15,7 +15,7 @@ export function SpaceInstructionsPage(): React.JSX.Element {
       <Page narrow>
         <InstructionsForm
           label='Space instructions'
-          hint='Describe how the agent should work in this space, including team conventions and constraints.'
+          hint='Set team rules here. Use @memory(team/index) to include a shared note by path.'
           saved={space.instructions ?? ''}
           onSave={async (instructions) => {
             const updated = await api.updateSpace(space.id, { instructions });

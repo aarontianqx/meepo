@@ -172,7 +172,7 @@ mod agent {
     use super::*;
 
     #[tokio::test]
-    async fn the_agent_writes_reads_and_a_new_session_sees_the_map() {
+    async fn the_agent_writes_reads_and_a_new_session_has_no_implicit_map() {
         let stack = Stack::start().await;
         let space = stack.space().await;
         let models = ScriptedModels::new(vec![
@@ -273,4 +273,89 @@ mod agent {
         }
         worker.stop().await;
     }
+}
+
+#[tokio::test]
+async fn only_explicit_space_notes_refresh_and_only_as_local_data() {
+    let stack = Stack::start().await;
+    let space = stack.space().await;
+    let c = &stack.console;
+    let url = |path: &str| format!("/api/memory/{path}?spaceId={}", space.id);
+    let other = c
+        .post("/api/spaces", json!({"ownerId":"admin","name":"other"}))
+        .await;
+    c.put(
+        &format!(
+            "/api/memory/team/missing?spaceId={}",
+            other["id"].as_str().unwrap()
+        ),
+        entry("foreign", "OTHER-SPACE", 0),
+    )
+    .await;
+    c.put(
+        &url("team/long"),
+        entry("large", &"OVERSIZED".repeat(2048), 0),
+    )
+    .await;
+    c.patch(
+        &format!("/api/spaces/{}", space.id),
+        json!({"instructions":"Use @memory(team/index) and @memory(team/missing) @memory(team/long)"}),
+    )
+    .await;
+    c.put(
+        &url("team/index"),
+        entry("index", "FIRST @memory(team/other)", 0),
+    )
+    .await;
+    c.put(&url("team/other"), entry("other", "NEVER-IMPLICIT", 0))
+        .await;
+    let models = ScriptedModels::new(vec![]);
+    let worker = TestWorker::start(
+        format!("ws://{}", stack.addr()),
+        &space.token,
+        models.provider(),
+    );
+    worker.connected().await;
+    for i in 0..5 {
+        match i {
+            2 => {
+                c.put(&url("team/index"), entry("index", "SECOND", 1)).await;
+            }
+            3 => {
+                assert_eq!(
+                    c.attempt(
+                        Method::DELETE,
+                        &format!("{}&expected_revision=2", url("team/index")),
+                        Value::Null
+                    )
+                    .await
+                    .0,
+                    200
+                );
+            }
+            4 => {
+                c.put(&url("team/index"), entry("index", "THIRD", 0)).await;
+            }
+            _ => {}
+        }
+        let run = c.send(&space.session_id, "check @memory(team/other)").await;
+        c.wait_for_status(&run, "completed").await;
+        let seen = models.seen.lock().unwrap();
+        let prompt = serde_json::to_string(&seen.last().unwrap().last().unwrap()).unwrap();
+        for excluded in ["NEVER-IMPLICIT", "OTHER-SPACE", "OVERSIZED"] {
+            assert!(!prompt.contains(excluded));
+        }
+        assert_eq!(prompt.contains("too_large"), i == 0);
+        assert_eq!(prompt.contains("FIRST"), i == 0);
+        assert_eq!(prompt.contains("SECOND"), i == 2);
+        assert_eq!(prompt.contains("THIRD"), i == 4);
+        assert_eq!(prompt.contains("missing"), i == 0 || i == 3);
+    }
+    let systems = models.systems.lock().unwrap().clone();
+    assert!(
+        systems
+            .iter()
+            .all(|s| s == &systems[0] && !s.contains("FIRST"))
+    );
+    worker.stop().await;
 }

@@ -801,8 +801,16 @@ export const fixtures = {
       "matched_fields": [
         "content"
       ],
+      "matched_terms": [
+        "twice"
+      ],
+      "partial": false,
       "snippets": [
-        "Retry twice."
+        {
+          "text": "Retry twice.",
+          "offset": 0,
+          "length": 12
+        }
       ]
     }
   ] satisfies Contract.MemorySearchHit[],

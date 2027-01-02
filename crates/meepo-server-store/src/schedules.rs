@@ -353,6 +353,11 @@ async fn revise_schedule(
 
 async fn fire_schedule(tx: &Connection, fire: Fire) -> Result<Fired, StoreError> {
     let schedule = load_schedule(tx, &fire.schedule_id).await?;
+    let paths = meepo_server_domain::memory_paths(match &schedule.action {
+        ScheduleAction::CreateTicket { objective, .. } => objective,
+        ScheduleAction::ResumeWindow { prompt, .. }
+        | ScheduleAction::ResumeSession { prompt, .. } => prompt,
+    });
     if schedule.status != ScheduleStatus::Active
         || schedule.revision != fire.revision
         || schedule.last_fired_at != fire.expected_last_fired_at
@@ -488,8 +493,8 @@ async fn fire_schedule(tx: &Connection, fire: Fire) -> Result<Fired, StoreError>
     .await?;
     tx.execute(
         "INSERT INTO schedule_fires
-         (schedule_id,fired_at,coalesced_count,scheduled_at,work_id,outcome,conditional)
-         VALUES($1,$2,$3,$4,$5,$6,$7)",
+         (schedule_id,fired_at,coalesced_count,scheduled_at,work_id,outcome,conditional,memory_paths)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
         params![
             schedule.id,
             fire.fired_at,
@@ -497,7 +502,8 @@ async fn fire_schedule(tx: &Connection, fire: Fire) -> Result<Fired, StoreError>
             fire.scheduled_at,
             work,
             outcome,
-            schedule.policy.notification == Notification::WhenNeeded
+            schedule.policy.notification == Notification::WhenNeeded,
+            paths
         ],
     )
     .await?;

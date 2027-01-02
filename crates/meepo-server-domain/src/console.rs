@@ -1015,9 +1015,10 @@ impl ConsoleApi {
         space_id: &str,
         prefix: Option<&str>,
         limit: Option<u64>,
+        cursor: u32,
     ) -> Result<Vec<MemoryMetadata>, DomainError> {
         self.require_member(space_id, who).await?;
-        self.memory.list(space_id, prefix, limit).await
+        self.memory.list(space_id, prefix, limit, cursor).await
     }
 
     pub async fn memory_search(

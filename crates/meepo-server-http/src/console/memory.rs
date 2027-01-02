@@ -34,6 +34,8 @@ struct Params {
     prefix: Option<String>,
     limit: Option<u64>,
     offset: Option<u64>,
+    #[serde(default)]
+    cursor: u32,
     tail: Option<u64>,
     q: Option<String>,
     #[serde(rename = "expected_revision")]
@@ -47,7 +49,7 @@ async fn list(
 ) -> Result<Json<Vec<MemoryMetadata>>, ApiError> {
     let entries = state
         .console
-        .memory_list(&who, &p.space_id, p.prefix.as_deref(), p.limit)
+        .memory_list(&who, &p.space_id, p.prefix.as_deref(), p.limit, p.cursor)
         .await?;
     Ok(Json(entries))
 }

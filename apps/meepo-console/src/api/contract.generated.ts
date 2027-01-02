@@ -529,12 +529,19 @@ export interface MemorySearchHit {
   description: string;
   keywords: string[];
   matched_fields: string[];
+  matched_terms: string[];
+  partial: boolean;
   path: string;
   pinned: boolean;
   revision: number;
-  snippets: string[];
+  snippets: MemorySnippet[];
   updatedAt: number;
   updatedBy: MemoryActor;
+}
+export interface MemorySnippet {
+  length: number;
+  offset: number;
+  text: string;
 }
 /**
  * A slice of an entry's body, cut on character boundaries.
@@ -1109,6 +1116,5 @@ export interface WorkerNode {
 }
 export const EVENTS_PAGE = 500 as const;
 export const MAX_TICKET_ATTEMPTS = 3 as const;
-export const MEMORY_MAX_ENTRIES = 500 as const;
 export const MIN_CONTEXT_WINDOW = 4096 as const;
 export const REASONING_EFFORTS = ['low', 'high', 'max'] as const;

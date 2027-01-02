@@ -9,7 +9,7 @@ import { keys } from '../../api/keys';
 import { useQuery } from '../../api/query';
 import { useSpace } from '../../app/context';
 import { navigate, spaceHref, type SectionProps } from '../../app/router';
-import { MEMORY_ENTRY_CAP, NEW_ENTRY } from '../../lib/memory';
+import { NEW_ENTRY } from '../../lib/memory';
 import { Button } from '../../ui/Button';
 import { Icon } from '../../ui/Icon';
 import { EmptyState, ErrorState, ListSkeleton, PageHeader, SplitView } from '../../ui/Misc';
@@ -131,7 +131,7 @@ export function MemoryPage({ item, query }: SectionProps): React.JSX.Element {
           <>
             {entries ? (
               <span className='faint' style={{ fontSize: 12.5 }}>
-                {entries.length} / {MEMORY_ENTRY_CAP} entries
+                {entries.length} entries
               </span>
             ) : null}
             {space.role !== 'member' && (
@@ -315,9 +315,12 @@ function SearchResults({
             {hit.pinned ? <Icon name='star' size={13} /> : null}
           </div>
           <div className='list-row-preview'>
-            <Highlight text={hit.snippets[0] ?? hit.description} term={term} />
+            <Highlight text={hit.snippets[0]?.text ?? hit.description} term={term} />
           </div>
-          <div className='list-row-meta'>matched in {hit.matched_fields.join(', ')}</div>
+          <div className='list-row-meta'>
+            {hit.partial ? `Partial · ${hit.matched_terms.join(' · ')} · ` : ''}Matched in{' '}
+            {hit.matched_fields.join(', ')}
+          </div>
         </a>
       ))}
     </div>

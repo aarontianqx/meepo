@@ -637,7 +637,7 @@ mod schedules {
         input.space_id = f.space.id.clone();
         input.action = ScheduleAction::ResumeSession {
             session_id: session.id.clone(),
-            prompt: "check the build".to_owned(),
+            prompt: "check the build @memory(build/rules)".to_owned(),
         };
         let schedule = f.store.create_schedule(input, 1).await.unwrap();
         let fired = f
@@ -650,6 +650,9 @@ mod schedules {
         };
         assert!(run.prompt.contains("<schedule-fire"));
         assert!(run.prompt.contains("check the build"));
+        let refs = f.store.prompt_source(&run.id).await.unwrap().memories;
+        assert_eq!(refs.len(), 1);
+        assert!(refs[0].task && refs[0].path == "build/rules");
 
         let mut input = cron();
         input.space_id = f.space.id.clone();

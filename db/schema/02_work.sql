@@ -254,6 +254,7 @@ CREATE INDEX schedules_session ON schedules(session_id, status);
 CREATE INDEX schedules_space ON schedules(space_id);
 
 CREATE TABLE schedule_fires (
+    memory_paths text[] NOT NULL DEFAULT '{}',
     schedule_id TEXT NOT NULL REFERENCES schedules(id),
     fired_at BIGINT NOT NULL,
     coalesced_count BIGINT NOT NULL,

@@ -23,7 +23,7 @@ pub use entity::{Run, RunStatus, Space, SpaceModel, StoredEvent};
 pub use error::{DomainError, Refusal};
 pub use id::new_id;
 pub use member::{SpaceMember, SpaceRole};
-pub use memory::{MemoryActor, MemoryEntry, MemoryMetadata, MemorySearchHit};
+pub use memory::{MemoryActor, MemoryEntry, MemoryMetadata, MemorySearchHit, MemorySnippet};
 pub use question::{Question, QuestionAnswer, QuestionOption, QuestionStatus};
 pub use run_view::{RunUsage, RunView, RunWork, TurnRef};
 pub use schedule::{

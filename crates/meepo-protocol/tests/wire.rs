@@ -187,6 +187,7 @@ mod golden {
         );
         assert_wire(
             &PrepareResult {
+                memories: vec![],
                 links: vec![],
                 window: None,
                 conditional: false,

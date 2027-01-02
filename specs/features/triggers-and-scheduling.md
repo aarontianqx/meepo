@@ -88,6 +88,8 @@ A session turn has a queued `Run` before dispatch. Each ticket attempt receives 
 
 `completed`, `failed`, `merged`, and `dropped` are terminal; late events on terminal runs are rejected.
 
+Scheduled instructions and ticket objectives can declare [Space note dependencies](memory.md#explicit-references) using `@memory(path)`. Capture paths at fire time, then resolve current versions when the Worker prepares the task. Edits to a rule affect future fires.
+
 ## 4. Choosing an agent tool
 
 | Execution context                                  | Now                                                          | Once later or recurring                       |

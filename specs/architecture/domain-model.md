@@ -199,7 +199,7 @@ Keyed uniquely by `(spaceId, path)`:
 
 | Field         | Type          | Constraints & Semantics                                                                                     |
 | ------------- | ------------- | ----------------------------------------------------------------------------------------------------------- |
-| `spaceId`     | `string`      | Owning space (max **500** non-deleted entries per space).                                                   |
+| `spaceId`     | `string`      | Owning space. The deployment may limit active entries per Space.                                            |
 | `path`        | `string`      | `1–5` slash-separated segments, each matching `[a-z0-9][a-z0-9_-]{0,63}`.                                   |
 | `description` | `string`      | Required single-line summary (`1–200` chars, no CR/LF).                                                     |
 | `keywords`    | `string[]`    | `0–10` non-empty strings, each `1–32` chars.                                                                |

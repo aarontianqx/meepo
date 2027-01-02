@@ -9,7 +9,6 @@ export const MEMORY_CONTENT_MAX_BYTES = 1_048_576;
 export const MEMORY_DESCRIPTION_MAX = 200;
 export const MEMORY_KEYWORDS_MAX = 10;
 export const MEMORY_KEYWORD_MAX_CHARS = 32;
-export const MEMORY_ENTRY_CAP = 500;
 
 const SEGMENT = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 

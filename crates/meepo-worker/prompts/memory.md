@@ -1,0 +1,1 @@
+For shared knowledge use memory_search or memory_list, then memory_read for missing detail. Follow Space conventions. Prefer updating existing entries for confirmed, reusable facts. Preserve their scope and check revisions. Even private conversations write to shared memory. Never store credentials. Use `meepo identity` to check requester and Space role.

@@ -3,7 +3,7 @@
 use crate::db::{Connection, OptionalExtension, Row, params};
 use async_trait::async_trait;
 use meepo_core::{DomainError, MemoryEntry, MemoryMetadata, Refusal};
-use meepo_server_domain::{MEMORY_MAX_ENTRIES, MemoryStore, MemoryWrite};
+use meepo_server_domain::{MemoryQuery, MemoryStore, MemoryWrite};
 
 use crate::error::StoreError;
 use crate::rows::{int, uint};
@@ -69,16 +69,17 @@ impl MemoryStore for PgStore {
         space_id: &str,
         prefix: &str,
         limit: u32,
+        cursor: u32,
     ) -> Result<Vec<MemoryMetadata>, DomainError> {
         let (space_id, prefix) = (space_id.to_owned(), prefix.to_owned());
         self.read(move |conn| {
             Box::pin(async move {
-                let statement = conn.statement(&format!(
-                    "SELECT {COLUMNS} FROM memory_entries \
+                let statement = conn.statement(
+                    "SELECT path,description,keywords,'' AS content,revision,pinned,updated_at,updated_by FROM memory_entries \
                  WHERE space_id = $1 AND deleted = FALSE AND starts_with(path,$2) \
-                 ORDER BY pinned DESC, path LIMIT $3"
-                ));
-                let rows = statement.map(params![space_id, prefix, limit], raw).await?;
+                 ORDER BY pinned DESC, path LIMIT $3 OFFSET $4"
+                );
+                let rows = statement.map(params![space_id, prefix, limit,cursor], raw).await?;
                 let mut out = Vec::new();
                 for row in rows {
                     out.push(entry(row?)?.meta);
@@ -117,26 +118,40 @@ impl MemoryStore for PgStore {
     async fn find_memory(
         &self,
         space_id: &str,
-        query: &str,
+        mut query: MemoryQuery,
         prefix: &str,
-    ) -> Result<Vec<MemoryEntry>, DomainError> {
-        let (space_id, query, prefix) = (space_id.to_owned(), query.to_owned(), prefix.to_owned());
+    ) -> Result<Vec<meepo_core::MemorySearchHit>, DomainError> {
+        let (space_id, prefix) = (space_id.to_owned(), prefix.to_owned());
         self.read(move |conn| {
             Box::pin(async move {
-                let filter = if query.chars().nth(1).is_some() {
-                    "AND memory_terms(path, description, keywords, content) @> search_pairs($3)"
-                } else {
-                    ""
-                };
-                let statement = conn.statement(&format!(
+                let words = query.candidates();
+                let sql = format!(
                     "SELECT {COLUMNS} FROM memory_entries
-                     WHERE space_id=$1 AND NOT deleted AND starts_with(path,$2) {filter}
-                       AND (strpos(lower(path),lower($3))>0 OR strpos(lower(description),lower($3))>0
-                         OR EXISTS (SELECT FROM jsonb_array_elements_text(keywords) k WHERE strpos(lower(k),lower($3))>0)
-                         OR strpos(lower(content),lower($3))>0)"
-                ));
-                let rows = statement.map(params![space_id, prefix, query], raw).await?;
-                rows.map(|row| entry(row?)).collect()
+                    WHERE space_id=$1 AND NOT deleted AND starts_with(path,$2)"
+                );
+                let mut rank = |row: &Row| {
+                    query.consider(entry(raw(row)?)?);
+                    Ok(())
+                };
+                if words.iter().any(|w| w.chars().nth(1).is_none()) {
+                    conn.statement(&sql)
+                        .visit(params![space_id, prefix], &mut rank)
+                        .await?;
+                } else {
+                    // One index condition even for long queries. Every possible hit
+                    // contains at least one leading pair. Verify original fields in Rust.
+                    let filter = if words.len() == 1 {
+                        "@> search_pairs(($3::text[])[1])"
+                    } else {
+                        "&& ARRAY(SELECT left(lower(term),2) FROM unnest($3::text[]) term)"
+                    };
+                    let stmt = conn.statement(&format!(
+                        "{sql} AND memory_terms(path, description, keywords, content) {filter}"
+                    ));
+                    stmt.visit(params![space_id, prefix, words], &mut rank)
+                        .await?;
+                }
+                Ok(query.finish())
             })
         })
         .await
@@ -150,6 +165,7 @@ impl MemoryStore for PgStore {
         now: i64,
     ) -> Result<MemoryMetadata, DomainError> {
         let space_id = space_id.to_owned();
+        let limit = self.memory_limit;
         self.write(move |tx| Box::pin(async move {
             let current = existing(tx, &space_id, &write.path).await?;
             let active = current.as_ref().filter(|row| !row.deleted);
@@ -163,17 +179,17 @@ impl MemoryStore for PgStore {
             if !matches {
                 return Err(conflict(current_revision));
             }
-            if active.is_none() {
+            if let Some(limit)=limit.filter(|_|active.is_none()) {
                 let count: i64 = tx.one(
                     "SELECT COUNT(*) FROM memory_entries WHERE space_id = $1 AND deleted = FALSE",
                     params![&space_id],
                     |row| row.get(0),
                 ).await?;
-                if count >= MEMORY_MAX_ENTRIES as i64 {
+                if count >= i64::from(limit) {
                     return Err(DomainError::Refused {
                         kind: Refusal::Validation,
                         code: "too_many_entries",
-                        message: format!("the space already has {MEMORY_MAX_ENTRIES} memory entries"),
+                        message: format!("the space has reached its limit of {limit} memory entries"),
                         current_revision: None,
                     }
                     .into());
@@ -276,4 +292,53 @@ async fn existing(
         )
         .await
         .optional()?)
+}
+
+pub(crate) async fn hydrate(
+    store: &PgStore,
+    space: String,
+    refs: &mut [meepo_protocol::prompt::MemoryReference],
+) {
+    use meepo_protocol::prompt::MemoryValue;
+    use meepo_server_domain::REFERENCE_BYTES;
+    let paths = refs.iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+    let found = store
+        .read(move |db| {
+            Box::pin(async move {
+                let mut found = std::collections::HashMap::new();
+                let stmt = db.statement(
+                    "SELECT path, revision, CASE WHEN octet_length(content)<=$3 THEN content END
+                 FROM memory_entries WHERE space_id=$1 AND path=ANY($2) AND NOT deleted",
+                );
+                for row in stmt
+                    .rows(params![space, paths, REFERENCE_BYTES as i64])
+                    .await?
+                {
+                    found.insert(
+                        row.get::<_, String>(0)?,
+                        (uint(row.get(1)?), row.get::<_, Option<String>>(2)?),
+                    );
+                }
+                Ok(found)
+            })
+        })
+        .await;
+    let Ok(mut found) = found else {
+        return;
+    };
+    let mut budget = [REFERENCE_BYTES; 2];
+    for r in refs {
+        if r.value == MemoryValue::Omitted {
+            continue;
+        }
+        let left = &mut budget[usize::from(r.task)];
+        r.value = match found.remove(&r.path) {
+            None => MemoryValue::Missing,
+            Some((revision, Some(content))) if content.len() <= *left => {
+                *left -= content.len();
+                MemoryValue::Ready { revision, content }
+            }
+            Some((revision, _)) => MemoryValue::TooLarge { revision },
+        };
+    }
 }

@@ -1777,7 +1777,7 @@ async fn event_delivery_survives_pause_replay_steering_and_session_close() {
     };
     set("paused", 1).await.unwrap();
     let send = |id: &str, busy: &str| {
-        f.store.apply(Operation{source:src.clone(),now:1,input:json!({"deliveries":[{"id":id,"route":"desk","busy":busy,"check":true,"merge":"batch","prompt":format!("request {id}")}]}),request:Request::Ingress{path:"input".into()}})
+        f.store.apply(Operation{source:src.clone(),now:1,input:json!({"deliveries":[{"id":id,"route":"desk","busy":busy,"check":true,"merge":"batch","instructions":"@memory(ops/rules)","prompt":format!("request {id} @memory(payload)")}]}),request:Request::Ingress{path:"input".into()}})
     };
     send("one", "wait").await.unwrap();
     send("one", "wait").await.unwrap();
@@ -1798,6 +1798,9 @@ async fn event_delivery_survives_pause_replay_steering_and_session_close() {
         .append_events("w1", &r.id, 1, vec![started("w1")], 5)
         .await
         .unwrap();
+    let refs = f.store.prompt_source(&r.id).await.unwrap().memories;
+    assert_eq!(refs.len(), 1);
+    assert!(refs[0].task && refs[0].path == "ops/rules");
     send("three", "steer").await.unwrap();
     let pull = |batch: &str, finishing| {
         f.store.take_input(
@@ -1811,13 +1814,19 @@ async fn event_delivery_survives_pause_replay_steering_and_session_close() {
             6,
         )
     };
-    assert_eq!(pull("a", true).await.unwrap(), ["request three"]);
+    assert_eq!(
+        pull("a", true).await.unwrap(),
+        ["@memory(ops/rules)\nrequest three @memory(payload)"]
+    );
     assert!(pull("b", false).await.unwrap().is_empty());
     assert_eq!(pull("c", true).await.unwrap(), ["Verify missing receipts"]);
     assert_eq!(pull("c", true).await.unwrap(), ["Verify missing receipts"]);
     send("late", "steer").await.unwrap();
     assert_eq!(pull("c", true).await.unwrap(), ["Verify missing receipts"]);
-    assert_eq!(pull("d", true).await.unwrap(), ["request late"]);
+    assert_eq!(
+        pull("d", true).await.unwrap(),
+        ["@memory(ops/rules)\nrequest late @memory(payload)"]
+    );
     assert!(pull("e", true).await.unwrap().is_empty());
     f.store
         .append_events("w1", &r.id, 1, vec![completed(2)], 7)

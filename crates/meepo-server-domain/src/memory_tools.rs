@@ -116,7 +116,7 @@ impl Op {
             ),
             Op::Search => (
                 "memory_search",
-                "Look up saved knowledge in the shared Space notebook by literal substring, including Chinese. Returns metadata and bounded snippets. Pass nextCursor as cursor to continue.",
+                "Look up saved knowledge in the shared Space notebook by whitespace-separated terms. Quote required phrases. Partial hits are labeled. Snippet offsets and lengths are UTF-8 bytes. Pass nextCursor as cursor to continue.",
                 json!({"type": "object", "required": ["query"],
                        "properties": {"query": {"type": "string"}, "prefix": prefix, "cursor":{"type":"integer","minimum":0},"limit": limit}}),
                 ToolEffect::Read,
@@ -184,7 +184,13 @@ impl ServerTool for MemoryTool {
                 let a: ListArgs = args(input)?;
                 page(
                     self.memory
-                        .list(space, a.prefix.as_deref(), Some(500))
+                        .list(
+                            space,
+                            a.prefix.as_deref(),
+                            Some(PAGE_MAX + 1),
+                            u32::try_from(a.cursor.unwrap_or_default())
+                                .map_err(|_| DomainError::Validation("invalid cursor".into()))?,
+                        )
                         .await?,
                     a.cursor,
                     a.limit,
@@ -194,7 +200,13 @@ impl ServerTool for MemoryTool {
                 let a: SearchArgs = args(input)?;
                 let hits = self
                     .memory
-                    .ranked(space, &a.query, a.prefix.as_deref())
+                    .ranked(
+                        space,
+                        &a.query,
+                        a.prefix.as_deref(),
+                        a.cursor.unwrap_or_default(),
+                        PAGE_MAX as usize + 1,
+                    )
                     .await?;
                 page(hits, a.cursor, a.limit)
             }
@@ -253,10 +265,10 @@ fn page<T: serde::Serialize>(
             "limit must be between 1 and {PAGE_MAX}"
         )));
     }
-    let start = cursor.unwrap_or_default().min(rows.len());
+    let start = cursor.unwrap_or_default();
     let mut bytes = 128;
     let mut items = Vec::new();
-    for row in rows.iter().skip(start).take(limit as usize) {
+    for row in rows.iter().take(limit as usize) {
         let item = json_of(row)?;
         bytes += item.to_string().len() + 1;
         if bytes > 16384 {
@@ -270,7 +282,7 @@ fn page<T: serde::Serialize>(
         items.push(item);
     }
     let end = start + items.len();
-    let next = (end < rows.len()).then_some(end);
+    let next = (items.len() < rows.len()).then_some(end);
     Ok(json!({"items":items,"nextCursor":next,"truncated":next.is_some()}))
 }
 
@@ -296,13 +308,18 @@ mod tests {
 
     #[test]
     fn every_entry_is_reachable_within_both_limits() {
-        let rows: Vec<_> = (0..500)
+        let rows: Vec<_> = (0..650)
             .map(|n| json!({"index":n,"description":"界".repeat(150)}))
             .collect();
         let mut cursor = None;
         let mut seen = Vec::new();
         loop {
-            let result = page(rows.clone(), cursor, Some(50)).unwrap();
+            let result = page(
+                rows[cursor.unwrap_or_default()..].to_vec(),
+                cursor,
+                Some(50),
+            )
+            .unwrap();
             assert!(result.to_string().len() <= 16384);
             seen.extend_from_slice(result["items"].as_array().unwrap());
             cursor = result["nextCursor"].as_u64().map(|i| i as usize);

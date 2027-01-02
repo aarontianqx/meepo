@@ -68,7 +68,7 @@ pub(crate) struct Context {
     pub image_input: bool,
     pub timezone: String,
     pub limits: InstructionLimits,
-    pub prepared: meepo_protocol::prompt::PrepareResult,
+    pub resources: crate::prompt::Resources,
     pub sources: crate::prompt::Sources,
     pub inherited: Tools,
 }

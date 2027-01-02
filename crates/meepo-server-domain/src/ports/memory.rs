@@ -1,5 +1,6 @@
 //! Space memory storage.
 
+use crate::MemoryQuery;
 use async_trait::async_trait;
 use meepo_core::{DomainError, MemoryActor, MemoryEntry, MemoryMetadata};
 
@@ -23,6 +24,7 @@ pub trait MemoryStore: Send + Sync {
         space_id: &str,
         prefix: &str,
         limit: u32,
+        cursor: u32,
     ) -> Result<Vec<MemoryMetadata>, DomainError>;
 
     async fn get_memory(
@@ -31,18 +33,17 @@ pub trait MemoryStore: Send + Sync {
         path: &str,
     ) -> Result<Option<MemoryEntry>, DomainError>;
 
-    /// Active entries under the prefix that contain `query` (case-insensitive) in any field;
-    /// the caller ranks them.
+    /// Stream candidates through the domain ranker, retaining only the requested hits.
     async fn find_memory(
         &self,
         space_id: &str,
-        query: &str,
+        query: MemoryQuery,
         prefix: &str,
-    ) -> Result<Vec<MemoryEntry>, DomainError>;
+    ) -> Result<Vec<meepo_core::MemorySearchHit>, DomainError>;
 
     /// Creates (`expected_revision` 0), updates or recreates an entry in one transaction. A
     /// stale revision fails with the `revision_conflict` refusal carrying the current one; the
-    /// space's 500th-plus new entry fails with `too_many_entries`.
+    /// configured quota rejects excess new entries with `too_many_entries`.
     async fn write_memory(
         &self,
         space_id: &str,

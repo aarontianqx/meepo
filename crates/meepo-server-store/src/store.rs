@@ -12,6 +12,7 @@ type Operation<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Sen
 #[derive(Clone)]
 pub struct PgStore {
     pub(crate) recovery_ms: i64,
+    pub(crate) memory_limit: Option<u32>,
     pub(crate) timeouts: (Option<u32>, u32),
     pub(crate) pool: PgPool,
     pub(crate) installed_sources: Arc<tokio::sync::RwLock<std::collections::BTreeSet<String>>>,
@@ -30,6 +31,11 @@ impl meepo_server_domain::Readiness for PgStore {
     }
 }
 impl PgStore {
+    pub fn with_memory_limit(mut self, limit: Option<u32>) -> Self {
+        self.memory_limit = limit;
+        self
+    }
+
     pub fn with_recovery(mut self, seconds: u32) -> Self {
         self.recovery_ms = i64::from(seconds) * 1000;
         self
@@ -49,6 +55,7 @@ impl PgStore {
             pool,
             installed_sources: Default::default(),
             recovery_ms: 600_000,
+            memory_limit: None,
             timeouts: (None, 7200),
             secrets: Arc::new(secrets),
         })

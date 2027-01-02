@@ -36,15 +36,20 @@ fn write(path: &str, content: &str) -> MemoryWrite {
 }
 
 #[tokio::test]
-async fn a_space_holds_at_most_500_active_entries() {
+async fn optional_quota_and_paging_above_500_entries() {
     let (store, space, _dir) = store_with_space().await;
-    for i in 0..500 {
+    for i in 0..501 {
         let path = format!("n/e{i}");
         store
             .write_memory(&space, write(&path, "x"), 0, 1)
             .await
             .unwrap();
     }
+    assert_eq!(
+        store.list_memory(&space, "", 50, 500).await.unwrap().len(),
+        1
+    );
+    let store = store.with_memory_limit(Some(501));
     let over = store.write_memory(&space, write("n/over", "x"), 0, 1).await;
     assert!(matches!(
         over,
@@ -74,7 +79,17 @@ async fn the_index_follows_updates_tombstones_and_space_deletion() {
         .unwrap();
     let found = |query: &'static str| {
         let (store, space) = (store.clone(), space.clone());
-        async move { store.find_memory(&space, query, "").await.unwrap().len() }
+        async move {
+            store
+                .find_memory(
+                    &space,
+                    meepo_server_domain::MemoryQuery::new(query, 0, 10).unwrap(),
+                    "",
+                )
+                .await
+                .unwrap()
+                .len()
+        }
     };
     assert_eq!(found("部署流程").await, 1);
     assert_eq!(found("RUNBOOK").await, 1);
@@ -133,4 +148,42 @@ async fn edits_preserve_metadata_and_require_one_exact_match_on_the_expected_rev
         .unwrap()
         .unwrap();
     assert!(latest.content.ends_with("更新 aaa 结束"));
+}
+
+#[tokio::test]
+async fn mixed_terms_require_phrases_and_prefer_complete_hits() {
+    let (store, space, _dir) = store_with_space().await;
+    let body = format!("{}İ 重试 策略 Retry twice", "字".repeat(3000));
+    for n in 0..5 {
+        store
+            .write_memory(&space, write(&format!("ops/deploy-{n}"), &body), 0, n)
+            .await
+            .unwrap();
+    }
+    let search = |input: &str| {
+        store.find_memory(
+            &space,
+            meepo_server_domain::MemoryQuery::new(input, 0, 10).unwrap(),
+            "ops/",
+        )
+    };
+    let hits = search("deploy-2 重试 retry").await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(!hits[0].partial);
+    assert_eq!(hits[0].matched_fields, ["path", "content"]);
+    let s = &hits[0].snippets[0];
+    assert!(s.text.contains("Retry twice"));
+    assert_eq!(
+        s.text,
+        body[s.offset as usize..(s.offset + s.length) as usize]
+    );
+    assert!(search(r#"deploy-2 "重试策略""#).await.unwrap().is_empty());
+    assert!(search("ops unrelated").await.unwrap().is_empty());
+    let hits = search("deploy 重试 absent").await.unwrap();
+    assert_eq!(hits.len(), 3);
+    assert!(
+        hits.iter()
+            .all(|h| h.partial && h.matched_terms == ["deploy", "重试"])
+    );
+    assert!(search("deploy-2 absent").await.unwrap()[0].partial);
 }
